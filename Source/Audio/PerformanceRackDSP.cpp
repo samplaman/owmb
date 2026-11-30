@@ -3158,6 +3158,239 @@ void RackTransientShaper::loadPreset(int presetIndex)
     else { attackAmt = -10.0f; sustainAmt = 70.0f; outputDb = -1.5f; mixPercent = 100.0f; }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+//  22. WaveScript User DSP Module Implementation
+// ─────────────────────────────────────────────────────────────────────────────
+RackScriptDSP::RackScriptDSP()
+{
+    const auto& presets = WaveScriptCompiler::getFactoryPresets();
+    if (!presets.empty())
+        compileAndSetScript(presets[0].code, true);
+}
+
+void RackScriptDSP::prepare(double sampleRate, int /*maxBlockSize*/)
+{
+    currentSampleRate = (sampleRate > 1000.0) ? sampleRate : 44100.0;
+    runtime.prepare(currentSampleRate, 2);
+    pendingInitFlag.store(true, std::memory_order_release);
+}
+
+void RackScriptDSP::reset()
+{
+    runtime.reset();
+    pendingInitFlag.store(true, std::memory_order_release);
+    currentTelemetryMeter.store(0.0f, std::memory_order_relaxed);
+}
+
+WaveScriptCompileResult RackScriptDSP::compileAndSetScript(const juce::String& newSourceCode, bool applyParamDefaults)
+{
+    WaveScriptCompileResult res;
+    auto compiled = WaveScriptCompiler::compile(newSourceCode, res);
+
+    {
+        const juce::ScopedLock sl(uiMetaLock);
+        currentSourceCode = newSourceCode;
+        lastCompileResult = res;
+        if (compiled != nullptr && res.ok)
+        {
+            cachedScriptTitle = compiled->scriptName.isNotEmpty() ? compiled->scriptName : "WaveScript DSP";
+            cachedParamSpecs = compiled->paramSpecs;
+        }
+    }
+
+    if (compiled != nullptr && res.ok)
+    {
+        if (applyParamDefaults)
+        {
+            for (size_t i = 0; i < 4; ++i)
+                paramValues[i].store(compiled->paramSpecs[i].defaultValue, std::memory_order_relaxed);
+        }
+        else
+        {
+            for (size_t i = 0; i < 4; ++i)
+            {
+                const float cur = paramValues[i].load(std::memory_order_relaxed);
+                paramValues[i].store(juce::jlimit(compiled->paramSpecs[i].minValue,
+                                                  compiled->paramSpecs[i].maxValue, cur),
+                                     std::memory_order_relaxed);
+            }
+        }
+
+        {
+            const juce::SpinLock::ScopedLockType lock(programLock);
+            activeProgram = std::move(compiled);
+        }
+        pendingInitFlag.store(true, std::memory_order_release);
+    }
+
+    return res;
+}
+
+juce::String RackScriptDSP::getScriptSourceCode() const
+{
+    const juce::ScopedLock sl(uiMetaLock);
+    return currentSourceCode;
+}
+
+WaveScriptCompileResult RackScriptDSP::getLastCompileResult() const
+{
+    const juce::ScopedLock sl(uiMetaLock);
+    return lastCompileResult;
+}
+
+juce::String RackScriptDSP::getName() const
+{
+    return "WaveScript DSP";
+}
+
+void RackScriptDSP::process(juce::AudioBuffer<float>& buffer)
+{
+    if (getBypassed())
+        return;
+
+    const int numSamples = buffer.getNumSamples();
+    const int numCh = buffer.getNumChannels();
+    if (numSamples <= 0 || numCh <= 0)
+        return;
+
+    std::shared_ptr<const WaveScriptProgram> prog;
+    {
+        const juce::SpinLock::ScopedTryLockType tryLock(programLock);
+        if (!tryLock.isLocked() || !activeProgram)
+            return;
+        prog = activeProgram;
+    }
+
+    if (runtime.currentSr <= 0.0)
+        runtime.prepare(currentSampleRate, 2);
+
+    const float wetMix = juce::jlimit(0.0f, 100.0f, mixPercent.load(std::memory_order_relaxed)) * 0.01f;
+    const float dryMix = 1.0f - wetMix;
+
+    runtime.regs[WaveScriptProgram::RegSampleRate] = runtime.currentSr;
+    runtime.regs[WaveScriptProgram::RegBlockSize]  = static_cast<double>(numSamples);
+    runtime.regs[WaveScriptProgram::RegPi]         = juce::MathConstants<double>::pi;
+    runtime.regs[WaveScriptProgram::RegTwoPi]      = juce::MathConstants<double>::twoPi;
+    runtime.regs[WaveScriptProgram::RegP1]         = paramValues[0].load(std::memory_order_relaxed);
+    runtime.regs[WaveScriptProgram::RegP2]         = paramValues[1].load(std::memory_order_relaxed);
+    runtime.regs[WaveScriptProgram::RegP3]         = paramValues[2].load(std::memory_order_relaxed);
+    runtime.regs[WaveScriptProgram::RegP4]         = paramValues[3].load(std::memory_order_relaxed);
+    runtime.regs[WaveScriptProgram::RegMix]        = wetMix;
+
+    if (pendingInitFlag.exchange(false, std::memory_order_acq_rel))
+    {
+        for (size_t r = WaveScriptProgram::FirstUserReg; r < runtime.regs.size(); ++r)
+            runtime.regs[r] = 0.0;
+        if (!prog->initCode.empty())
+            runtime.executeSection(prog->initCode);
+    }
+
+    if (!prog->blockCode.empty())
+        runtime.executeSection(prog->blockCode);
+
+    float* ch0 = buffer.getWritePointer(0);
+    float* ch1 = (numCh > 1) ? buffer.getWritePointer(1) : nullptr;
+    float meterPeak = 0.0f;
+    const double invSr = 1.0 / runtime.currentSr;
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const double dryL = ch0[i];
+        const double dryR = (ch1 != nullptr) ? ch1[i] : dryL;
+
+        runtime.regs[WaveScriptProgram::RegInL]         = dryL;
+        runtime.regs[WaveScriptProgram::RegInR]         = dryR;
+        runtime.regs[WaveScriptProgram::RegOutL]        = dryL;
+        runtime.regs[WaveScriptProgram::RegOutR]        = dryR;
+        runtime.regs[WaveScriptProgram::RegSampleIndex] = static_cast<double>(runtime.sampleCounter);
+        runtime.regs[WaveScriptProgram::RegTime]        = static_cast<double>(runtime.sampleCounter) * invSr;
+
+        runtime.executeSection(prog->sampleCode);
+        runtime.advanceDelayWriteHeads();
+        ++runtime.sampleCounter;
+
+        double wetL = runtime.regs[WaveScriptProgram::RegOutL];
+        double wetR = runtime.regs[WaveScriptProgram::RegOutR];
+        if (!std::isfinite(wetL)) wetL = 0.0;
+        if (!std::isfinite(wetR)) wetR = 0.0;
+        wetL = std::clamp(wetL, -4.0, 4.0);
+        wetR = std::clamp(wetR, -4.0, 4.0);
+
+        const float finalL = static_cast<float>(dryL * dryMix + wetL * wetMix);
+        const float finalR = static_cast<float>(dryR * dryMix + wetR * wetMix);
+        ch0[i] = finalL;
+        if (ch1 != nullptr)
+            ch1[i] = finalR;
+
+        meterPeak = std::max(meterPeak, std::max(std::abs(finalL), std::abs(finalR)));
+    }
+
+    currentTelemetryMeter.store(juce::jlimit(0.0f, 1.0f, meterPeak), std::memory_order_relaxed);
+}
+
+std::vector<EffectParamInfo> RackScriptDSP::getParameterInfos() const
+{
+    std::array<WaveScriptParamSpec, 4> specs;
+    {
+        const juce::ScopedLock sl(uiMetaLock);
+        specs = cachedParamSpecs;
+    }
+
+    std::vector<EffectParamInfo> infos;
+    infos.reserve(5);
+    for (size_t i = 0; i < 4; ++i)
+    {
+        EffectParamInfo p;
+        p.id = "p" + juce::String(i + 1);
+        p.name = specs[i].name.isNotEmpty() ? specs[i].name : ("Param " + juce::String(i + 1));
+        p.minValue = specs[i].minValue;
+        p.maxValue = specs[i].maxValue;
+        p.defaultValue = specs[i].defaultValue;
+        p.suffix = specs[i].suffix;
+        p.isInt = false;
+        infos.push_back(std::move(p));
+    }
+    infos.push_back({ "mix", "Mix", 0.0f, 100.0f, 100.0f, "%", false });
+    return infos;
+}
+
+void RackScriptDSP::setParameter(const juce::String& paramId, float value)
+{
+    if (paramId == "p1") paramValues[0].store(value, std::memory_order_relaxed);
+    else if (paramId == "p2") paramValues[1].store(value, std::memory_order_relaxed);
+    else if (paramId == "p3") paramValues[2].store(value, std::memory_order_relaxed);
+    else if (paramId == "p4") paramValues[3].store(value, std::memory_order_relaxed);
+    else if (paramId == "mix") mixPercent.store(value, std::memory_order_relaxed);
+}
+
+float RackScriptDSP::getParameter(const juce::String& paramId) const
+{
+    if (paramId == "p1") return paramValues[0].load(std::memory_order_relaxed);
+    if (paramId == "p2") return paramValues[1].load(std::memory_order_relaxed);
+    if (paramId == "p3") return paramValues[2].load(std::memory_order_relaxed);
+    if (paramId == "p4") return paramValues[3].load(std::memory_order_relaxed);
+    if (paramId == "mix") return mixPercent.load(std::memory_order_relaxed);
+    return 0.0f;
+}
+
+juce::StringArray RackScriptDSP::getPresetNames() const
+{
+    juce::StringArray arr;
+    for (const auto& fp : WaveScriptCompiler::getFactoryPresets())
+        arr.add(fp.name);
+    return arr;
+}
+
+void RackScriptDSP::loadPreset(int presetIndex)
+{
+    const auto& presets = WaveScriptCompiler::getFactoryPresets();
+    if (presetIndex >= 0 && presetIndex < static_cast<int>(presets.size()))
+    {
+        compileAndSetScript(presets[static_cast<size_t>(presetIndex)].code, true);
+        mixPercent.store(100.0f, std::memory_order_relaxed);
+    }
+}
+
 std::shared_ptr<RackEffectBase> PerformanceRackDSP::createEffect(PerformanceEffectType type)
 {
     switch (type)
@@ -3183,6 +3416,7 @@ std::shared_ptr<RackEffectBase> PerformanceRackDSP::createEffect(PerformanceEffe
         case PerformanceEffectType::ShimmerReverb:   return std::make_shared<RackShimmerReverb>();
         case PerformanceEffectType::TapeFlutter:     return std::make_shared<RackTapeFlutter>();
         case PerformanceEffectType::TransientShaper: return std::make_shared<RackTransientShaper>();
+        case PerformanceEffectType::ScriptDSP:       return std::make_shared<RackScriptDSP>();
         default: break;
     }
     return nullptr;

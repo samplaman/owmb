@@ -112,6 +112,14 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
       { "ACTION", "Toggle Loop",          "Enable or disable sample looping",    "L", [this] { waveformTransport.toggleLoop(); } },
       { "ACTION", "Auto-Slice Sample",    "Open slice configuration",            "",  [this] { waveformTransport.triggerSlice(); } },
       { "ACTION", "Export Sample Map as .mid", "Export mapped zones as MIDI pattern", "", [this] { sampleMapComponent.exportZonesAsMidiPattern(); } },
+      { "ACTION", "Export DecentSampler (.dspreset)", "Export Sample Map + RR groups as .dspreset", "", [this] { sampleMapComponent.exportDecentSamplerPreset(); } },
+      { "ACTION", "Export DecentSampler (.dslibrary)", "Package Sample Map + Samples as .dslibrary", "", [this] { sampleMapComponent.exportDecentSamplerLibrary(); } },
+      { "ACTION", "Add WaveScript DSP Module", "Insert a live user-coded DSP module into Effects Rack", "", [this] {
+            audioProcessor.getAudioEngine().getPerformanceRack().addEffect(PerformanceEffectType::ScriptDSP);
+            performanceComponent.refreshRack();
+            headerBar.setViewMode(ViewMode::Performance);
+            saveStateToProcessor();
+        } },
       { "ACTION", "Stop MIDI Playback",   "Stop previewing any playing .mid file", "", [this] { audioProcessor.stopMidiFilePlayback(); } },
       { "FILTER", "Show Loops Only",      "Filter library to loop samples",       "",  [this] { sampleTypeFilterChanged(SampleTypeFilter::Loops); } },
       { "FILTER", "Show One-Shots Only",  "Filter library to one-shot samples",   "",  [this] { sampleTypeFilterChanged(SampleTypeFilter::OneShots); } },

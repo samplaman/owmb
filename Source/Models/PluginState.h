@@ -477,7 +477,42 @@ struct InstrumentPanelState
     juce::String backgroundImagePath;
     float backgroundDim { 0.35f };
     int backgroundFitMode { 0 }; // 0 = Cover, 1 = Contain, 2 = Stretch
+    bool initialized { false };
     std::vector<InstrumentKnobState> knobs;
+
+    static std::vector<InstrumentKnobState> createDefaultStarterKnobs()
+    {
+        auto makeKnob = [](const juce::String& lbl, float x, float y, const juce::String& hex,
+                           int kind, int fxType, const juce::String& paramId, const juce::String& disp,
+                           float defVal, float minR = 0.0f, float maxR = 1.0f) {
+            InstrumentKnobState k;
+            k.id = juce::Uuid().toString();
+            k.label = lbl;
+            k.xNorm = x;
+            k.yNorm = y;
+            k.sizePx = 86;
+            k.style = 0;
+            k.colourHex = hex;
+            k.value = defVal;
+            k.defaultValue = defVal;
+            InstrumentMacroTarget t;
+            t.targetKind = kind;
+            t.effectType = fxType;
+            t.paramId = paramId;
+            t.displayName = disp;
+            t.minRange = minR;
+            t.maxRange = maxR;
+            k.targets.push_back(t);
+            return k;
+        };
+
+        return {
+            makeKnob("Attack",  0.18f, 0.52f, "FF00D4FF", 0, 0, "attackMs",      "Sampler: Attack",  0.02f, 0.0f, 0.60f),
+            makeKnob("Release", 0.39f, 0.52f, "FF2EE59D", 0, 0, "releaseMs",     "Sampler: Release", 0.12f, 0.0f, 0.80f),
+            makeKnob("Tone",    0.61f, 0.52f, "FFFFB800", 1, 2, "cutoff",        "Multi-Mode Filter: Cutoff", 0.85f, 0.05f, 1.0f),
+            makeKnob("Reverb",  0.82f, 0.52f, "FFA855F7", 0, 0, "samplerReverb", "Sampler: Reverb",  0.22f, 0.0f, 1.0f)
+        };
+    }
 
     juce::var toVar() const
     {
@@ -486,6 +521,7 @@ struct InstrumentPanelState
         obj->setProperty("backgroundImagePath", backgroundImagePath);
         obj->setProperty("backgroundDim", backgroundDim);
         obj->setProperty("backgroundFitMode", backgroundFitMode);
+        obj->setProperty("initialized", true);
         juce::Array<juce::var> knobArr;
         for (const auto& k : knobs)
             knobArr.add(k.toVar());
@@ -504,8 +540,10 @@ struct InstrumentPanelState
         inst.backgroundImagePath = obj->getProperty("backgroundImagePath").toString();
         if (obj->hasProperty("backgroundDim")) inst.backgroundDim = static_cast<float>(obj->getProperty("backgroundDim"));
         if (obj->hasProperty("backgroundFitMode")) inst.backgroundFitMode = static_cast<int>(obj->getProperty("backgroundFitMode"));
+        if (obj->hasProperty("initialized")) inst.initialized = static_cast<bool>(obj->getProperty("initialized"));
         if (obj->hasProperty("knobs") && obj->getProperty("knobs").isArray())
         {
+            inst.initialized = true;
             for (const auto& kv : *obj->getProperty("knobs").getArray())
                 inst.knobs.push_back(InstrumentKnobState::fromVar(kv));
         }
@@ -519,6 +557,7 @@ struct InstrumentPanelState
         xml->setAttribute("backgroundImagePath", backgroundImagePath);
         xml->setAttribute("backgroundDim", static_cast<double>(backgroundDim));
         xml->setAttribute("backgroundFitMode", backgroundFitMode);
+        xml->setAttribute("initialized", 1);
         for (const auto& k : knobs)
             xml->addChildElement(k.toXml().release());
         return xml;
@@ -531,6 +570,7 @@ struct InstrumentPanelState
         inst.backgroundImagePath = xml.getStringAttribute("backgroundImagePath");
         inst.backgroundDim = static_cast<float>(xml.getDoubleAttribute("backgroundDim", 0.35));
         inst.backgroundFitMode = xml.getIntAttribute("backgroundFitMode", 0);
+        inst.initialized = true;
         for (auto* child : xml.getChildIterator())
         {
             if (child->hasTagName("Knob"))
@@ -783,6 +823,7 @@ struct RackEffectState
     bool enabled { true };
     float wetDry { 0.5f };
     std::vector<float> parameters;
+    juce::String scriptCode;
 
     juce::var toVar() const
     {
@@ -794,6 +835,8 @@ struct RackEffectState
         for (float p : parameters)
             pArray.add(static_cast<double>(p));
         obj->setProperty("parameters", pArray);
+        if (scriptCode.isNotEmpty())
+            obj->setProperty("scriptCode", scriptCode);
         return juce::var(obj);
     }
 
@@ -811,6 +854,8 @@ struct RackEffectState
             for (const auto& val : *obj->getProperty("parameters").getArray())
                 s.parameters.push_back(static_cast<float>(static_cast<double>(val)));
         }
+        if (obj->hasProperty("scriptCode"))
+            s.scriptCode = obj->getProperty("scriptCode").toString();
         return s;
     }
 };

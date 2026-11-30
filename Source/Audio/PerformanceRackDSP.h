@@ -16,6 +16,7 @@
 #include <array>
 #include <cmath>
 #include <algorithm>
+#include "WaveScriptDSP.h"
 
 namespace openwav
 {
@@ -42,7 +43,8 @@ enum class PerformanceEffectType : int
     Granulator,
     ShimmerReverb,
     TapeFlutter,
-    TransientShaper
+    TransientShaper,
+    ScriptDSP
 };
 
 struct EffectParamInfo
@@ -883,6 +885,51 @@ private:
     std::atomic<float> attackAmt { 35.0f };
     std::atomic<float> sustainAmt { 0.0f };
     std::atomic<float> outputDb { 0.0f };
+    std::atomic<float> mixPercent { 100.0f };
+    std::atomic<float> currentTelemetryMeter { 0.0f };
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  22. WaveScript User DSP Module (Real-Time Bytecode Audio Scripting Engine)
+// ─────────────────────────────────────────────────────────────────────────────
+class RackScriptDSP : public RackEffectBase
+{
+public:
+    RackScriptDSP();
+    void prepare(double sampleRate, int maxBlockSize) override;
+    void reset() override;
+    void process(juce::AudioBuffer<float>& buffer) override;
+
+    PerformanceEffectType getType() const override { return PerformanceEffectType::ScriptDSP; }
+    juce::String getName() const override;
+    juce::Colour getAccentColour() const override { return juce::Colour(16, 185, 129); }
+
+    std::vector<EffectParamInfo> getParameterInfos() const override;
+    void setParameter(const juce::String& paramId, float value) override;
+    float getParameter(const juce::String& paramId) const override;
+
+    juce::StringArray getPresetNames() const override;
+    void loadPreset(int presetIndex) override;
+
+    float getTelemetryMeter() const override { return currentTelemetryMeter.load(std::memory_order_relaxed); }
+
+    WaveScriptCompileResult compileAndSetScript(const juce::String& newSourceCode, bool applyParamDefaults = false);
+    juce::String getScriptSourceCode() const;
+    WaveScriptCompileResult getLastCompileResult() const;
+
+private:
+    mutable juce::SpinLock programLock;
+    std::shared_ptr<const WaveScriptProgram> activeProgram;
+    std::atomic<bool> pendingInitFlag { true };
+
+    mutable juce::CriticalSection uiMetaLock;
+    juce::String currentSourceCode;
+    juce::String cachedScriptTitle { "WaveScript DSP" };
+    std::array<WaveScriptParamSpec, 4> cachedParamSpecs;
+    WaveScriptCompileResult lastCompileResult;
+
+    WaveScriptRuntimeState runtime;
+    std::array<std::atomic<float>, 4> paramValues { 9.5f, 30.0f, 7800.0f, -1.5f };
     std::atomic<float> mixPercent { 100.0f };
     std::atomic<float> currentTelemetryMeter { 0.0f };
 };

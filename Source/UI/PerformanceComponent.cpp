@@ -1,4 +1,5 @@
 #include "PerformanceComponent.h"
+#include "WaveScriptEditorDialog.h"
 #include <cmath>
 #include <algorithm>
 
@@ -360,7 +361,8 @@ RackUnitComponent::RackUnitComponent(std::shared_ptr<RackEffectBase> fx,
       moveUpCallback(std::move(onMoveUp)),
       moveDownCallback(std::move(onMoveDown)),
       deleteCallback(std::move(onDelete)),
-      paramsChangedCallback(std::move(onParamsChanged))
+      paramsChangedCallback(std::move(onParamsChanged)),
+      knobRightClickCallback(std::move(onKnobRightClick))
 {
     // Slot label
     slotLabel.setText(juce::String::formatted("#%02d", index + 1), juce::dontSendNotification);
@@ -417,30 +419,48 @@ RackUnitComponent::RackUnitComponent(std::shared_ptr<RackEffectBase> fx,
     addAndMakeVisible(btnMoveDown);
     addAndMakeVisible(btnDelete);
 
-    // Create Parameter Knobs
-    if (effect)
+    if (effect && effect->getType() == PerformanceEffectType::ScriptDSP)
     {
-        auto paramInfos = effect->getParameterInfos();
-        auto accent = effect->getAccentColour();
+        btnEditScript.setColour(juce::TextButton::buttonColourId, juce::Colour(16, 185, 129).withAlpha(0.26f));
+        btnEditScript.setColour(juce::TextButton::textColourOffId, juce::Colour(52, 211, 153));
+        btnEditScript.setTooltip("Open Live WaveScript DSP Code Editor (write real-time @init / @block / @sample audio code)");
+        btnEditScript.addListener(this);
+        addAndMakeVisible(btnEditScript);
+    }
+    else
+    {
+        addChildComponent(btnEditScript);
+    }
 
-        for (const auto& info : paramInfos)
+    rebuildParameterControls();
+}
+
+void RackUnitComponent::rebuildParameterControls()
+{
+    controls.clear();
+    if (!effect)
+        return;
+
+    auto paramInfos = effect->getParameterInfos();
+    auto accent = effect->getAccentColour();
+
+    for (const auto& info : paramInfos)
+    {
+        float initVal = effect->getParameter(info.id);
+        auto* ctrl = new RackKnobControl(info, initVal, accent, [this, id = info.id](float val) {
+            if (effect)
+                effect->setParameter(id, val);
+            if (paramsChangedCallback)
+                paramsChangedCallback();
+        });
+        if (knobRightClickCallback)
         {
-            float initVal = effect->getParameter(info.id);
-            auto* ctrl = new RackKnobControl(info, initVal, accent, [this, id = info.id](float val) {
-                if (effect)
-                    effect->setParameter(id, val);
-                if (paramsChangedCallback)
-                    paramsChangedCallback();
-            });
-            if (onKnobRightClick)
-            {
-                ctrl->onRightClick = [this, onKnobRightClick, info]() {
-                    onKnobRightClick(index, info);
-                };
-            }
-            controls.add(ctrl);
-            addAndMakeVisible(ctrl);
+            ctrl->onRightClick = [this, info]() {
+                knobRightClickCallback(index, info);
+            };
         }
+        controls.add(ctrl);
+        addAndMakeVisible(ctrl);
     }
 }
 
@@ -569,8 +589,10 @@ void RackUnitComponent::drawSampleSonicsLogo(juce::Graphics& g, const juce::Rect
     float headerY = bounds.getY() + 9.0f;
     float headerH = 24.0f;
     float rightActionX = bounds.getRight() - earWidth - 96.0f;
-    float presetRightX = presetCombo.isVisible() ? presetCombo.getBounds().toFloat().getRight() + 14.0f
-                                                 : titleBadge.getBounds().toFloat().getRight() + 14.0f;
+    float presetRightX = btnEditScript.isVisible()
+        ? btnEditScript.getBounds().toFloat().getRight() + 14.0f
+        : (presetCombo.isVisible() ? presetCombo.getBounds().toFloat().getRight() + 14.0f
+                                   : titleBadge.getBounds().toFloat().getRight() + 14.0f);
 
     float availableWidth = rightActionX - presetRightX;
     if (availableWidth >= 110.0f)
@@ -645,9 +667,15 @@ void RackUnitComponent::resized()
     btnMoveUp.setBounds(headerArea.removeFromRight(26).reduced(0, 3));
     headerArea.removeFromRight(12);
 
-    // Center preset combo
-    int presetWidth = juce::jlimit(130, 210, headerArea.getWidth() - 20);
+    // Center preset combo (+ optional Edit Code button for WaveScript DSP)
+    const int editBtnSpace = btnEditScript.isVisible() ? 106 : 0;
+    int presetWidth = juce::jlimit(120, 210, headerArea.getWidth() - editBtnSpace - 16);
     presetCombo.setBounds(headerArea.removeFromLeft(presetWidth).reduced(0, 3));
+    if (btnEditScript.isVisible())
+    {
+        headerArea.removeFromLeft(8);
+        btnEditScript.setBounds(headerArea.removeFromLeft(98).reduced(0, 3));
+    }
 
     // Parameter Knobs Row
     area.removeFromTop(6);
@@ -693,6 +721,22 @@ void RackUnitComponent::buttonClicked(juce::Button* button)
         if (deleteCallback)
             deleteCallback(index);
     }
+    else if (button == &btnEditScript)
+    {
+        if (auto scriptFx = std::dynamic_pointer_cast<RackScriptDSP>(effect))
+        {
+            juce::Component::SafePointer<RackUnitComponent> safeUnit(this);
+            WaveScriptEditorDialog::showDialog(this, scriptFx, [safeUnit]() {
+                if (safeUnit == nullptr)
+                    return;
+                safeUnit->rebuildParameterControls();
+                safeUnit->resized();
+                safeUnit->repaint();
+                if (safeUnit->paramsChangedCallback)
+                    safeUnit->paramsChangedCallback();
+            });
+        }
+    }
 }
 
 void RackUnitComponent::comboBoxChanged(juce::ComboBox* comboBox)
@@ -703,7 +747,16 @@ void RackUnitComponent::comboBoxChanged(juce::ComboBox* comboBox)
         if (presetIdx >= 0)
         {
             effect->loadPreset(presetIdx);
-            syncKnobValues();
+            if (effect->getType() == PerformanceEffectType::ScriptDSP)
+            {
+                rebuildParameterControls();
+                resized();
+                repaint();
+            }
+            else
+            {
+                syncKnobValues();
+            }
             if (paramsChangedCallback)
                 paramsChangedCallback();
         }
@@ -934,6 +987,9 @@ void PerformanceComponent::showAddEffectMenu()
     lofiMenu.addItem(10, "Vintage Bitcrusher");
     m.addSubMenu("Lo-Fi & Creative", lofiMenu);
 
+    m.addSeparator();
+    m.addItem(22, "WaveScript DSP (User Code Module)");
+
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&btnAddEffect),
                     [this](int result) {
         if (result <= 0) return;
@@ -962,6 +1018,7 @@ void PerformanceComponent::showAddEffectMenu()
             case 19: type = PerformanceEffectType::ShimmerReverb; break;
             case 20: type = PerformanceEffectType::TapeFlutter; break;
             case 21: type = PerformanceEffectType::TransientShaper; break;
+            case 22: type = PerformanceEffectType::ScriptDSP; break;
             default: return;
         }
 
@@ -1064,6 +1121,8 @@ PerformanceRackState PerformanceComponent::getState() const
         RackEffectState res;
         res.effectType = static_cast<int>(fx->getType());
         res.enabled = !fx->getBypassed();
+        if (auto scriptFx = std::dynamic_pointer_cast<RackScriptDSP>(fx))
+            res.scriptCode = scriptFx->getScriptSourceCode();
         for (const auto& p : fx->getParameterInfos())
         {
             float val = fx->getParameter(p.id);
@@ -1089,6 +1148,11 @@ void PerformanceComponent::setState(const PerformanceRackState& state)
         if (fx)
         {
             fx->setBypassed(!es.enabled);
+            if (auto scriptFx = std::dynamic_pointer_cast<RackScriptDSP>(fx))
+            {
+                if (es.scriptCode.isNotEmpty())
+                    scriptFx->compileAndSetScript(es.scriptCode, es.parameters.empty());
+            }
             auto pInfos = fx->getParameterInfos();
             for (size_t i = 0; i < pInfos.size() && i < es.parameters.size(); ++i)
             {

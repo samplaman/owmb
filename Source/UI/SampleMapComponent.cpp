@@ -3,6 +3,7 @@
 #include "LorisResynthesisDialog.h"
 #include "ShortcutManager.h"
 #include "../Models/SfzParser.h"
+#include "../Models/DecentSamplerFormat.h"
 #include "AutoSamplerDialog.h"
 #include "ToastOverlay.h"
 #include <algorithm>
@@ -503,19 +504,19 @@ SampleMapComponent::SampleMapComponent(AudioEngine& engine)
     addAndMakeVisible(clearMapButton);
     clearMapButton.addListener(this);
 
-    setupIconBtn(saveMapButton, "Save Sample Map (.xml / .owmap)");
+    setupIconBtn(saveMapButton, "Save Sample Map (.owmap / .xml) or Export DecentSampler (.dspreset / .dslibrary)");
     addAndMakeVisible(saveMapButton);
     saveMapButton.addListener(this);
 
-    setupIconBtn(loadMapButton, "Load Sample Map / SFZ / ZIP");
+    setupIconBtn(loadMapButton, "Load Sample Map / DecentSampler (.dspreset, .dslibrary) / SFZ / ZIP");
     addAndMakeVisible(loadMapButton);
     loadMapButton.addListener(this);
 
-    setupIconBtn(urlImportButton, "Download Instrument / SFZ / ZIP from URL or GitHub Repo (owner/repo)");
+    setupIconBtn(urlImportButton, "Download Instrument / DecentSampler / SFZ / ZIP from URL or GitHub Repo (owner/repo)");
     addAndMakeVisible(urlImportButton);
     urlImportButton.addListener(this);
 
-    setupIconBtn(exportZipButton, "Export Sample Map & Audio as .zip Bundle");
+    setupIconBtn(exportZipButton, "Export Sample Map & Audio Bundle (.zip Universal Bundle or DecentSampler .dslibrary)");
     addAndMakeVisible(exportZipButton);
     exportZipButton.addListener(this);
 
@@ -736,6 +737,22 @@ SampleMapComponent::SampleMapComponent(AudioEngine& engine)
         {
             globalReleaseMs = 5.0f + normVal * 4995.0f;
             for (auto& z : zones) z.releaseMs = globalReleaseMs;
+        }
+        else if (paramId == "samplerReverb")
+        {
+            audioEngine.setSamplerReverbAmount(normVal);
+        }
+        else if (paramId == "velSensitivity")
+        {
+            globalVelocitySensitivity = juce::jlimit(0.0f, 1.0f, normVal);
+            updateVelocityCurveUI();
+        }
+        else if (paramId == "globalTuning")
+        {
+            const float cents = (normVal * 24.0f - 12.0f) * 100.0f;
+            for (auto& z : zones) z.fineTuneCents = cents;
+            if (selectedZoneIndex >= 0 && selectedZoneIndex < static_cast<int>(zones.size()))
+                tuneSlider.setValue(cents, juce::dontSendNotification);
         }
         if (onStateChanged) onStateChanged();
     };
@@ -1475,6 +1492,7 @@ bool SampleMapComponent::isInterestedInFileDrag(const juce::StringArray& files)
             file.hasFileExtension("caf") || file.hasFileExtension("aac") ||
             file.hasFileExtension("xml") ||
             file.hasFileExtension("samplemap") || file.hasFileExtension("owmap") ||
+            file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary") ||
             file.hasFileExtension("sfz") || file.hasFileExtension("zip"))
             return true;
     }
@@ -1503,7 +1521,9 @@ void SampleMapComponent::filesDropped(const juce::StringArray& files, int /*x*/,
         juce::File file(f);
         if (file.existsAsFile())
         {
-            if (file.hasFileExtension("xml") || file.hasFileExtension("samplemap") || file.hasFileExtension("owmap") || file.hasFileExtension("sfz") || file.hasFileExtension("zip"))
+            if (file.hasFileExtension("xml") || file.hasFileExtension("samplemap") || file.hasFileExtension("owmap")
+                || file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary")
+                || file.hasFileExtension("sfz") || file.hasFileExtension("zip"))
             {
                 if (loadSampleMapFile(file))
                 {
@@ -1546,7 +1566,9 @@ void SampleMapComponent::itemDropped(const juce::DragAndDropTarget::SourceDetail
         juce::File file(description);
         if (file.existsAsFile())
         {
-            if (file.hasFileExtension("xml") || file.hasFileExtension("samplemap") || file.hasFileExtension("owmap") || file.hasFileExtension("sfz") || file.hasFileExtension("zip"))
+            if (file.hasFileExtension("xml") || file.hasFileExtension("samplemap") || file.hasFileExtension("owmap")
+                || file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary")
+                || file.hasFileExtension("sfz") || file.hasFileExtension("zip"))
             {
                 if (loadSampleMapFile(file))
                 {
@@ -2297,12 +2319,171 @@ void SampleMapComponent::autoMapRoundRobin()
     if (onStateChanged) onStateChanged();
 }
 
+void SampleMapComponent::showSaveMapMenu()
+{
+    juce::PopupMenu m;
+    m.addSectionHeader("Save / Export Sample Map");
+    m.addItem(1, "Save OWMB Sample Map (.owmap / .xml)...");
+    m.addSeparator();
+    m.addItem(2, "Export DecentSampler Preset (.dspreset + Samples/)...", !zones.empty());
+    m.addItem(3, "Export DecentSampler Library Package (.dslibrary)...", !zones.empty());
+
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&saveMapButton),
+        [this](int res) {
+            if (res == 1) saveSampleMapToFile();
+            else if (res == 2) exportDecentSamplerPreset();
+            else if (res == 3) exportDecentSamplerLibrary();
+        });
+}
+
+void SampleMapComponent::showExportBundleMenu()
+{
+    juce::PopupMenu m;
+    m.addSectionHeader("Export Self-Contained Instrument Bundle");
+    m.addItem(1, "Export Universal .zip Bundle (OWMB + DecentSampler .dspreset + Samples/)...", !zones.empty());
+    m.addItem(2, "Export DecentSampler Library Package (.dslibrary)...", !zones.empty());
+    m.addItem(3, "Export DecentSampler Folder Preset (.dspreset + Samples/)...", !zones.empty());
+
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&exportZipButton),
+        [this](int res) {
+            if (res == 1) exportSampleMapToZip();
+            else if (res == 2) exportDecentSamplerLibrary();
+            else if (res == 3) exportDecentSamplerPreset();
+        });
+}
+
+void SampleMapComponent::exportDecentSamplerPreset()
+{
+    if (zones.empty())
+    {
+        ToastOverlay::show("No zones mapped to export as .dspreset", true);
+        return;
+    }
+
+    juce::String defaultBase = "MyInstrument";
+    if (activeRackSlotName.isNotEmpty())
+        defaultBase = juce::File::createLegalFileName(activeRackSlotName);
+    else if (instrumentView.getState().instrumentName.isNotEmpty()
+             && instrumentView.getState().instrumentName != "Custom Instrument")
+        defaultBase = juce::File::createLegalFileName(instrumentView.getState().instrumentName);
+    else if (zones[0].sampleName.isNotEmpty())
+        defaultBase = juce::File::createLegalFileName(juce::File(zones[0].sampleName).getFileNameWithoutExtension());
+    if (defaultBase.isEmpty())
+        defaultBase = "MyInstrument";
+
+    auto chooser = std::make_shared<juce::FileChooser>(
+        "Export DecentSampler Preset (.dspreset + Samples/)",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(defaultBase + ".dspreset"),
+        "*.dspreset");
+
+    juce::Component::SafePointer<SampleMapComponent> safeThis(this);
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode
+                             | juce::FileBrowserComponent::canSelectFiles
+                             | juce::FileBrowserComponent::warnAboutOverwriting,
+                         [safeThis, chooser](const juce::FileChooser& fc) {
+        if (safeThis == nullptr) return;
+        auto target = fc.getResult();
+        if (target == juce::File()) return;
+        if (!target.hasFileExtension("dspreset"))
+            target = target.withFileExtension("dspreset");
+
+        auto capturedState = safeThis->getState();
+        AudioEngine* enginePtr = &safeThis->audioEngine;
+        ToastOverlay::show("Exporting DecentSampler .dspreset & Samples...");
+
+        juce::Thread::launch([target, capturedState, enginePtr]() mutable {
+            juce::String err;
+            const bool ok = DecentSamplerFormat::exportPresetWithSamples(capturedState, target, enginePtr, err);
+            const int zoneCount = static_cast<int>(capturedState.zones.size());
+            juce::MessageManager::callAsync([ok, target, zoneCount, err] {
+                if (ok)
+                {
+                    ToastOverlay::show("Exported DecentSampler preset: " + target.getFileName());
+                    juce::AlertWindow::showMessageBoxAsync(
+                        juce::AlertWindow::InfoIcon,
+                        "DecentSampler Export Complete",
+                        "Successfully exported " + juce::String(zoneCount)
+                            + " zone(s) (including all Round-Robin groups, velocity layers, loops, crossfades, ADSR, UI knobs, and OWMB metadata) to:\n"
+                            + target.getFullPathName());
+                }
+                else
+                {
+                    ToastOverlay::show("DecentSampler export failed: " + err, true);
+                }
+            });
+        });
+    });
+}
+
+void SampleMapComponent::exportDecentSamplerLibrary()
+{
+    if (zones.empty())
+    {
+        ToastOverlay::show("No zones mapped to export as .dslibrary", true);
+        return;
+    }
+
+    juce::String defaultBase = "MyInstrument";
+    if (activeRackSlotName.isNotEmpty())
+        defaultBase = juce::File::createLegalFileName(activeRackSlotName);
+    else if (instrumentView.getState().instrumentName.isNotEmpty()
+             && instrumentView.getState().instrumentName != "Custom Instrument")
+        defaultBase = juce::File::createLegalFileName(instrumentView.getState().instrumentName);
+    else if (zones[0].sampleName.isNotEmpty())
+        defaultBase = juce::File::createLegalFileName(juce::File(zones[0].sampleName).getFileNameWithoutExtension());
+    if (defaultBase.isEmpty())
+        defaultBase = "MyInstrument";
+
+    auto chooser = std::make_shared<juce::FileChooser>(
+        "Export DecentSampler Library Package (.dslibrary)",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(defaultBase + ".dslibrary"),
+        "*.dslibrary");
+
+    juce::Component::SafePointer<SampleMapComponent> safeThis(this);
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode
+                             | juce::FileBrowserComponent::canSelectFiles
+                             | juce::FileBrowserComponent::warnAboutOverwriting,
+                         [safeThis, chooser](const juce::FileChooser& fc) {
+        if (safeThis == nullptr) return;
+        auto target = fc.getResult();
+        if (target == juce::File()) return;
+        if (!target.hasFileExtension("dslibrary"))
+            target = target.withFileExtension("dslibrary");
+
+        auto capturedState = safeThis->getState();
+        AudioEngine* enginePtr = &safeThis->audioEngine;
+        ToastOverlay::show("Packaging DecentSampler .dslibrary...");
+
+        juce::Thread::launch([target, capturedState, enginePtr]() mutable {
+            juce::String err;
+            const bool ok = DecentSamplerFormat::exportDsLibrary(capturedState, target, enginePtr, err);
+            const int zoneCount = static_cast<int>(capturedState.zones.size());
+            juce::MessageManager::callAsync([ok, target, zoneCount, err] {
+                if (ok)
+                {
+                    ToastOverlay::show("Exported .dslibrary: " + target.getFileName());
+                    juce::AlertWindow::showMessageBoxAsync(
+                        juce::AlertWindow::InfoIcon,
+                        "DecentSampler Library Export Complete",
+                        "Successfully packaged " + juce::String(zoneCount)
+                            + " zone(s) with all Round-Robin groups, loops, UI, and audio samples into:\n"
+                            + target.getFullPathName());
+                }
+                else
+                {
+                    ToastOverlay::show("DecentSampler library export failed: " + err, true);
+                }
+            });
+        });
+    });
+}
+
 void SampleMapComponent::saveSampleMapToFile()
 {
     auto chooser = std::make_shared<juce::FileChooser>(
         "Save Sample Map",
-        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("MySampleMap.xml"),
-        "*.xml;*.samplemap;*.owmap");
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("MySampleMap.owmap"),
+        "*.owmap;*.samplemap;*.xml;*.dspreset;*.dslibrary");
 
     chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
                          [this, chooser](const juce::FileChooser& fc) {
@@ -2311,19 +2492,39 @@ void SampleMapComponent::saveSampleMapToFile()
             return;
 
         if (result.getFileExtension().isEmpty())
-            result = result.withFileExtension("xml");
+            result = result.withFileExtension("owmap");
 
         auto currentState = getState();
+        if (result.hasFileExtension("dspreset"))
+        {
+            juce::String err;
+            if (DecentSamplerFormat::exportPresetWithSamples(currentState, result, &audioEngine, err))
+                ToastOverlay::show("Exported DecentSampler preset: " + result.getFileName());
+            else
+                ToastOverlay::show("Export failed: " + err, true);
+            return;
+        }
+        if (result.hasFileExtension("dslibrary"))
+        {
+            juce::String err;
+            if (DecentSamplerFormat::exportDsLibrary(currentState, result, &audioEngine, err))
+                ToastOverlay::show("Exported DecentSampler library: " + result.getFileName());
+            else
+                ToastOverlay::show("Export failed: " + err, true);
+            return;
+        }
+
         currentState.saveToFile(result);
+        ToastOverlay::show("Saved Sample Map: " + result.getFileName());
     });
 }
 
 void SampleMapComponent::loadSampleMapFromFile()
 {
     auto chooser = std::make_shared<juce::FileChooser>(
-        "Load Sample Map or SFZ",
+        "Load Sample Map, DecentSampler Preset, or SFZ",
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
-        "*.xml;*.samplemap;*.owmap;*.sfz;*.zip");
+        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.xml;*.sfz;*.zip");
 
     juce::Component::SafePointer<SampleMapComponent> safeThis(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -2484,6 +2685,8 @@ void SampleMapComponent::downloadAndImportInstrument(const juce::String& rawInpu
 
         // Check if this is a GitHub repository URL (not a direct file link)
         const bool isDirectAsset = input.endsWithIgnoreCase(".zip")
+                                || input.endsWithIgnoreCase(".dslibrary")
+                                || input.endsWithIgnoreCase(".dspreset")
                                 || input.endsWithIgnoreCase(".sfz")
                                 || input.endsWithIgnoreCase(".owmap")
                                 || input.endsWithIgnoreCase(".samplemap")
@@ -2711,12 +2914,13 @@ void SampleMapComponent::downloadAndImportInstrument(const juce::String& rawInpu
                     zip.uncompressEntry(i, extractDir, true);
 
                 juce::Array<juce::File> instrumentFiles;
-                extractDir.findChildFiles(instrumentFiles, juce::File::findFiles, true, "*.sfz;*.owmap;*.samplemap;*.xml");
+                extractDir.findChildFiles(instrumentFiles, juce::File::findFiles, true, "*.sfz;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml");
                 juce::Array<juce::File> preferred;
                 for (const auto& f : instrumentFiles)
                 {
                     if (!f.hasFileExtension("xml") || f.getFileName().equalsIgnoreCase("SampleMap.xml")
-                        || f.loadFileAsString().containsIgnoreCase("<SampleMap"))
+                        || f.loadFileAsString().containsIgnoreCase("<SampleMap")
+                        || f.loadFileAsString().containsIgnoreCase("<DecentSampler"))
                     {
                         preferred.add(f);
                     }
@@ -2801,6 +3005,11 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
         return SfzParser::parseFile(file, outState, outError);
     }
 
+    if (file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary"))
+    {
+        return DecentSamplerFormat::parseFile(file, outState, outError);
+    }
+
     if (file.hasFileExtension("zip"))
     {
         juce::File importBaseDir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
@@ -2820,10 +3029,10 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
             zip.uncompressEntry(i, importBaseDir, true);
 
         juce::Array<juce::File> xmlFiles;
-        importBaseDir.findChildFiles(xmlFiles, juce::File::findFiles, true, "*.xml;*.samplemap;*.owmap;*.sfz");
+        importBaseDir.findChildFiles(xmlFiles, juce::File::findFiles, true, "*.owmap;*.samplemap;*.dspreset;*.xml;*.sfz");
         if (xmlFiles.isEmpty())
         {
-            outError = "No SampleMap or SFZ found in ZIP archive.";
+            outError = "No SampleMap, DecentSampler preset, or SFZ found in ZIP archive.";
             return false;
         }
 
@@ -2831,6 +3040,8 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
         for (const auto& xf : xmlFiles)
         {
             if (xf.getFileName().equalsIgnoreCase("SampleMap.xml") ||
+                xf.hasFileExtension("owmap") ||
+                xf.hasFileExtension("samplemap") ||
                 xf.getFileNameWithoutExtension().equalsIgnoreCase(file.getFileNameWithoutExtension()))
             {
                 chosenXml = xf;
@@ -2838,6 +3049,12 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
             }
         }
         return parseSampleMapFromFile(chosenXml, outState, outError);
+    }
+
+    if (auto probeXml = juce::XmlDocument::parse(file))
+    {
+        if (DecentSamplerFormat::isDecentSamplerXml(*probeXml))
+            return DecentSamplerFormat::parseFile(file, outState, outError);
     }
 
     outState = SampleMapState::loadFromFile(file);
@@ -2973,12 +3190,16 @@ void SampleMapComponent::exportSampleMapToZip()
 
             SampleMapState exportState = capturedState;
             exportState.zones.clear();
+            std::vector<DecentSamplerFormat::ResolvedZoneAsset> dsResolvedAssets;
 
             std::set<juce::String> usedNames;
 
             for (size_t i = 0; i < capturedZones.size(); ++i)
             {
                 const auto& z = capturedZones[i];
+                const SampleMapZoneState origZoneState = (i < capturedState.zones.size())
+                    ? capturedState.zones[i]
+                    : SampleMapZoneState{};
 
                 juce::String rawName = juce::File(z.filePath).getFileName();
                 if (rawName.isEmpty())
@@ -3005,6 +3226,7 @@ void SampleMapComponent::exportSampleMapToZip()
                 // Retrieve audio data (from engine cache, disk file, or loaded master buffer)
                 juce::AudioBuffer<float> zoneBuffer;
                 double sampleRate = 44100.0;
+                juce::int64 exportedFrames = 0;
                 bool gotBuffer = enginePtr->getCachedSampleCopy(z.filePath, zoneBuffer, sampleRate);
 
                 if (!gotBuffer)
@@ -3030,6 +3252,7 @@ void SampleMapComponent::exportSampleMapToZip()
 
                 if (gotBuffer && zoneBuffer.getNumSamples() > 0)
                 {
+                    exportedFrames = zoneBuffer.getNumSamples();
                     targetWav.deleteFile();
                     auto* outStream = targetWav.createOutputStream().release();
                     if (outStream != nullptr)
@@ -3044,10 +3267,16 @@ void SampleMapComponent::exportSampleMapToZip()
                 }
                 else if (juce::File(z.filePath).existsAsFile())
                 {
-                    juce::File(z.filePath).copyFileTo(targetWav);
+                    juce::File srcF(z.filePath);
+                    if (std::unique_ptr<juce::AudioFormatReader> r = std::unique_ptr<juce::AudioFormatReader>(enginePtr->getFormatManager().createReaderFor(srcF)))
+                    {
+                        exportedFrames = r->lengthInSamples;
+                        sampleRate = (r->sampleRate > 0.0) ? r->sampleRate : 44100.0;
+                    }
+                    srcF.copyFileTo(targetWav);
                 }
 
-                SampleMapZoneState zoneState;
+                SampleMapZoneState zoneState = origZoneState;
                 zoneState.filePath = "Samples/" + uniqueName;
                 zoneState.sampleName = uniqueName;
                 zoneState.rootNote = z.rootNote;
@@ -3063,18 +3292,28 @@ void SampleMapComponent::exportSampleMapToZip()
                 zoneState.sustainLevel = z.sustainLevel;
                 zoneState.releaseMs = z.releaseMs;
                 exportState.zones.push_back(zoneState);
+
+                DecentSamplerFormat::ResolvedZoneAsset dsAsset;
+                dsAsset.zone = zoneState;
+                dsAsset.relativeSamplePath = "Samples/" + uniqueName;
+                dsAsset.totalFrames = exportedFrames;
+                dsAsset.sampleRate = sampleRate;
+                dsResolvedAssets.push_back(std::move(dsAsset));
             }
 
             juce::File xmlFile = tempDir.getChildFile("SampleMap.xml");
             exportState.saveToFile(xmlFile);
 
-            // Also create a named xml corresponding to the zip name
+            // Also create a named xml AND a ready-to-load DecentSampler .dspreset inside the universal bundle!
             juce::String bundleBase = targetZip.getFileNameWithoutExtension();
             if (bundleBase != "SampleMap")
             {
                 juce::File namedXml = tempDir.getChildFile(bundleBase + ".xml");
                 exportState.saveToFile(namedXml);
             }
+            juce::File dspresetFile = tempDir.getChildFile(bundleBase + ".dspreset");
+            if (auto dsXml = DecentSamplerFormat::buildPresetXml(exportState, dsResolvedAssets, bundleBase))
+                dsXml->writeTo(dspresetFile);
 
             // Build the zip archive
             juce::ZipFile::Builder zipBuilder;
@@ -3085,6 +3324,8 @@ void SampleMapComponent::exportSampleMapToZip()
                 if (namedXml.existsAsFile())
                     zipBuilder.addFile(namedXml, 9, bundleBase + ".xml");
             }
+            if (dspresetFile.existsAsFile())
+                zipBuilder.addFile(dspresetFile, 9, bundleBase + ".dspreset");
 
             juce::Array<juce::File> sampleFiles;
             samplesDir.findChildFiles(sampleFiles, juce::File::findFiles, false);
@@ -3651,6 +3892,9 @@ void SampleMapComponent::mouseDown(const juce::MouseEvent& e)
                     menu.addItem(2, "Auto Pitch Map");
                     menu.addItem(3, "Auto Chromatic Map");
                     menu.addItem(5, "Export Zones as .mid Pattern...");
+                    menu.addItem(6, "Export DecentSampler Preset (.dspreset)...");
+                    menu.addItem(7, "Export DecentSampler Library (.dslibrary)...");
+                    menu.addSeparator();
                     menu.addItem(4, "Reveal in Finder");
 
                     menu.showMenuAsync(juce::PopupMenu::Options().withMousePosition(), [this, z](int result) {
@@ -3669,6 +3913,14 @@ void SampleMapComponent::mouseDown(const juce::MouseEvent& e)
                         else if (result == 5)
                         {
                             exportZonesAsMidiPattern();
+                        }
+                        else if (result == 6)
+                        {
+                            exportDecentSamplerPreset();
+                        }
+                        else if (result == 7)
+                        {
+                            exportDecentSamplerLibrary();
                         }
                         else if (result == 4)
                         {
@@ -4510,10 +4762,10 @@ void SampleMapComponent::buttonClicked(juce::Button* button)
     else if (button == &autoMapVelButton) autoMapVelocityLayers();
     else if (button == &autoMapRRButton) autoMapRoundRobin();
     else if (button == &clearMapButton) clearAllZones();
-    else if (button == &saveMapButton) saveSampleMapToFile();
+    else if (button == &saveMapButton) showSaveMapMenu();
     else if (button == &loadMapButton) loadSampleMapFromFile();
     else if (button == &urlImportButton) loadSampleMapFromUrlDialog();
-    else if (button == &exportZipButton) exportSampleMapToZip();
+    else if (button == &exportZipButton) showExportBundleMenu();
     else if (button == &velLinBtn) applyVelocityPreset(0);
     else if (button == &velSoftBtn) applyVelocityPreset(1);
     else if (button == &velHardBtn) applyVelocityPreset(2);
@@ -4910,15 +5162,19 @@ void SampleMapComponent::openLorisResynthesisForSample(const juce::File& file)
 
     LorisResynthesisDialog::showDialog(this, file, buf, sr, detectedRoot, [this](const std::vector<ResynthesizedZone>& generatedZones) {
         applyResynthesizedZones(generatedZones);
-    }, initLoop, hasLoopRegion, loopIn, loopOut, xfadeMs);
+    }, initLoop, hasLoopRegion, loopIn, loopOut, xfadeMs, &audioEngine);
 }
 
 void SampleMapComponent::applyResynthesizedZones(const std::vector<ResynthesizedZone>& generatedZones)
 {
     if (generatedZones.empty()) return;
 
-    clearAllZones();
+    const int placementMode = generatedZones.front().mapPlacementMode;
+    if (placementMode == 0)
+        clearAllZones();
+
     bool anyLooped = false;
+    const size_t firstInsertedIdx = zones.size();
 
     for (const auto& gz : generatedZones)
     {
@@ -4945,15 +5201,17 @@ void SampleMapComponent::applyResynthesizedZones(const std::vector<Resynthesized
             z.rootNote = gz.rootNote;
             z.keyLow = gz.keyLow;
             z.keyHigh = gz.keyHigh;
-            z.velLow = 0;
-            z.velHigh = 127;
-            z.roundRobinIndex = 1;
+            z.velLow = gz.velLow;
+            z.velHigh = gz.velHigh;
+            z.roundRobinIndex = std::max(1, gz.roundRobinIndex);
+            z.isReleaseTrigger = gz.isReleaseTrigger;
+            z.outputBus = instrumentOutputBus;
             z.fineTuneCents = 0.0f;
-            z.gainDb = 0.0f;
-            z.attackMs = 5.0f;
-            z.decayMs = 100.0f;
-            z.sustainLevel = 1.0f;
-            z.releaseMs = 200.0f;
+            z.gainDb = gz.isReleaseTrigger ? -6.0f : 0.0f;
+            z.attackMs = globalAttackMs;
+            z.decayMs = globalDecayMs;
+            z.sustainLevel = globalSustainLevel;
+            z.releaseMs = globalReleaseMs;
             z.loopInRatio = gz.loopInRatio;
             z.loopOutRatio = gz.loopOutRatio;
             z.loopCrossfadeMs = gz.loopCrossfadeMs;
@@ -4980,14 +5238,15 @@ void SampleMapComponent::applyResynthesizedZones(const std::vector<Resynthesized
         }
     }
 
-    if (!zones.empty())
+    if (firstInsertedIdx < zones.size())
     {
-        selectedZoneIndex = 0;
+        selectedZoneIndex = static_cast<int>(firstInsertedIdx);
         selectedZoneIndices.clear();
-        selectedZoneIndices.insert(0);
-        zones[0].isSelected = true;
+        selectedZoneIndices.insert(selectedZoneIndex);
+        zones[firstInsertedIdx].isSelected = true;
     }
 
+    rebuildZoneFilterOptions();
     resized();
     repaint();
     if (onStateChanged) onStateChanged();

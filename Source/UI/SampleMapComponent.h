@@ -161,6 +161,10 @@ public:
     void autoMapVelocityLayers();
     void autoMapRoundRobin();
     void saveSampleMapToFile();
+    void showSaveMapMenu();
+    void showExportBundleMenu();
+    void exportDecentSamplerPreset();
+    void exportDecentSamplerLibrary();
     void loadSampleMapFromFile();
     void loadSampleMapFromUrlDialog();
     void downloadAndImportInstrument(const juce::String& urlOrRepo);

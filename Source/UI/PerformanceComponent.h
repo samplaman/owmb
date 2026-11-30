@@ -96,6 +96,7 @@ public:
 
     void updateTelemetry();
     void syncKnobValues();
+    void rebuildParameterControls();
 
 private:
     void drawRackOverlay(juce::Graphics& g, const juce::Rectangle<float>& bounds);
@@ -109,12 +110,14 @@ private:
     std::function<void(int)> moveDownCallback;
     std::function<void(int)> deleteCallback;
     std::function<void()> paramsChangedCallback;
+    std::function<void(int, const EffectParamInfo&)> knobRightClickCallback;
 
     // Header Controls
     juce::Label slotLabel;
     juce::TextButton powerButton;
     juce::Label titleBadge;
     juce::ComboBox presetCombo;
+    juce::TextButton btnEditScript { "Edit Code" };
     juce::TextButton btnMoveUp { "Move Up" };
     juce::TextButton btnMoveDown { "Move Down" };
     juce::TextButton btnDelete { "X" };

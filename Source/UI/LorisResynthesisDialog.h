@@ -12,12 +12,15 @@
 namespace openwav
 {
 
+class AudioEngine;
+
 class LorisResynthesisDialog : public juce::Component,
                                public juce::Button::Listener,
                                public juce::ComboBox::Listener
 {
 public:
-    explicit LorisResynthesisDialog(std::function<void(const std::vector<ResynthesizedZone>&)> onFinishedCallback);
+    explicit LorisResynthesisDialog(std::function<void(const std::vector<ResynthesizedZone>&)> onFinishedCallback,
+                                    AudioEngine* previewEngine = nullptr);
     ~LorisResynthesisDialog() override;
 
     void setSourceSample(const juce::File& file,
@@ -47,49 +50,85 @@ public:
                            bool hasExplicitLoopRegion = false,
                            double initialLoopInRatio = 0.0,
                            double initialLoopOutRatio = 1.0,
-                           double initialCrossfadeMs = -1.0);
+                           double initialCrossfadeMs = -1.0,
+                           AudioEngine* previewEngine = nullptr);
 
 private:
     void populateNoteComboBox(juce::ComboBox& box, int defaultNote);
+    LorisResynthesisConfig buildCurrentConfig() const;
+    void updateBankEstimateLabel();
+    void previewSingleNote();
     void startResynthesis();
+    void setControlsEnabled(bool enabled);
     void updateStatus(float progress, const juce::String& text);
 
     std::function<void(const std::vector<ResynthesizedZone>&)> onFinished;
+    AudioEngine* audioEngine { nullptr };
 
     LorisResynthesizer resynthesizer;
     LorisResynthesisConfig config;
 
-    // UI Components
+    // Header
     juce::Label titleLabel;
     juce::Label sampleInfoLabel;
+    juce::Label bankSummaryBadge;
 
-    // Root Note
+    // Left Column: Key Range & Sample Mapper Multi-Layering
+    juce::Label sectionMapLabel { {}, "KEY RANGE & MAPPER LAYERS" };
     juce::Label rootNoteLabel;
     juce::ComboBox rootNoteBox;
-    juce::TextButton autoDetectBtn { "Auto Detect" };
+    juce::TextButton autoDetectBtn { "Auto" };
 
-    // Range & Stride
     juce::Label minNoteLabel;
     juce::ComboBox minNoteBox;
     juce::Label maxNoteLabel;
     juce::ComboBox maxNoteBox;
+
     juce::Label strideLabel;
     juce::ComboBox strideBox;
 
-    // Settings
-    juce::ToggleButton formantLockToggle { "Preserve Acoustic Formants (Natural Sound)" };
-    juce::ToggleButton loopZonesToggle { "Loop Resynthesized Notes (With Crossfade)" };
-    juce::Label xfadeLabel;
-    juce::Slider xfadeSlider;
+    juce::Label velLayersLabel { {}, "Velocity Layers:" };
+    juce::ComboBox velLayersBox;
+
+    juce::Label rrCountLabel { {}, "Round-Robins:" };
+    juce::ComboBox rrCountBox;
+
+    juce::Label placementLabel { {}, "Map Placement:" };
+    juce::ComboBox placementBox;
+
     juce::Label qualityLabel;
     juce::ComboBox qualityBox;
 
-    // Progress
+    // Right Column: Additive Spectral, Formant & Temporal Sculpting
+    juce::Label sectionSculptLabel { {}, "SPECTRAL & TEMPORAL SCULPTING" };
+    juce::Label harmonicModeLabel { {}, "Harmonics:" };
+    juce::ComboBox harmonicModeBox;
+
+    juce::ToggleButton formantLockToggle { "Preserve Formants" };
+    juce::Label formantShiftLabel { {}, "Formant Shift:" };
+    juce::Slider formantShiftSlider;
+
+    juce::Label timeStretchLabel { {}, "Time Stretch:" };
+    juce::Slider timeStretchSlider;
+    juce::ToggleButton preserveTransientToggle { "Lock Attack Transient (Dilator)" };
+    juce::ToggleButton keyScaleDecayToggle { "Acoustic Key-Scaled Decay" };
+
+    juce::Label noisinessLabel { {}, "Breath / Noise:" };
+    juce::Slider noisinessSlider;
+
+    juce::Label stereoSpreadLabel { {}, "Stereo Spread:" };
+    juce::Slider stereoSpreadSlider;
+
+    juce::ToggleButton loopZonesToggle { "Sustain Loop Notes" };
+    juce::Label xfadeLabel;
+    juce::Slider xfadeSlider;
+
+    // Progress & Footer Buttons
     juce::ProgressBar progressBar;
     double progressValue { 0.0 };
     juce::Label statusLabel;
 
-    // Buttons
+    juce::TextButton previewBtn { "Preview Note" };
     juce::TextButton startBtn { "Generate Resynthesized Bank" };
     juce::TextButton cancelBtn { "Cancel" };
 

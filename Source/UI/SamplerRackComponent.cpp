@@ -927,7 +927,7 @@ bool SamplerRackComponent::createSlotFromFile(const juce::File& file)
     if (!file.existsAsFile() || static_cast<int>(rackState.slots.size()) >= AudioEngine::MaxSamplerRackSlots)
         return false;
 
-    if (file.hasFileExtension("owmap;samplemap;xml;sfz;zip"))
+    if (file.hasFileExtension("owmap;samplemap;xml;dspreset;dslibrary;sfz;zip"))
     {
         SampleMapState parsed;
         juce::String err;
@@ -993,9 +993,9 @@ void SamplerRackComponent::showAddSamplerMenu()
 void SamplerRackComponent::promptLoadMultipleMapFiles()
 {
     auto chooser = std::make_shared<juce::FileChooser>(
-        "Load Sample Map / SFZ / ZIP Instruments into Sampler Rack",
+        "Load Sample Map / DecentSampler / SFZ / ZIP Instruments into Sampler Rack",
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
-        "*.owmap;*.samplemap;*.xml;*.sfz;*.zip;*.wav;*.flac;*.aiff;*.mp3");
+        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.xml;*.sfz;*.zip;*.wav;*.flac;*.aiff;*.mp3");
 
     juce::Component::SafePointer<SamplerRackComponent> safeThis(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode
@@ -1014,9 +1014,9 @@ void SamplerRackComponent::loadMapFileIntoSlot(int index)
         return;
 
     auto chooser = std::make_shared<juce::FileChooser>(
-        "Load Sample Map / SFZ / ZIP into Slot #" + juce::String(index + 1),
+        "Load Sample Map / DecentSampler / SFZ / ZIP into Slot #" + juce::String(index + 1),
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
-        "*.owmap;*.samplemap;*.xml;*.sfz;*.zip;*.wav;*.flac;*.aiff;*.mp3");
+        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.xml;*.sfz;*.zip;*.wav;*.flac;*.aiff;*.mp3");
 
     juce::Component::SafePointer<SamplerRackComponent> safeThis(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -1027,7 +1027,7 @@ void SamplerRackComponent::loadMapFileIntoSlot(int index)
             return;
 
         auto& sl = safeThis->rackState.slots[static_cast<size_t>(index)];
-        if (file.hasFileExtension("owmap;samplemap;xml;sfz;zip"))
+        if (file.hasFileExtension("owmap;samplemap;dspreset;dslibrary;xml;sfz;zip"))
         {
             SampleMapState parsed;
             juce::String err;
@@ -1259,7 +1259,7 @@ bool SamplerRackComponent::isInterestedInFileDrag(const juce::StringArray& files
     for (const auto& f : files)
     {
         juce::File file(f);
-        if (file.hasFileExtension("owmap;samplemap;xml;sfz;zip;wav;mp3;flac;aif;aiff;aifc;ogg;m4a;caf;aac"))
+        if (file.hasFileExtension("owmap;samplemap;dspreset;dslibrary;xml;sfz;zip;wav;mp3;flac;aif;aiff;aifc;ogg;m4a;caf;aac"))
             return true;
     }
     return false;

@@ -114,6 +114,8 @@ target_sources(OpenWav PRIVATE
     Source/Models/PluginState.h
     Source/Models/SfzParser.h
     Source/Models/SfzParser.cpp
+    Source/Models/DecentSamplerFormat.h
+    Source/Models/DecentSamplerFormat.cpp
     Source/Database/TagDatabaseManager.h
     Source/Database/TagDatabaseManager.cpp
     Source/Scanner/LibraryScanner.h
@@ -124,6 +126,8 @@ target_sources(OpenWav PRIVATE
     Source/Audio/LorisResynthesizer.cpp
     Source/Audio/AutoSamplerEngine.h
     Source/Audio/AutoSamplerEngine.cpp
+    Source/Audio/WaveScriptDSP.h
+    Source/Audio/WaveScriptDSP.cpp
     Source/Audio/PerformanceRackDSP.h
     Source/Audio/PerformanceRackDSP.cpp
     Source/AI/AudioEmbeddingEngine.h
@@ -170,6 +174,8 @@ target_sources(OpenWav PRIVATE
     Source/UI/InstrumentViewComponent.cpp
     Source/UI/PerformanceComponent.h
     Source/UI/PerformanceComponent.cpp
+    Source/UI/WaveScriptEditorDialog.h
+    Source/UI/WaveScriptEditorDialog.cpp
     Source/UI/MultiOutMixerComponent.h
     Source/UI/MultiOutMixerComponent.cpp
     Source/UI/SliceConfigComponent.h
