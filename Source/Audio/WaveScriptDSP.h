@@ -74,7 +74,7 @@ enum class WaveBuiltin : uint8_t
     // 3-arg
     Clamp, Mix, Wrap, OnePole,
     // 4-arg
-    SvfLp, SvfHp, SvfBp, SvfNotch, EnvFollow
+    SvfLp, SvfHp, SvfBp, SvfNotch, SvfAp, SvfPeak, AllpassDelay, EnvFollow
 };
 
 struct WaveInstruction
@@ -108,7 +108,7 @@ struct WaveScriptProgram
     static constexpr uint16_t RegP4          = 13;
     static constexpr uint16_t RegMix         = 14;
     static constexpr uint16_t FirstUserReg   = 16;
-    static constexpr uint16_t MaxRegisters   = 256;
+    static constexpr uint16_t MaxRegisters   = 1024;
 
     juce::String scriptName { "Custom WaveScript" };
     juce::String sourceCode;
@@ -124,10 +124,10 @@ struct WaveScriptProgram
 class WaveScriptRuntimeState
 {
 public:
-    static constexpr int NumDelaySlots = 4;
-    static constexpr int NumFilterSlots = 8;
-    static constexpr int NumOscSlots = 8;
-    static constexpr int NumEnvSlots = 4;
+    static constexpr int NumDelaySlots = 8;
+    static constexpr int NumFilterSlots = 16;
+    static constexpr int NumOscSlots = 16;
+    static constexpr int NumEnvSlots = 8;
 
     void prepare(double sampleRate, int maxDelaySeconds = 2);
     void reset();
@@ -136,11 +136,12 @@ public:
 
     double readDelayHermite(int slot, double delaySamples) const;
     void writeDelay(int slot, double sample);
+    double runAllpassDelay(int slot, double x, double delaySamples, double g);
     void advanceDelayWriteHeads();
 
     double runOnePole(int slot, double x, double cutoffHz);
     double runDcBlock(int slot, double x);
-    double runSvf(int slot, double x, double cutoffHz, double q, int mode); // 0=LP, 1=HP, 2=BP, 3=Notch
+    double runSvf(int slot, double x, double cutoffHz, double q, int mode); // 0=LP, 1=HP, 2=BP, 3=Notch, 4=AP, 5=Peak
     double runOsc(int slot, double freqHz, int mode); // 0=Phasor, 1=Sin, 2=Tri
     double runEnvFollow(int slot, double x, double attackMs, double releaseMs);
     double nextRandomBipolar();
@@ -190,6 +191,7 @@ public:
 
     struct FactoryPreset
     {
+        juce::String category;
         juce::String name;
         juce::String code;
     };

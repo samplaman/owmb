@@ -47,8 +47,9 @@ Turn samples into playable instruments (pianos, drum kits, synths, pads) with MI
 
 ![OWMB Sample Map Editor View](docs/screenshots/08-sample-map.png)
 
-### 8. 21-Effect Modular Rack
-Shape your sampler instruments in real time with a reorderable effects rack featuring **21 DSP effects** and presets:
+### 8. 22-Effect Modular Rack & WaveScript Live DSP
+Shape your sampler instruments in real time with a reorderable effects rack featuring **22 DSP modules**, **36 multi-unit rack chains**, and **100 WaveScript DSP examples**:
+- **WaveScript Live DSP (User Code Module)**: Write real-time `@init`, `@block`, and `@sample` audio DSP algorithms in the built-in IDE (`Cmd/Ctrl + Enter` lock-free hot-swap) or browse **100 factory scripts** across 10 categories.
 - **Lo-Fi & Creative**: **Live Granulator** (with Freeze mode, grain size, density, pitch, spray, and stereo spread), **Tape Wow & Flutter**, and **Vintage Bitcrusher**.
 - **Spatial & Time**: **Shimmer Reverb**, **Studio Reverb**, **Stereo Delay**, **Tape & BBD Flanger**, and **Stereo Width & Imager**.
 - **Dynamics & Tone**: **Transient Shaper**, **Global ADSR Envelope**, **VCA Compressor**, **3-Band Parametric EQ**, **Multi-Mode SVF Filter**, **Analog Saturation**, **Dynamic Auto-Wah**, and **Amp & Cabinet Simulator**.
@@ -106,6 +107,94 @@ Pre-built binaries and installers for **Windows 11**, **macOS** (Universal for A
 > - **Native Package Installer (`.pkg`)**: Run `OWMB-macOS-Universal-Installer.pkg` to install the standalone application (`/Applications`), VST3 (`/Library/Audio/Plug-Ins/VST3`), and AU Component (`/Library/Audio/Plug-Ins/Components`).
 > - **Disk Image Installer (`.dmg`)**: You can also open `OWMB-macOS-Universal-Installer.dmg` and drag the app and plugins into the folder shortcuts.
 > - If macOS Gatekeeper displays an "unidentified developer" prompt, Control-click (or right-click) the `.pkg` and select **Open**, or navigate to **System Settings > Privacy & Security** and click **Open Anyway**.
+
+---
+
+## WaveScript Live DSP Scripting Reference
+
+OWMB includes **WaveScript DSP**, a zero-allocation, real-time audio scripting language and built-in IDE inside the Effects Rack (**+ Add Effect > WaveScript DSP**). Scripts compile directly into flat 64-bit register bytecode (`1,024` registers, zero heap allocations, and zero locks on the audio thread) and hot-swap live while audio is playing. Every WaveScript module exposes 4 custom hardware knobs (`p1`–`p4`) plus `Mix` that can be automated or bound to custom instrument controls in **Knob Edit View**, saved/loaded as `.owdsp` files, or chosen from **100 built-in factory DSP examples** across 10 categories.
+
+### 1. Header Directives & Execution Sections
+
+Declare your module name and up to 4 custom rotary knobs at the top of a script using `// @name` and `// @param`, then organize code into `@init`, `@block`, and `@sample` sections:
+
+```c
+// @name Ping-Pong Mod Delay
+// @param p1 "Time" 30 950 320 " ms"
+// @param p2 "Feedback" 0 92 48 "%"
+// @param p3 "Mod Depth" 0 100 28 "%"
+// @param p4 "Damping" 600 14000 4800 " Hz"
+
+@init
+// Runs once when compiled or reset (initialize state variables)
+phase = 0;
+
+@block
+// Runs once per audio buffer (precompute dB/Hz/sample scalars outside the tight loop)
+baseSamples = (p1 * 0.001) * sr;
+fb = p2 * 0.01;
+modSamples = (p3 * 0.01) * (0.0025 * sr);
+
+@sample
+// Runs every stereo sample frame (read inL/inR, write outL/outR)
+modL = lfoSin(0, 0.65) * modSamples;
+modR = lfoSin(1, 0.71) * modSamples;
+
+tapL = delayRead(0, baseSamples + modL);
+tapR = delayRead(1, baseSamples * 0.75 - modR);
+
+delayWrite(0, softclip(onepole(0, inL + tapR * fb, p4)));
+delayWrite(1, softclip(onepole(1, inR + tapL * fb, p4)));
+
+outL = tapL;
+outR = tapR;
+```
+
+### 2. Built-In Audio Variables
+
+| Variable | Access | Description |
+| :--- | :--- | :--- |
+| `inL`, `inR` | Read-only | Current stereo input sample frame (`-1.0` to `+1.0` nominal) |
+| `outL`, `outR` | Read / Write | Current stereo output sample frame (defaults to `inL`, `inR`) |
+| `p1`, `p2`, `p3`, `p4` | Read-only | Current values of the 4 custom `@param` rack knobs |
+| `wet` | Read-only | Module wet/dry mix (`0.0` to `1.0`) |
+| `sr` (or `srate`) | Read-only | Host audio sample rate in Hz (e.g., `44100.0`, `48000.0`) |
+| `blockSize` | Read-only | Number of samples in the current audio block |
+| `sampleIndex` | Read-only | Monotonic 64-bit sample frame counter since reset |
+| `time` | Read-only | Elapsed playback time in seconds (`sampleIndex / sr`) |
+| `pi`, `twopi` | Read-only | Mathematical constants $\pi$ and $2\pi$ |
+
+### 3. Language Syntax & Control Flow
+
+- **Variables**: Any identifier assigned (`gain = 0.5;`) becomes a persistent 64-bit floating-point register across `@init`, `@block`, and `@sample`.
+- **Operators**: `+`, `-`, `*`, `/`, `%`, compound assignments (`+=`, `-=`, `*=`, `/=`), comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), and boolean logic (`&&`, `||`, `!`).
+- **Branching**: `if (cond) { ... } else { ... }` and inline ternary expressions `cond ? a : b`.
+
+### 4. Built-In Real-Time DSP & Math Functions
+
+| Category | Functions & Signatures | Description |
+| :--- | :--- | :--- |
+| **SVF Filters** *(slots `0..15`)* | `svfLp(slot, x, hz, q)`<br>`svfHp(slot, x, hz, q)`<br>`svfBp(slot, x, hz, q)`<br>`svfPeak(slot, x, hz, q)`<br>`svfNotch(slot, x, hz, q)`<br>`svfAp(slot, x, hz, q)` | Zero-delay Cytomic trapezoidal State-Variable Filters (Lowpass, Highpass, Bandpass, unity-gain Bell/Formant Peak, Notch, and 2-pole Allpass; `q` `0.25..24.0`). |
+| **Utility Filters** *(slots `0..15`)* | `onepole(slot, x, hz)`<br>`dcblock(slot, x)` | 6 dB/oct one-pole lowpass / parameter smoother, and 15 Hz DC offset blocker. |
+| **Delays & Diffusers** *(slots `0..7`)* | `delayRead(slot, samples)`<br>`delayWrite(slot, x)`<br>`allpassDelay(slot, x, samples, g)` | Pre-allocated 2-second delay lines per slot with 4-point Hermite cubic interpolation and single-call Schroeder/Dattorro allpass diffusion (`g` `-0.95..0.95`). |
+| **Oscillators** *(slots `0..15`)* | `lfoSin(slot, hz)`<br>`lfoTri(slot, hz)`<br>`phasor(slot, hz)` | Phase-continuous bipolar sine/triangle LFOs (`-1..+1`) and unipolar ramp phasors (`0..1`, supports negative frequencies). |
+| **Dynamics** *(slots `0..7`)* | `envFollow(slot, x, atkMs, relMs)` | Smooth peak/envelope follower with independent attack and release times in ms. |
+| **Audio Conversions** | `db2gain(db)`, `gain2db(lin)`, `mtof(note)` | Decibel/linear gain conversions and MIDI note-to-Hz (`60` -> `261.63 Hz`). |
+| **Shaping & Mix** | `tanh(x)`, `softclip(x)`, `mix(a, b, t)`, `clamp(x, lo, hi)`, `wrap(x, lo, hi)`, `rand()` | Analog saturation, fast soft clipping, linear crossfade (`t` `0..1`), clamping, modular wrapping, and bipolar white noise. |
+| **Standard Math** | `sin`, `cos`, `tan`, `atan`, `atan2(y,x)`, `abs`, `sqrt`, `pow(x,y)`, `exp`, `log`, `log10`, `floor`, `ceil`, `round`, `fract`, `sign`, `min`, `max` | Safe real-time math intrinsics (protected against NaN, Inf, and divide-by-zero). |
+
+### 5. WaveScript IDE Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Cmd/Ctrl + Enter` | Compile & hot-swap script onto the live audio thread |
+| `Ctrl + Space` / `Alt + Space` | Open context-aware DSP function & variable autocomplete |
+| `Cmd/Ctrl + /` | Toggle `//` line comments on current line or selection |
+| `Cmd/Ctrl + D` | Duplicate current line or selection |
+| `Alt + Up` / `Alt + Down` | Move current line up or down |
+| `Shift + Alt + F` | Auto-format document indentation |
+| `Cmd/Ctrl + F` | Toggle inline Find & Replace bar |
+| `Cmd/Ctrl + =` / `-` / `0` | Zoom editor font size in, out, or reset to `13pt` |
 
 ---
 

@@ -2735,15 +2735,32 @@ float RackGranulator::getParameter(const juce::String& paramId) const
 
 juce::StringArray RackGranulator::getPresetNames() const
 {
-    return { "Shimmer Cloud (+12st)", "Frozen Pad", "Glitch Scatter", "Subtle Texture" };
+    return {
+        "Shimmer Cloud (+12st)",
+        "Frozen Pad",
+        "Glitch Scatter",
+        "Subtle Texture",
+        "Sub-Octave Fog (-12st)",
+        "Fifths Crystal (+7st)",
+        "Micro-Grain Stutter",
+        "Frozen Choir Sustainer"
+    };
 }
 
 void RackGranulator::loadPreset(int presetIndex)
 {
-    if (presetIndex == 0) { sizeMs = 150.0f; densityHz = 22.0f; pitchSemitones = 12.0f; sprayPercent = 30.0f; spreadPercent = 80.0f; freezeState = 0.0f; mixPercent = 50.0f; }
-    else if (presetIndex == 1) { sizeMs = 260.0f; densityHz = 16.0f; pitchSemitones = 0.0f; sprayPercent = 45.0f; spreadPercent = 75.0f; freezeState = 1.0f; mixPercent = 85.0f; }
-    else if (presetIndex == 2) { sizeMs = 45.0f; densityHz = 34.0f; pitchSemitones = 7.0f; sprayPercent = 85.0f; spreadPercent = 95.0f; freezeState = 0.0f; mixPercent = 65.0f; }
-    else { sizeMs = 110.0f; densityHz = 14.0f; pitchSemitones = 0.0f; sprayPercent = 18.0f; spreadPercent = 45.0f; freezeState = 0.0f; mixPercent = 35.0f; }
+    switch (presetIndex)
+    {
+        case 0: sizeMs = 150.0f; densityHz = 22.0f; pitchSemitones = 12.0f;  sprayPercent = 30.0f; spreadPercent = 80.0f; freezeState = 0.0f; mixPercent = 50.0f; break;
+        case 1: sizeMs = 260.0f; densityHz = 16.0f; pitchSemitones = 0.0f;   sprayPercent = 45.0f; spreadPercent = 75.0f; freezeState = 1.0f; mixPercent = 85.0f; break;
+        case 2: sizeMs = 45.0f;  densityHz = 34.0f; pitchSemitones = 7.0f;   sprayPercent = 85.0f; spreadPercent = 95.0f; freezeState = 0.0f; mixPercent = 65.0f; break;
+        case 3: sizeMs = 110.0f; densityHz = 14.0f; pitchSemitones = 0.0f;   sprayPercent = 18.0f; spreadPercent = 45.0f; freezeState = 0.0f; mixPercent = 35.0f; break;
+        case 4: sizeMs = 220.0f; densityHz = 15.0f; pitchSemitones = -12.0f; sprayPercent = 40.0f; spreadPercent = 70.0f; freezeState = 0.0f; mixPercent = 55.0f; break;
+        case 5: sizeMs = 135.0f; densityHz = 24.0f; pitchSemitones = 7.0f;   sprayPercent = 28.0f; spreadPercent = 88.0f; freezeState = 0.0f; mixPercent = 48.0f; break;
+        case 6: sizeMs = 22.0f;  densityHz = 42.0f; pitchSemitones = 0.0f;   sprayPercent = 12.0f; spreadPercent = 60.0f; freezeState = 0.0f; mixPercent = 75.0f; break;
+        case 7: sizeMs = 340.0f; densityHz = 20.0f; pitchSemitones = 12.0f;  sprayPercent = 55.0f; spreadPercent = 92.0f; freezeState = 1.0f; mixPercent = 90.0f; break;
+        default: break;
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2895,14 +2912,32 @@ float RackShimmerReverb::getParameter(const juce::String& paramId) const
 
 juce::StringArray RackShimmerReverb::getPresetNames() const
 {
-    return { "Cathedral Shimmer", "Fifths Halo (+7st)", "Dark Ambient" };
+    return {
+        "Cathedral Shimmer (+12st)",
+        "Fifths Halo (+7st)",
+        "Dark Sub Ambient (-12st)",
+        "Double Octave Spire (+24st)",
+        "Warm Unison Bloom (0st)",
+        "quartal Nebula (+5st)",
+        "Velvet Choir Cloud",
+        "Infinite Starlight"
+    };
 }
 
 void RackShimmerReverb::loadPreset(int presetIndex)
 {
-    if (presetIndex == 0) { roomSize = 88.0f; shimmerAmount = 65.0f; pitchSemi = 12.0f; damping = 28.0f; mixPercent = 50.0f; }
-    else if (presetIndex == 1) { roomSize = 78.0f; shimmerAmount = 50.0f; pitchSemi = 7.0f; damping = 40.0f; mixPercent = 45.0f; }
-    else { roomSize = 92.0f; shimmerAmount = 35.0f; pitchSemi = -12.0f; damping = 72.0f; mixPercent = 55.0f; }
+    switch (presetIndex)
+    {
+        case 0: roomSize = 88.0f; shimmerAmount = 65.0f; pitchSemi = 12.0f;  damping = 28.0f; mixPercent = 50.0f; break;
+        case 1: roomSize = 78.0f; shimmerAmount = 50.0f; pitchSemi = 7.0f;   damping = 40.0f; mixPercent = 45.0f; break;
+        case 2: roomSize = 92.0f; shimmerAmount = 35.0f; pitchSemi = -12.0f; damping = 72.0f; mixPercent = 55.0f; break;
+        case 3: roomSize = 85.0f; shimmerAmount = 58.0f; pitchSemi = 24.0f;  damping = 38.0f; mixPercent = 40.0f; break;
+        case 4: roomSize = 80.0f; shimmerAmount = 42.0f; pitchSemi = 0.0f;   damping = 45.0f; mixPercent = 42.0f; break;
+        case 5: roomSize = 84.0f; shimmerAmount = 52.0f; pitchSemi = 5.0f;   damping = 34.0f; mixPercent = 48.0f; break;
+        case 6: roomSize = 90.0f; shimmerAmount = 45.0f; pitchSemi = 12.0f;  damping = 62.0f; mixPercent = 52.0f; break;
+        case 7: roomSize = 98.0f; shimmerAmount = 82.0f; pitchSemi = 12.0f;  damping = 20.0f; mixPercent = 68.0f; break;
+        default: break;
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3034,14 +3069,32 @@ float RackTapeFlutter::getParameter(const juce::String& paramId) const
 
 juce::StringArray RackTapeFlutter::getPresetNames() const
 {
-    return { "VHS Lo-Fi", "Warm Mastering Tape", "Broken Cassette" };
+    return {
+        "VHS Lo-Fi",
+        "Warm Mastering Tape",
+        "Broken Cassette",
+        "Mellotron Tape Frame",
+        "Boards of Nostalgia",
+        "Reel-to-Reel 15 IPS",
+        "Sun-Warped Vinyl",
+        "Subtle Analog Drift"
+    };
 }
 
 void RackTapeFlutter::loadPreset(int presetIndex)
 {
-    if (presetIndex == 0) { wowAmount = 48.0f; flutterAmount = 35.0f; warmthAmount = 55.0f; toneHz = 6200.0f; mixPercent = 90.0f; }
-    else if (presetIndex == 1) { wowAmount = 12.0f; flutterAmount = 8.0f; warmthAmount = 35.0f; toneHz = 14500.0f; mixPercent = 70.0f; }
-    else { wowAmount = 80.0f; flutterAmount = 70.0f; warmthAmount = 75.0f; toneHz = 3800.0f; mixPercent = 100.0f; }
+    switch (presetIndex)
+    {
+        case 0: wowAmount = 48.0f; flutterAmount = 35.0f; warmthAmount = 55.0f; toneHz = 6200.0f;  mixPercent = 90.0f;  break;
+        case 1: wowAmount = 12.0f; flutterAmount = 8.0f;  warmthAmount = 35.0f; toneHz = 14500.0f; mixPercent = 70.0f;  break;
+        case 2: wowAmount = 80.0f; flutterAmount = 70.0f; warmthAmount = 75.0f; toneHz = 3800.0f;  mixPercent = 100.0f; break;
+        case 3: wowAmount = 32.0f; flutterAmount = 42.0f; warmthAmount = 48.0f; toneHz = 5400.0f;  mixPercent = 100.0f; break;
+        case 4: wowAmount = 62.0f; flutterAmount = 28.0f; warmthAmount = 60.0f; toneHz = 4900.0f;  mixPercent = 95.0f;  break;
+        case 5: wowAmount = 18.0f; flutterAmount = 14.0f; warmthAmount = 50.0f; toneHz = 12800.0f; mixPercent = 85.0f;  break;
+        case 6: wowAmount = 72.0f; flutterAmount = 10.0f; warmthAmount = 42.0f; toneHz = 7200.0f;  mixPercent = 100.0f; break;
+        case 7: wowAmount = 15.0f; flutterAmount = 12.0f; warmthAmount = 22.0f; toneHz = 16000.0f; mixPercent = 55.0f;  break;
+        default: break;
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3148,14 +3201,32 @@ float RackTransientShaper::getParameter(const juce::String& paramId) const
 
 juce::StringArray RackTransientShaper::getPresetNames() const
 {
-    return { "Punchy Drums", "Tight & Dry", "Roomy Sustain" };
+    return {
+        "Punchy Drums",
+        "Tight & Dry Gate-Feel",
+        "Roomy Sustain Bloom",
+        "Snappy Snare Crack",
+        "Soft Bowed Pad (No Attack)",
+        "Plucked Acoustic Bite",
+        "Slammed Smash Sustain",
+        "Subtle Mix Definition"
+    };
 }
 
 void RackTransientShaper::loadPreset(int presetIndex)
 {
-    if (presetIndex == 0) { attackAmt = 65.0f; sustainAmt = -15.0f; outputDb = 0.0f; mixPercent = 100.0f; }
-    else if (presetIndex == 1) { attackAmt = 30.0f; sustainAmt = -70.0f; outputDb = 1.0f; mixPercent = 100.0f; }
-    else { attackAmt = -10.0f; sustainAmt = 70.0f; outputDb = -1.5f; mixPercent = 100.0f; }
+    switch (presetIndex)
+    {
+        case 0: attackAmt = 65.0f;  sustainAmt = -15.0f; outputDb = 0.0f;  mixPercent = 100.0f; break;
+        case 1: attackAmt = 30.0f;  sustainAmt = -70.0f; outputDb = 1.0f;  mixPercent = 100.0f; break;
+        case 2: attackAmt = -10.0f; sustainAmt = 70.0f;  outputDb = -1.5f; mixPercent = 100.0f; break;
+        case 3: attackAmt = 88.0f;  sustainAmt = -25.0f; outputDb = -1.0f; mixPercent = 100.0f; break;
+        case 4: attackAmt = -90.0f; sustainAmt = 45.0f;  outputDb = 1.5f;  mixPercent = 100.0f; break;
+        case 5: attackAmt = 52.0f;  sustainAmt = -35.0f; outputDb = 0.5f;  mixPercent = 100.0f; break;
+        case 6: attackAmt = 40.0f;  sustainAmt = 80.0f;  outputDb = -2.5f; mixPercent = 85.0f;  break;
+        case 7: attackAmt = 24.0f;  sustainAmt = 10.0f;  outputDb = 0.0f;  mixPercent = 65.0f;  break;
+        default: break;
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3232,6 +3303,36 @@ juce::String RackScriptDSP::getScriptSourceCode() const
     return currentSourceCode;
 }
 
+juce::String RackScriptDSP::getScriptTitle() const
+{
+    const juce::ScopedLock sl(uiMetaLock);
+    return cachedScriptTitle.isNotEmpty() ? cachedScriptTitle : "WaveScript DSP";
+}
+
+int RackScriptDSP::getActivePresetIndex() const
+{
+    juce::String src;
+    juce::String title;
+    {
+        const juce::ScopedLock sl(uiMetaLock);
+        src = currentSourceCode.trim();
+        title = cachedScriptTitle;
+    }
+
+    const auto& presets = WaveScriptCompiler::getFactoryPresets();
+    for (size_t i = 0; i < presets.size(); ++i)
+    {
+        if (presets[i].code.trim() == src)
+            return static_cast<int>(i);
+    }
+    for (size_t i = 0; i < presets.size(); ++i)
+    {
+        if (presets[i].name.equalsIgnoreCase(title))
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
 WaveScriptCompileResult RackScriptDSP::getLastCompileResult() const
 {
     const juce::ScopedLock sl(uiMetaLock);
@@ -3240,7 +3341,10 @@ WaveScriptCompileResult RackScriptDSP::getLastCompileResult() const
 
 juce::String RackScriptDSP::getName() const
 {
-    return "WaveScript DSP";
+    const juce::String title = getScriptTitle();
+    if (title.isEmpty() || title.equalsIgnoreCase("WaveScript DSP"))
+        return "WaveScript DSP";
+    return "WS: " + title;
 }
 
 void RackScriptDSP::process(juce::AudioBuffer<float>& buffer)
@@ -3279,7 +3383,8 @@ void RackScriptDSP::process(juce::AudioBuffer<float>& buffer)
 
     if (pendingInitFlag.exchange(false, std::memory_order_acq_rel))
     {
-        for (size_t r = WaveScriptProgram::FirstUserReg; r < runtime.regs.size(); ++r)
+        const size_t limit = std::min(runtime.regs.size(), static_cast<size_t>(prog->totalRegistersUsed + 4));
+        for (size_t r = WaveScriptProgram::FirstUserReg; r < limit; ++r)
             runtime.regs[r] = 0.0;
         if (!prog->initCode.empty())
             runtime.executeSection(prog->initCode);
@@ -3505,141 +3610,282 @@ juce::StringArray PerformanceRackDSP::getRackTemplateNames() const
 {
     return {
         "Empty Rack",
-        "Lo-Fi Vintage Vinyl",
-        "Ambient Space Station",
-        "Slammed Drum Bus",
-        "Psychedelic Dub Echo",
-        "Clean Master Bus",
-        "Neo-Soul & Rhodes Keys",
-        "Guitar Hero Rig",
-        "Funkadelic Synth Bass",
-        "80s Dream Pop",
-        "Sci-Fi Sound Design",
-        "Stereo Width & Polish"
+        // Keys, Pads & Synths (1..8)
+        "Keys & Synths: Neo-Soul & Rhodes Keys",
+        "Keys & Synths: 80s Dream Pop Chorus",
+        "Keys & Synths: Funkadelic Synth Bass",
+        "Keys & Synths: Blade Runner CS-80 Brass",
+        "Keys & Synths: Solina Vintage String Machine",
+        "Keys & Synths: Acid 303 Squelch Line",
+        "Keys & Synths: Crystalline Shimmer Pad",
+        "Keys & Synths: Warm Prophet Poly Synth",
+        // Lo-Fi, Tape & Nostalgia (9..14)
+        "Lo-Fi & Tape: Lo-Fi Vintage Vinyl",
+        "Lo-Fi & Tape: Boards of Nostalgia Warble",
+        "Lo-Fi & Tape: 1987 SP-1200 Beatmaker",
+        "Lo-Fi & Tape: Worn 4-Track Portastudio",
+        "Lo-Fi & Tape: 78 RPM Shellac Gramophone",
+        "Lo-Fi & Tape: Outside the Club Wall",
+        // Ambient, Cinematic & Granular (15..20)
+        "Ambient & Cinema: Ambient Space Station",
+        "Ambient & Cinema: Frozen Granular Cathedral",
+        "Ambient & Cinema: Sub-Abyss Dark Braaam",
+        "Ambient & Cinema: Shoegaze Reverse Bloom",
+        "Ambient & Cinema: Sympathetic Resonant Harp",
+        "Ambient & Cinema: Infinite Velvet Drone",
+        // Drums, Percussion & Bass (21..25)
+        "Drums & Bass: Slammed Drum Bus",
+        "Drums & Bass: 80s Gated Snare Cannon",
+        "Drums & Bass: Transient Snap & Bus Glue",
+        "Drums & Bass: 808 Sub-Boom & Top Grit",
+        "Drums & Bass: Glitch Stutter Breakbeat",
+        // Guitars, Amps & Organs (26..30)
+        "Guitars & Organs: Guitar Hero Lead Rig",
+        "Guitars & Organs: Surf Spring Twang",
+        "Guitars & Organs: Psychedelic Dub Echo",
+        "Guitars & Organs: Cathedral Pipe Organ Maker",
+        "Guitars & Organs: Hendrix Optical Uni-Vibe",
+        // Vocals, Choirs & Mixing/Experimental (31..36)
+        "Vocals & Master: Talking Formant Choir",
+        "Vocals & Master: Eventide Micro-Shift Doubler",
+        "Vocals & Master: Clean Master Bus",
+        "Vocals & Master: Stereo Width & Polish",
+        "Vocals & Master: OTT Multiband Hype",
+        "Vocals & Master: Sci-Fi Sound Design Lab"
     };
 }
 
 void PerformanceRackDSP::loadRackTemplate(int templateIndex)
 {
     clearEffects();
+
+    auto addNative = [this](PerformanceEffectType t, int presetIdx) {
+        auto fx = addEffect(t);
+        if (fx) fx->loadPreset(presetIdx);
+        return fx;
+    };
+
+    auto addWaveScript = [this](const juce::String& presetName, float wetMixPct = 100.0f) {
+        auto fx = std::dynamic_pointer_cast<RackScriptDSP>(addEffect(PerformanceEffectType::ScriptDSP));
+        if (fx)
+        {
+            const auto& list = WaveScriptCompiler::getFactoryPresets();
+            for (size_t i = 0; i < list.size(); ++i)
+            {
+                if (list[i].name.equalsIgnoreCase(presetName))
+                {
+                    fx->loadPreset(static_cast<int>(i));
+                    break;
+                }
+            }
+            fx->setParameter("mix", wetMixPct);
+        }
+        return fx;
+    };
+
     switch (templateIndex)
     {
-        case 1: // Lo-Fi Vintage Vinyl
-        {
-            auto bc = addEffect(PerformanceEffectType::Bitcrusher);
-            if (bc) bc->loadPreset(0);
-            auto dist = addEffect(PerformanceEffectType::Distortion);
-            if (dist) dist->loadPreset(0);
-            auto filt = addEffect(PerformanceEffectType::Filter);
-            if (filt) filt->loadPreset(0);
+        // --- Keys, Pads & Synths ---
+        case 1: // Neo-Soul & Rhodes Keys
+            addNative(PerformanceEffectType::Phaser, 0);
+            addNative(PerformanceEffectType::Chorus, 1);
+            addNative(PerformanceEffectType::Tremolo, 0);
+            addNative(PerformanceEffectType::AmpCabinet, 1);
             break;
-        }
-        case 2: // Ambient Space Station
-        {
-            auto ch = addEffect(PerformanceEffectType::Chorus);
-            if (ch) ch->loadPreset(0);
-            auto del = addEffect(PerformanceEffectType::Delay);
-            if (del) del->loadPreset(1);
-            auto rev = addEffect(PerformanceEffectType::Reverb);
-            if (rev) rev->loadPreset(3);
+        case 2: // 80s Dream Pop Chorus
+            addNative(PerformanceEffectType::Flanger, 4);
+            addNative(PerformanceEffectType::Chorus, 0);
+            addNative(PerformanceEffectType::Delay, 2);
+            addNative(PerformanceEffectType::Reverb, 3);
             break;
-        }
-        case 3: // Slammed Drum Bus
-        {
-            auto comp = addEffect(PerformanceEffectType::Compressor);
-            if (comp) comp->loadPreset(0);
-            auto dist = addEffect(PerformanceEffectType::Distortion);
-            if (dist) dist->loadPreset(1);
-            auto eq = addEffect(PerformanceEffectType::ParametricEQ);
-            if (eq) eq->loadPreset(1);
+        case 3: // Funkadelic Synth Bass
+            addNative(PerformanceEffectType::AutoWah, 0);
+            addNative(PerformanceEffectType::Distortion, 0);
+            addNative(PerformanceEffectType::Compressor, 1);
             break;
-        }
-        case 4: // Psychedelic Dub Echo
-        {
-            auto trem = addEffect(PerformanceEffectType::Tremolo);
-            if (trem) trem->loadPreset(1);
-            auto del = addEffect(PerformanceEffectType::Delay);
-            if (del) del->loadPreset(3);
-            auto rev = addEffect(PerformanceEffectType::Reverb);
-            if (rev) rev->loadPreset(0);
+        case 4: // Blade Runner CS-80 Brass
+            addWaveScript("Tape Hysteresis Warmth", 85.0f);
+            addWaveScript("Dimension Ensemble Chorus", 55.0f);
+            addNative(PerformanceEffectType::Delay, 1);
+            addWaveScript("4x4 FDN Concert Hall", 48.0f);
             break;
-        }
-        case 5: // Clean Master Bus
-        {
-            auto eq = addEffect(PerformanceEffectType::ParametricEQ);
-            if (eq) eq->loadPreset(3);
-            auto comp = addEffect(PerformanceEffectType::Compressor);
-            if (comp) comp->loadPreset(2);
+        case 5: // Solina Vintage String Machine
+            addNative(PerformanceEffectType::ADSREnvelope, 3);
+            addWaveScript("Solina 3-Phase String Ensemble", 85.0f);
+            addWaveScript("8-Stage Krautrock Phaser", 45.0f);
+            addWaveScript("Dattorro Lush Plate Reverb", 42.0f);
             break;
-        }
-        case 6: // Neo-Soul & Rhodes Keys
-        {
-            auto ph = addEffect(PerformanceEffectType::Phaser);
-            if (ph) ph->loadPreset(0);
-            auto ch = addEffect(PerformanceEffectType::Chorus);
-            if (ch) ch->loadPreset(1);
-            auto trem = addEffect(PerformanceEffectType::Tremolo);
-            if (trem) trem->loadPreset(0);
-            auto amp = addEffect(PerformanceEffectType::AmpCabinet);
-            if (amp) amp->loadPreset(1); // Tweed Clean
+        case 6: // Acid 303 Squelch Line
+            addWaveScript("Acid Envelope SVF Filter", 100.0f);
+            addWaveScript("Tube Foldback Saturator", 65.0f);
+            addWaveScript("Ping-Pong Mod Delay", 38.0f);
             break;
-        }
-        case 7: // Guitar Hero Rig
-        {
-            auto comp = addEffect(PerformanceEffectType::Compressor);
-            if (comp) comp->loadPreset(0);
-            auto amp = addEffect(PerformanceEffectType::AmpCabinet);
-            if (amp) amp->loadPreset(0); // British Crunch
-            auto del = addEffect(PerformanceEffectType::Delay);
-            if (del) del->loadPreset(0);
-            auto rev = addEffect(PerformanceEffectType::Reverb);
-            if (rev) rev->loadPreset(0);
+        case 7: // Crystalline Shimmer Pad
+            addNative(PerformanceEffectType::ADSREnvelope, 3);
+            addNative(PerformanceEffectType::Granulator, 0);
+            addNative(PerformanceEffectType::ShimmerReverb, 0);
+            addNative(PerformanceEffectType::StereoImager, 0);
             break;
-        }
-        case 8: // Funkadelic Synth Bass
-        {
-            auto wah = addEffect(PerformanceEffectType::AutoWah);
-            if (wah) wah->loadPreset(0); // Funk Wah
-            auto dist = addEffect(PerformanceEffectType::Distortion);
-            if (dist) dist->loadPreset(0);
-            auto comp = addEffect(PerformanceEffectType::Compressor);
-            if (comp) comp->loadPreset(1);
+        case 8: // Warm Prophet Poly Synth
+            addWaveScript("24dB Ladder Lowpass Drive", 90.0f);
+            addNative(PerformanceEffectType::TapeFlutter, 7);
+            addNative(PerformanceEffectType::Chorus, 0);
+            addNative(PerformanceEffectType::Reverb, 1);
             break;
-        }
-        case 9: // 80s Dream Pop
-        {
-            auto fl = addEffect(PerformanceEffectType::Flanger);
-            if (fl) fl->loadPreset(4); // 80s Dimension
-            auto ch = addEffect(PerformanceEffectType::Chorus);
-            if (ch) ch->loadPreset(0);
-            auto del = addEffect(PerformanceEffectType::Delay);
-            if (del) del->loadPreset(2);
-            auto rev = addEffect(PerformanceEffectType::Reverb);
-            if (rev) rev->loadPreset(3);
+
+        // --- Lo-Fi, Tape & Nostalgia ---
+        case 9: // Lo-Fi Vintage Vinyl
+            addNative(PerformanceEffectType::Bitcrusher, 0);
+            addNative(PerformanceEffectType::Distortion, 0);
+            addNative(PerformanceEffectType::Filter, 0);
             break;
-        }
-        case 10: // Sci-Fi Sound Design
-        {
-            auto rm = addEffect(PerformanceEffectType::RingModulator);
-            if (rm) rm->loadPreset(0);
-            auto ps = addEffect(PerformanceEffectType::PitchShifter);
-            if (ps) ps->loadPreset(0);
-            auto filt = addEffect(PerformanceEffectType::Filter);
-            if (filt) filt->loadPreset(1);
-            auto del = addEffect(PerformanceEffectType::Delay);
-            if (del) del->loadPreset(3);
+        case 10: // Boards of Nostalgia Warble
+            addNative(PerformanceEffectType::TapeFlutter, 4);
+            addWaveScript("Vinyl Dust, Crackle & Warp", 80.0f);
+            addWaveScript("BBD Bucket-Brigade Analog Delay", 35.0f);
             break;
-        }
-        case 11: // Stereo Width & Polish
-        {
-            auto imager = addEffect(PerformanceEffectType::StereoImager);
-            if (imager) imager->loadPreset(0);
-            auto eq = addEffect(PerformanceEffectType::ParametricEQ);
-            if (eq) eq->loadPreset(0);
-            auto rev = addEffect(PerformanceEffectType::Reverb);
-            if (rev) rev->loadPreset(1);
+        case 11: // 1987 SP-1200 Beatmaker
+            addWaveScript("1987 12-Bit Sampler Crunch", 100.0f);
+            addNative(PerformanceEffectType::TransientShaper, 0);
+            addWaveScript("FET 1176 Slam Compressor", 65.0f);
             break;
-        }
+        case 12: // Worn 4-Track Portastudio
+            addWaveScript("Worn Cassette Deck 4-Track", 100.0f);
+            addWaveScript("Tape Bus Glue & Limiter", 85.0f);
+            addWaveScript("Small Wooden Studio Room", 25.0f);
+            break;
+        case 13: // 78 RPM Shellac Gramophone
+            addWaveScript("Gramophone 78 RPM Shellac Horn", 100.0f);
+            addNative(PerformanceEffectType::Reverb, 2);
+            break;
+        case 14: // Outside the Club Wall
+            addWaveScript("Underwater Muffled Club Wall", 100.0f);
+            addWaveScript("Sub-Boom Resonator Boost", 70.0f);
+            break;
+
+        // --- Ambient, Cinematic & Granular ---
+        case 15: // Ambient Space Station
+            addNative(PerformanceEffectType::Chorus, 0);
+            addNative(PerformanceEffectType::Delay, 1);
+            addNative(PerformanceEffectType::Reverb, 3);
+            break;
+        case 16: // Frozen Granular Cathedral
+            addNative(PerformanceEffectType::Granulator, 1);
+            addWaveScript("Octave-Up Shimmer Halo", 55.0f);
+            addWaveScript("Mid/Side Air & Width", 80.0f);
+            break;
+        case 17: // Sub-Abyss Dark Braaam
+            addWaveScript("Sub-Harmonic Cinema Boom", 85.0f);
+            addNative(PerformanceEffectType::Distortion, 1);
+            addWaveScript("Sub-Abyss Dark Drone Verb", 52.0f);
+            break;
+        case 18: // Shoegaze Reverse Bloom
+            addWaveScript("Auto-Volume Swell (Slow Gear)", 100.0f);
+            addWaveScript("Bloom Reverse Swell Space", 75.0f);
+            addNative(PerformanceEffectType::Distortion, 2);
+            addNative(PerformanceEffectType::ShimmerReverb, 1);
+            break;
+        case 19: // Sympathetic Resonant Harp
+            addWaveScript("Minor Chord Sympathetic Strings", 75.0f);
+            addWaveScript("Golden Ratio Multi-Tap Cluster", 40.0f);
+            addNative(PerformanceEffectType::ShimmerReverb, 0);
+            break;
+        case 20: // Infinite Velvet Drone
+            addNative(PerformanceEffectType::ADSREnvelope, 4);
+            addWaveScript("Granular Scatter Cloud", 65.0f);
+            addWaveScript("Infinite Freeze Velvet Pad", 70.0f);
+            break;
+
+        // --- Drums, Percussion & Bass ---
+        case 21: // Slammed Drum Bus
+            addNative(PerformanceEffectType::Compressor, 0);
+            addNative(PerformanceEffectType::Distortion, 1);
+            addNative(PerformanceEffectType::ParametricEQ, 1);
+            break;
+        case 22: // 80s Gated Snare Cannon
+            addNative(PerformanceEffectType::TransientShaper, 3);
+            addWaveScript("80s Gated Drum Reverb", 58.0f);
+            addWaveScript("Pultec Low-End Trickster", 80.0f);
+            break;
+        case 23: // Transient Snap & Bus Glue
+            addWaveScript("Transient Punch Sculptor", 100.0f);
+            addWaveScript("Class-A Console Transformer", 75.0f);
+            addWaveScript("Tape Bus Glue & Limiter", 90.0f);
+            break;
+        case 24: // 808 Sub-Boom & Top Grit
+            addWaveScript("Multiband Bass/Top Overdrive", 90.0f);
+            addWaveScript("Sub-Bass Mono Anchor & Punch", 100.0f);
+            addWaveScript("Soft-Knee Mastering Clipper", 100.0f);
+            break;
+        case 25: // Glitch Stutter Breakbeat
+            addWaveScript("Stutter Glitch Buffer Repeater", 55.0f);
+            addWaveScript("Rhythmic Trance Gate Chopper", 50.0f);
+            addNative(PerformanceEffectType::Compressor, 0);
+            break;
+
+        // --- Guitars, Amps & Organs ---
+        case 26: // Guitar Hero Lead Rig
+            addNative(PerformanceEffectType::Compressor, 0);
+            addNative(PerformanceEffectType::AmpCabinet, 0);
+            addNative(PerformanceEffectType::Delay, 0);
+            addNative(PerformanceEffectType::Reverb, 0);
+            break;
+        case 27: // Surf Spring Twang
+            addWaveScript("Harmonic Brownface Tremolo", 75.0f);
+            addNative(PerformanceEffectType::AmpCabinet, 1);
+            addWaveScript("Slapback Rockabilly Sun Studio", 45.0f);
+            addWaveScript("Spring Tank Surf Reverb", 55.0f);
+            break;
+        case 28: // Psychedelic Dub Echo
+            addNative(PerformanceEffectType::Tremolo, 1);
+            addWaveScript("Dub Reggae Siren Tape Echo", 52.0f);
+            addNative(PerformanceEffectType::Reverb, 0);
+            break;
+        case 29: // Cathedral Pipe Organ Maker
+            addWaveScript("Octave Up + Down Organ Maker", 100.0f);
+            addWaveScript("Rotary Leslie Horn & Drum", 75.0f);
+            addWaveScript("4x4 FDN Concert Hall", 50.0f);
+            break;
+        case 30: // Hendrix Optical Uni-Vibe
+            addWaveScript("Germanium Fuzz Pedal", 80.0f);
+            addWaveScript("Vintage Optical Uni-Vibe", 85.0f);
+            addNative(PerformanceEffectType::AmpCabinet, 0);
+            addWaveScript("Dattorro Lush Plate Reverb", 30.0f);
+            break;
+
+        // --- Vocals, Choirs, Mixing & Experimental ---
+        case 31: // Talking Formant Choir
+            addWaveScript("Vowel Formant Morph (A-E-I-O-U)", 90.0f);
+            addWaveScript("Micro-Shift Eventide Detune", 65.0f);
+            addNative(PerformanceEffectType::Reverb, 3);
+            break;
+        case 32: // Eventide Micro-Shift Doubler
+            addWaveScript("Presence & Vocal Exciter", 75.0f);
+            addWaveScript("Dynamic De-Esser & Harsh Tamer", 85.0f);
+            addWaveScript("Micro-Shift Eventide Detune", 60.0f);
+            addWaveScript("Ducking Vocal/Lead Delay", 45.0f);
+            break;
+        case 33: // Clean Master Bus
+            addNative(PerformanceEffectType::ParametricEQ, 3);
+            addNative(PerformanceEffectType::Compressor, 2);
+            addWaveScript("Mastering Finalizer Polish", 100.0f);
+            break;
+        case 34: // Stereo Width & Polish
+            addNative(PerformanceEffectType::StereoImager, 0);
+            addWaveScript("Pultec Low-End Trickster", 75.0f);
+            addNative(PerformanceEffectType::Reverb, 1);
+            break;
+        case 35: // OTT Multiband Hype
+            addWaveScript("OTT-Style Up/Down Enhancer", 75.0f);
+            addWaveScript("Mid/Side Dynamic Saturator", 65.0f);
+            addWaveScript("Soft-Knee Mastering Clipper", 100.0f);
+            break;
+        case 36: // Sci-Fi Sound Design Lab
+            addWaveScript("Laser Dispersive Chirp Zap", 65.0f);
+            addWaveScript("Bode-Style Frequency Shifter", 50.0f);
+            addWaveScript("Alien Bio-Sonar Cavern", 55.0f);
+            break;
+
         default:
             break;
     }

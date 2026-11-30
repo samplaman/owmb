@@ -6,9 +6,9 @@
 namespace openwav
 {
 
-// ─────────────────────────────────────────────────────────────────────────────
+// -----------------------------------------------------------------------------
 //  WaveScriptRuntimeState Implementation (100% Lock-Free & Allocation-Free in process)
-// ─────────────────────────────────────────────────────────────────────────────
+// -----------------------------------------------------------------------------
 
 void WaveScriptRuntimeState::prepare(double sampleRate, int maxDelaySeconds)
 {
@@ -66,7 +66,17 @@ double WaveScriptRuntimeState::readDelayHermite(int slot, double delaySamples) c
         return 0.0;
 
     const double maxD = static_cast<double>(dl.mask - 4);
-    const double clampedD = std::clamp(delaySamples, 0.0, maxD);
+    const double clampedD = std::clamp(delaySamples, 1.0, maxD);
+    if (clampedD < 2.01)
+    {
+        const double readPos = static_cast<double>(dl.writePos) - clampedD;
+        const int iPos = static_cast<int>(std::floor(readPos));
+        const double frac = readPos - static_cast<double>(iPos);
+        const double y0 = dl.buffer[static_cast<size_t>((iPos)     & dl.mask)];
+        const double y1 = dl.buffer[static_cast<size_t>((iPos + 1) & dl.mask)];
+        return y0 + (y1 - y0) * frac;
+    }
+
     const double readPos = static_cast<double>(dl.writePos) - clampedD;
     const int iPos = static_cast<int>(std::floor(readPos));
     const double frac = readPos - static_cast<double>(iPos);
@@ -92,6 +102,15 @@ void WaveScriptRuntimeState::writeDelay(int slot, double sample)
 
     const double safeVal = std::isfinite(sample) ? std::clamp(sample, -8.0, 8.0) : 0.0;
     dl.buffer[static_cast<size_t>(dl.writePos & dl.mask)] = static_cast<float>(safeVal);
+}
+
+double WaveScriptRuntimeState::runAllpassDelay(int slot, double x, double delaySamples, double g)
+{
+    const double safeG = std::clamp(g, -0.95, 0.95);
+    const double delayed = readDelayHermite(slot, delaySamples);
+    const double wn = x + safeG * delayed;
+    writeDelay(slot, wn);
+    return delayed - safeG * wn;
 }
 
 void WaveScriptRuntimeState::advanceDelayWriteHeads()
@@ -156,7 +175,9 @@ double WaveScriptRuntimeState::runSvf(int slot, double x, double cutoffHz, doubl
     {
         case 0: return v2;                   // Lowpass
         case 1: return x - k * v1 - v2;      // Highpass
-        case 2: return v1;                   // Bandpass
+        case 2: return v1;                   // Bandpass (constant skirt)
+        case 4: return x - 2.0 * k * v1;     // Allpass (2-pole phase shifter)
+        case 5: return k * v1;               // Normalized unity-peak Bandpass / Bell
         default: return x - k * v1;          // Notch
     }
 }
@@ -369,11 +390,14 @@ void WaveScriptRuntimeState::executeSection(const std::vector<WaveInstruction>& 
                 double r = 0.0;
                 switch (ins.builtin)
                 {
-                    case WaveBuiltin::SvfLp:     r = runSvf(slot, x, p1, p2, 0); break;
-                    case WaveBuiltin::SvfHp:     r = runSvf(slot, x, p1, p2, 1); break;
-                    case WaveBuiltin::SvfBp:     r = runSvf(slot, x, p1, p2, 2); break;
-                    case WaveBuiltin::SvfNotch:  r = runSvf(slot, x, p1, p2, 3); break;
-                    case WaveBuiltin::EnvFollow: r = runEnvFollow(slot, x, p1, p2); break;
+                    case WaveBuiltin::SvfLp:        r = runSvf(slot, x, p1, p2, 0); break;
+                    case WaveBuiltin::SvfHp:        r = runSvf(slot, x, p1, p2, 1); break;
+                    case WaveBuiltin::SvfBp:        r = runSvf(slot, x, p1, p2, 2); break;
+                    case WaveBuiltin::SvfNotch:     r = runSvf(slot, x, p1, p2, 3); break;
+                    case WaveBuiltin::SvfAp:        r = runSvf(slot, x, p1, p2, 4); break;
+                    case WaveBuiltin::SvfPeak:      r = runSvf(slot, x, p1, p2, 5); break;
+                    case WaveBuiltin::AllpassDelay: r = runAllpassDelay(slot, x, p1, p2); break;
+                    case WaveBuiltin::EnvFollow:    r = runEnvFollow(slot, x, p1, p2); break;
                     default: break;
                 }
                 regs[ins.dst] = r;
@@ -384,9 +408,9 @@ void WaveScriptRuntimeState::executeSection(const std::vector<WaveInstruction>& 
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
+// -----------------------------------------------------------------------------
 //  WaveScript Recursive-Descent Compiler -> Flat Register Bytecode
-// ─────────────────────────────────────────────────────────────────────────────
+// -----------------------------------------------------------------------------
 
 namespace
 {
@@ -692,11 +716,14 @@ const std::map<juce::String, BuiltinEntry>& getBuiltinTable()
         { "mix",        { WaveBuiltin::Mix,        3 } },
         { "wrap",       { WaveBuiltin::Wrap,       3 } },
         { "onepole",    { WaveBuiltin::OnePole,    3 } },
-        { "svfLp",      { WaveBuiltin::SvfLp,      4 } },
-        { "svfHp",      { WaveBuiltin::SvfHp,      4 } },
-        { "svfBp",      { WaveBuiltin::SvfBp,      4 } },
-        { "svfNotch",   { WaveBuiltin::SvfNotch,   4 } },
-        { "envFollow",  { WaveBuiltin::EnvFollow,  4 } }
+        { "svfLp",        { WaveBuiltin::SvfLp,        4 } },
+        { "svfHp",        { WaveBuiltin::SvfHp,        4 } },
+        { "svfBp",        { WaveBuiltin::SvfBp,        4 } },
+        { "svfNotch",     { WaveBuiltin::SvfNotch,     4 } },
+        { "svfAp",        { WaveBuiltin::SvfAp,        4 } },
+        { "svfPeak",      { WaveBuiltin::SvfPeak,      4 } },
+        { "allpassDelay", { WaveBuiltin::AllpassDelay, 4 } },
+        { "envFollow",    { WaveBuiltin::EnvFollow,    4 } }
     };
     return table;
 }
@@ -796,7 +823,7 @@ private:
     {
         if (nextReg >= WaveScriptProgram::MaxRegisters)
         {
-            fail(peek(), "Script exceeds maximum register limit (256 variables/temporaries). Simplify expressions.");
+            fail(peek(), "Script exceeds maximum register limit (1024 variables/temporaries). Simplify expressions.");
             return WaveScriptProgram::MaxRegisters - 1;
         }
         return nextReg++;
@@ -1314,264 +1341,6 @@ bool WaveScriptCompiler::processBufferOffline(
     }
 
     return true;
-}
-
-const std::vector<WaveScriptCompiler::FactoryPreset>& WaveScriptCompiler::getFactoryPresets()
-{
-    static const std::vector<FactoryPreset> presets = {
-        {
-            "Tube Foldback Saturator",
-R"(// @name Tube Foldback Saturator
-// @param p1 "Drive" 0 24 9.5 " dB"
-// @param p2 "Fold" 0 100 30 "%"
-// @param p3 "Tone" 400 18000 7800 " Hz"
-// @param p4 "Trim" -18 6 -1.5 " dB"
-
-@block
-drive = db2gain(p1);
-foldAmt = p2 * 0.01;
-trim = db2gain(p4);
-
-@sample
-xL = inL * drive;
-xR = inR * drive;
-
-// Warm asymmetric triode curve + harmonic sine wavefolder
-tubeL = tanh(xL + 0.14 * xL * xL) - 0.08;
-tubeR = tanh(xR + 0.14 * xR * xR) - 0.08;
-foldL = sin(xL * (1.0 + foldAmt * 2.2));
-foldR = sin(xR * (1.0 + foldAmt * 2.2));
-
-satL = dcblock(0, mix(tubeL, foldL, foldAmt));
-satR = dcblock(1, mix(tubeR, foldR, foldAmt));
-
-outL = svfLp(0, satL, p3, 0.75) * trim;
-outR = svfLp(1, satR, p3, 0.75) * trim;
-)"
-        },
-        {
-            "Ping-Pong Mod Delay",
-R"(// @name Ping-Pong Mod Delay
-// @param p1 "Time" 30 950 320 " ms"
-// @param p2 "Feedback" 0 92 48 "%"
-// @param p3 "Mod Depth" 0 100 28 "%"
-// @param p4 "Damping" 600 14000 4800 " Hz"
-
-@block
-baseSamples = (p1 * 0.001) * sr;
-fb = p2 * 0.01;
-modSamples = (p3 * 0.01) * (0.0025 * sr);
-
-@sample
-modL = lfoSin(0, 0.65) * modSamples;
-modR = lfoSin(1, 0.71) * modSamples;
-
-tapL = delayRead(0, baseSamples + modL);
-tapR = delayRead(1, baseSamples * 0.75 - modR);
-
-// Cross-feed L <-> R with warm one-pole tape high-cut
-dampL = onepole(0, inL + tapR * fb, p4);
-dampR = onepole(1, inR + tapL * fb, p4);
-
-delayWrite(0, softclip(dampL));
-delayWrite(1, softclip(dampR));
-
-outL = tapL;
-outR = tapR;
-)"
-        },
-        {
-            "Acid Envelope SVF Filter",
-R"(// @name Acid Envelope SVF Filter
-// @param p1 "Cutoff" 60 6000 380 " Hz"
-// @param p2 "Env Mod" 0 8000 3400 " Hz"
-// @param p3 "Resonance" 0.6 14 5.5 ""
-// @param p4 "Drive" 0 18 6 " dB"
-
-@block
-preGain = db2gain(p4);
-
-@sample
-mono = 0.5 * (inL + inR);
-env = envFollow(0, mono, 2.5, 130.0);
-fc = clamp(p1 + env * p2 * 2.4, 40.0, 18000.0);
-
-fltL = svfLp(0, tanh(inL * preGain), fc, p3);
-fltR = svfLp(1, tanh(inR * preGain), fc, p3);
-
-outL = softclip(fltL);
-outR = softclip(fltR);
-)"
-        },
-        {
-            "Mid/Side Air & Width",
-R"(// @name Mid/Side Air & Width
-// @param p1 "Width" 0 200 145 "%"
-// @param p2 "Air Freq" 2000 14000 6500 " Hz"
-// @param p3 "Air Boost" -6 12 4.5 " dB"
-// @param p4 "Bass Mono" 20 350 130 " Hz"
-
-@block
-width = p1 * 0.01;
-airGain = db2gain(p3) - 1.0;
-
-@sample
-mid  = 0.5 * (inL + inR);
-side = 0.5 * (inL - inR);
-
-// Keep sub-bass centered & boost high-frequency stereo air
-sideHigh = svfHp(0, side, p4, 0.707) * width;
-airL = svfHp(1, inL, p2, 0.707) * airGain;
-airR = svfHp(2, inR, p2, 0.707) * airGain;
-
-outL = mid + sideHigh + airL;
-outR = mid - sideHigh + airR;
-)"
-        },
-        {
-            "Sub-Octave Ring Synth",
-R"(// @name Sub-Octave Ring Synth
-// @param p1 "Sub Level" 0 100 55 "%"
-// @param p2 "Ring Freq" 20 1200 180 " Hz"
-// @param p3 "Ring Amt" 0 100 25 "%"
-// @param p4 "Tone" 120 8000 1400 " Hz"
-
-@init
-prevL = 0;
-flip = 1;
-
-@block
-subAmt = p1 * 0.01;
-ringAmt = p3 * 0.01;
-
-@sample
-cleanL = svfLp(0, inL, 450.0, 0.8);
-if (prevL <= 0 && cleanL > 0) {
-    flip = -flip;
-}
-prevL = cleanL;
-
-env = envFollow(0, 0.5 * (inL + inR), 2.0, 80.0);
-subWave = svfLp(1, flip * env * 1.6, p4, 1.1);
-
-carrier = lfoSin(0, p2);
-ringL = inL * carrier;
-ringR = inR * carrier;
-
-outL = mix(inL, ringL, ringAmt) + subWave * subAmt;
-outR = mix(inR, ringR, ringAmt) + subWave * subAmt;
-)"
-        },
-        {
-            "Lo-Fi Vinyl & Bit Reducer",
-R"(// @name Lo-Fi Vinyl & Bit Reducer
-// @param p1 "Downsample" 1 32 5 "x"
-// @param p2 "Bits" 4 16 10 " bit"
-// @param p3 "Flutter" 0 100 35 "%"
-// @param p4 "Tone" 800 14000 5200 " Hz"
-
-@init
-holdCount = 0;
-heldL = 0;
-heldR = 0;
-
-@block
-step = max(1.0, round(p1));
-levels = pow(2.0, p2);
-flutterDepth = (p3 * 0.01) * (0.003 * sr);
-
-@sample
-wobble = (lfoSin(0, 0.9) * 0.7 + lfoSin(1, 5.4) * 0.3) * flutterDepth + 8.0;
-delayWrite(0, inL);
-delayWrite(1, inR);
-wL = delayRead(0, wobble);
-wR = delayRead(1, wobble);
-
-holdCount += 1;
-if (holdCount >= step) {
-    holdCount = 0;
-    heldL = round(wL * levels) / levels;
-    heldR = round(wR * levels) / levels;
-}
-
-outL = svfLp(0, heldL, p4, 0.8);
-outR = svfLp(1, heldR, p4, 0.8);
-)"
-        },
-        {
-            "Dimension Ensemble Chorus",
-R"(// @name Dimension Ensemble Chorus
-// @param p1 "Rate" 0.1 5.0 0.85 " Hz"
-// @param p2 "Depth" 0.5 14.0 5.5 " ms"
-// @param p3 "Feedback" 0 65 20 "%"
-// @param p4 "Warmth" 1500 16000 9500 " Hz"
-
-@block
-centerSamp = 0.009 * sr;
-depthSamp = (p2 * 0.001) * sr;
-fb = p3 * 0.01;
-
-@sample
-lfoA = lfoTri(0, p1);
-lfoB = lfoSin(1, p1 * 1.13);
-
-cL = delayRead(0, centerSamp + lfoA * depthSamp);
-cR = delayRead(1, centerSamp - lfoA * depthSamp);
-cL2 = delayRead(2, centerSamp * 1.45 + lfoB * depthSamp * 0.8);
-cR2 = delayRead(3, centerSamp * 1.45 - lfoB * depthSamp * 0.8);
-
-delayWrite(0, inL + cL * fb);
-delayWrite(1, inR + cR * fb);
-delayWrite(2, inR);
-delayWrite(3, inL);
-
-outL = onepole(0, 0.6 * cL + 0.5 * cL2, p4);
-outR = onepole(1, 0.6 * cR + 0.5 * cR2, p4);
-)"
-        },
-        {
-            "Transient Punch Sculptor",
-R"(// @name Transient Punch Sculptor
-// @param p1 "Attack" -100 100 45 "%"
-// @param p2 "Sustain" -100 100 10 "%"
-// @param p3 "Clip Guard" 0 100 35 "%"
-// @param p4 "Output" -12 12 0 " dB"
-
-@block
-atkAmt = p1 * 0.015;
-susAmt = p2 * 0.012;
-clipMix = p3 * 0.01;
-outGain = db2gain(p4);
-
-@sample
-det = 0.5 * (abs(inL) + abs(inR));
-fast = envFollow(0, det, 0.8, 35.0);
-slow = envFollow(1, det, 28.0, 160.0);
-tail = envFollow(2, det, 5.0, 420.0);
-
-transient = max(0.0, fast - slow) / (fast + 0.001);
-body = max(0.0, tail - transient * 0.5);
-
-gain = clamp(1.0 + transient * atkAmt * 2.2 + body * susAmt * 1.8, 0.15, 3.5);
-yL = inL * gain * outGain;
-yR = inR * gain * outGain;
-
-outL = mix(yL, tanh(yL), clipMix);
-outR = mix(yR, tanh(yR), clipMix);
-)"
-        }
-    };
-    return presets;
-}
-
-juce::String WaveScriptCompiler::getLanguageQuickReference()
-{
-    return
-        "HEADERS:  // @name Title   |   // @param p1 \"Drive\" 0 24 9 \" dB\"  (p1..p4)\n"
-        "SECTIONS: @init (once)  |  @block (once per buffer)  |  @sample (every stereo frame)\n"
-        "BUILT-IN VARS: inL, inR (read), outL, outR (write), sr, time, sampleIndex, blockSize, p1..p4, wet, pi, twopi\n"
-        "MATH: sin cos tan tanh atan atan2 abs sqrt pow exp log floor ceil round fract sign min max clamp(x,lo,hi) mix(a,b,t) db2gain gain2db mtof softclip rand()\n"
-        "STATEFUL DSP: delayWrite(0..3, x) delayRead(0..3, samp)  |  svfLp/svfHp/svfBp/svfNotch(0..7, x, hz, q)  |  onepole(0..7, x, hz)  |  dcblock(0..7, x)  |  phasor/lfoSin/lfoTri(0..7, hz)  |  envFollow(0..3, x, atkMs, relMs)";
 }
 
 } // namespace openwav

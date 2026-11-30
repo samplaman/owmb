@@ -968,7 +968,7 @@ juce::Font OpenWavLookAndFeel::getCaptionFont(float size, bool italic)
 juce::Font OpenWavLookAndFeel::getMonoFont(float size, bool bold)
 {
 #if JUCE_MAC || JUCE_IOS
-    static const juce::String monoName = "SF Mono";
+    static const juce::String monoName = "Menlo";
 #elif JUCE_WINDOWS
     static const juce::String monoName = "Consolas";
 #else
@@ -1118,9 +1118,36 @@ void OpenWavLookAndFeel::drawDropOverlay(juce::Graphics& g, juce::Rectangle<int>
 
 juce::Typeface::Ptr OpenWavLookAndFeel::getTypefaceForFont(const juce::Font& font)
 {
+    const juce::String requestedName = font.getTypefaceName();
     juce::String style = font.getTypefaceStyle();
     bool isBold = font.isBold() || style.containsIgnoreCase("bold");
     bool isItalic = font.isItalic() || style.containsIgnoreCase("italic");
+
+    const bool wantsMono = requestedName.containsIgnoreCase("mono")
+                        || requestedName.containsIgnoreCase("menlo")
+                        || requestedName.containsIgnoreCase("monaco")
+                        || requestedName.containsIgnoreCase("consolas")
+                        || requestedName.containsIgnoreCase("courier")
+                        || requestedName == juce::Font::getDefaultMonospacedFontName();
+
+    if (wantsMono)
+    {
+#if JUCE_MAC || JUCE_IOS
+        static const juce::String monoFonts[] = { "Menlo", "SF Mono", "Monaco", "Courier New" };
+#elif JUCE_WINDOWS
+        static const juce::String monoFonts[] = { "Consolas", "Cascadia Mono", "Lucida Console", "Courier New" };
+#else
+        static const juce::String monoFonts[] = { "JetBrains Mono", "DejaVu Sans Mono", "Ubuntu Mono", "Liberation Mono", "Monospace" };
+#endif
+        for (const auto& monoFontName : monoFonts)
+        {
+            juce::FontOptions options;
+            options = options.withName(monoFontName).withStyle(isBold ? "Bold" : "Regular");
+            if (auto tf = juce::Typeface::createSystemTypefaceFor(options))
+                return tf;
+        }
+        return juce::LookAndFeel_V4::getTypefaceForFont(font);
+    }
 
 #if JUCE_MAC || JUCE_IOS
     static const juce::String preferredFonts[] = {

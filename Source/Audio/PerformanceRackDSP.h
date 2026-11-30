@@ -915,6 +915,8 @@ public:
 
     WaveScriptCompileResult compileAndSetScript(const juce::String& newSourceCode, bool applyParamDefaults = false);
     juce::String getScriptSourceCode() const;
+    juce::String getScriptTitle() const;
+    int getActivePresetIndex() const;
     WaveScriptCompileResult getLastCompileResult() const;
 
 private:

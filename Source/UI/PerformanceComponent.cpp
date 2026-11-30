@@ -389,12 +389,36 @@ RackUnitComponent::RackUnitComponent(std::shared_ptr<RackEffectBase> fx,
     // Presets combo
     if (effect)
     {
-        auto presets = effect->getPresetNames();
-        for (int i = 0; i < presets.size(); ++i)
-            presetCombo.addItem("Preset: " + presets[i], i + 1);
+        if (auto scriptFx = std::dynamic_pointer_cast<RackScriptDSP>(effect))
+        {
+            presetCombo.setTextWhenNothingSelected("Custom WaveScript");
+            const auto& wsPresets = WaveScriptCompiler::getFactoryPresets();
+            std::vector<juce::String> catOrder;
+            std::map<juce::String, juce::PopupMenu> catMenus;
 
-        if (!presets.isEmpty())
-            presetCombo.setSelectedId(1, juce::dontSendNotification);
+            for (size_t i = 0; i < wsPresets.size(); ++i)
+            {
+                const juce::String cat = wsPresets[i].category.isNotEmpty() ? wsPresets[i].category : "General";
+                if (catMenus.find(cat) == catMenus.end())
+                    catOrder.push_back(cat);
+                catMenus[cat].addItem(static_cast<int>(i) + 1, wsPresets[i].name);
+            }
+            for (const auto& cat : catOrder)
+                presetCombo.getRootMenu()->addSubMenu(cat, catMenus[cat]);
+
+            const int activeIdx = scriptFx->getActivePresetIndex();
+            if (activeIdx >= 0)
+                presetCombo.setSelectedId(activeIdx + 1, juce::dontSendNotification);
+        }
+        else
+        {
+            auto presets = effect->getPresetNames();
+            for (int i = 0; i < presets.size(); ++i)
+                presetCombo.addItem("Preset: " + presets[i], i + 1);
+
+            if (!presets.isEmpty())
+                presetCombo.setSelectedId(1, juce::dontSendNotification);
+        }
 
         presetCombo.addListener(this);
         addAndMakeVisible(presetCombo);
@@ -440,6 +464,13 @@ void RackUnitComponent::rebuildParameterControls()
     controls.clear();
     if (!effect)
         return;
+
+    titleBadge.setText(effect->getName().toUpperCase(), juce::dontSendNotification);
+    if (auto scriptFx = std::dynamic_pointer_cast<RackScriptDSP>(effect))
+    {
+        const int activeIdx = scriptFx->getActivePresetIndex();
+        presetCombo.setSelectedId(activeIdx >= 0 ? (activeIdx + 1) : 0, juce::dontSendNotification);
+    }
 
     auto paramInfos = effect->getParameterInfos();
     auto accent = effect->getAccentColour();
@@ -990,9 +1021,39 @@ void PerformanceComponent::showAddEffectMenu()
     m.addSeparator();
     m.addItem(22, "WaveScript DSP (User Code Module)");
 
+    // Direct 1-click access to all 100 categorized WaveScript DSP Examples
+    {
+        juce::PopupMenu wsExamplesMenu;
+        const auto& wsList = WaveScriptCompiler::getFactoryPresets();
+        std::vector<juce::String> catOrder;
+        std::map<juce::String, juce::PopupMenu> catMenus;
+
+        for (size_t i = 0; i < wsList.size(); ++i)
+        {
+            const juce::String cat = wsList[i].category.isNotEmpty() ? wsList[i].category : "General";
+            if (catMenus.find(cat) == catMenus.end())
+                catOrder.push_back(cat);
+            catMenus[cat].addItem(1000 + static_cast<int>(i), wsList[i].name);
+        }
+        for (const auto& cat : catOrder)
+            wsExamplesMenu.addSubMenu(cat, catMenus[cat]);
+
+        m.addSubMenu("WaveScript DSP Examples (" + juce::String(wsList.size()) + ")", wsExamplesMenu);
+    }
+
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&btnAddEffect),
                     [this](int result) {
         if (result <= 0) return;
+
+        if (result >= 1000)
+        {
+            const int presetIdx = result - 1000;
+            auto fx = audioEngine.getPerformanceRack().addEffect(PerformanceEffectType::ScriptDSP);
+            if (fx)
+                fx->loadPreset(presetIdx);
+            refreshRack();
+            return;
+        }
 
         PerformanceEffectType type = PerformanceEffectType::Reverb;
         switch (result)
@@ -1031,11 +1092,32 @@ void PerformanceComponent::showPresetsMenu()
 {
     juce::PopupMenu m;
     auto templates = audioEngine.getPerformanceRack().getRackTemplateNames();
+
+    std::vector<juce::String> catOrder;
+    std::map<juce::String, juce::PopupMenu> catMenus;
+
     for (int i = 0; i < templates.size(); ++i)
     {
-        if (i == 1) m.addSeparator();
-        m.addItem(i + 1, templates[i]);
+        const juce::String full = templates[i];
+        const int colonIdx = full.indexOf(":");
+        if (i == 0 || colonIdx < 0)
+        {
+            m.addItem(i + 1, full);
+            if (i == 0)
+                m.addSeparator();
+        }
+        else
+        {
+            const juce::String cat = full.substring(0, colonIdx).trim();
+            const juce::String itemName = full.substring(colonIdx + 1).trim();
+            if (catMenus.find(cat) == catMenus.end())
+                catOrder.push_back(cat);
+            catMenus[cat].addItem(i + 1, itemName);
+        }
     }
+
+    for (const auto& cat : catOrder)
+        m.addSubMenu(cat, catMenus[cat]);
 
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&btnPresets),
                     [this](int result) {
