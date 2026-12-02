@@ -400,7 +400,8 @@ std::unique_ptr<juce::XmlElement> DecentSamplerFormat::buildPresetXml(
     auto* tab = ui->createNewChildElement("tab");
     tab->setAttribute("name", "main");
 
-    // Real DecentSampler draws a ~44px top overlay menu bar (y = 0..44) and a ~110px bottom keyboard (y = exportH-110..exportH).
+    // Real DecentSampler renders a ~32px top overlay header bar on the DS canvas (y = 0..32) and a ~110px bottom keyboard.
+    constexpr int kDsCanvasHeaderPx = 32;
     constexpr int kDsTopOverlayBarPx = 46;
     constexpr int kDsBottomKeyboardPx = 110;
 
@@ -410,9 +411,12 @@ std::unique_ptr<juce::XmlElement> DecentSamplerFormat::buildPresetXml(
         {
             if (di.imagePath.isEmpty())
                 continue;
+            const int rawImgY = hasDsRefCanvas
+                ? std::max(0, juce::roundToInt(di.yNorm * refFaceplateH) - kDsCanvasHeaderPx)
+                : juce::roundToInt(di.yNorm * refFaceplateH);
             auto* im = tab->createNewChildElement("image");
             im->setAttribute("x", juce::roundToInt(di.xNorm * exportW));
-            im->setAttribute("y", juce::roundToInt(di.yNorm * refFaceplateH));
+            im->setAttribute("y", rawImgY);
             im->setAttribute("width", std::max(8, juce::roundToInt(di.wNorm * exportW)));
             im->setAttribute("height", std::max(8, juce::roundToInt(di.hNorm * refFaceplateH)));
             im->setAttribute("path", di.imagePath);
@@ -424,9 +428,12 @@ std::unique_ptr<juce::XmlElement> DecentSamplerFormat::buildPresetXml(
     {
         for (const auto& dl : state.instrument.decorLabels)
         {
+            const int rawLblY = hasDsRefCanvas
+                ? std::max(0, juce::roundToInt(dl.yNorm * refFaceplateH) - kDsCanvasHeaderPx)
+                : std::max(kDsTopOverlayBarPx, juce::roundToInt(dl.yNorm * refFaceplateH));
             auto* lbl = tab->createNewChildElement("label");
             lbl->setAttribute("x", juce::roundToInt(dl.xNorm * exportW));
-            lbl->setAttribute("y", std::max(kDsTopOverlayBarPx, juce::roundToInt(dl.yNorm * refFaceplateH)));
+            lbl->setAttribute("y", rawLblY);
             lbl->setAttribute("width", std::max(12, juce::roundToInt(dl.wNorm * exportW)));
             lbl->setAttribute("height", std::max(10, juce::roundToInt(dl.hNorm * refFaceplateH)));
             lbl->setAttribute("text", dl.text);
@@ -522,10 +529,10 @@ std::unique_ptr<juce::XmlElement> DecentSamplerFormat::buildPresetXml(
         int yPx = 0;
         if (hasDsRefCanvas)
         {
-            // Keep controls below DecentSampler's 46px top overlay menu bar while preserving 1:1 faceplate Y
-            yPx = juce::jlimit(kDsTopOverlayBarPx,
-                               std::max(kDsTopOverlayBarPx, exportH - hPx),
-                               juce::roundToInt(k.yNorm * refFaceplateH) - hPx / 2);
+            // Subtract the DS canvas header offset applied on import so round-trip .dspreset export stays 1:1
+            yPx = juce::jlimit(0,
+                               std::max(0, exportH - hPx),
+                               juce::roundToInt(k.yNorm * refFaceplateH) - kDsCanvasHeaderPx - hPx / 2);
         }
         else
         {
@@ -2037,57 +2044,49 @@ bool DecentSamplerFormat::parseFile(
                 parseUiContainer(*child);
         }
 
-        // ── Map DecentSampler <ui> coordinates into OWMB's Instrument faceplate with DS top-bar offset ──
-        // 1. Real DecentSampler uses the bottom ~110px of a standard 812x375 <ui> for its virtual keyboard
-        //    (whereas OWMB renders its own MIDI keyboard below InstrumentViewComponent).
-        constexpr double kDsTopOverlayBarPx = 46.0;
-        constexpr double kDsTopMenuBarPadPx = 32.0;
+        // ── Map DecentSampler <ui>/<tab> coordinates onto the DS canvas with unconditional DS header offset ──
+        // 1. In DecentSampler, bgImage starts at y = 0 of the window (behind DS's ~32px translucent top header bar),
+        //    while ALL controls/labels/images on <tab> sit offset downward by the DS header height (~32px),
+        //    and the bottom ~110px of a standard 812x375 <ui> is occupied by DS's virtual piano keyboard.
+        constexpr double kDsCanvasHeaderPx = 32.0;
         constexpr double kDsBottomKeyboardPx = 110.0;
 
-        double minControlY = uiH;
         double maxControlBottom = 0.0;
         for (const auto& r : rawKnobRects)
-        {
-            minControlY = std::min(minControlY, r.y);
             maxControlBottom = std::max(maxControlBottom, r.y + r.h);
-        }
+
+        double maxLabelBottom = 0.0;
+        for (const auto& r : rawLabelRects)
+            maxLabelBottom = std::max(maxLabelBottom, r.y + r.h);
+
+        const double maxContentBottomWithHeader = std::max(maxControlBottom, maxLabelBottom) + kDsCanvasHeaderPx;
 
         double visibleUiH = uiH;
         if (uiH >= 320.0 && (rawKnobRects.empty() || maxControlBottom <= uiH - 95.0))
+        {
             visibleUiH = std::max(140.0, uiH - kDsBottomKeyboardPx);
+            if (maxContentBottomWithHeader + 4.0 > visibleUiH)
+                visibleUiH = std::min(uiH, maxContentBottomWithHeader + 4.0);
+        }
+        else if (maxContentBottomWithHeader + 4.0 > visibleUiH)
+        {
+            visibleUiH = maxContentBottomWithHeader + 4.0;
+        }
 
         parsed.instrument.dsCanvasHeight = juce::roundToInt(visibleUiH);
         parsed.instrument.dsSourceFullHeight = juce::roundToInt(uiH);
 
-        // 2. Apply DecentSampler top overlay menu bar Y-offset on load so controls sit lower on Y
-        //    (clearing DS's top bar menu while keeping custom skin knobs aligned with bgImage dial rings).
-        const bool hasBgImage = parsed.instrument.backgroundImagePath.isNotEmpty();
-        double controlYOffsetPx = 0.0;
-        if (!rawKnobRects.empty())
-        {
-            if (!hasBgImage)
-            {
-                double desiredShift = 0.0;
-                if (minControlY < kDsTopOverlayBarPx)
-                    desiredShift = std::max(kDsTopMenuBarPadPx, (kDsTopOverlayBarPx + 6.0) - minControlY);
-                else if (minControlY < 72.0)
-                    desiredShift = std::min(kDsTopMenuBarPadPx, 72.0 - minControlY);
-
-                controlYOffsetPx = juce::jlimit(0.0, std::max(0.0, visibleUiH - 8.0 - maxControlBottom), desiredShift);
-            }
-            else if (!anyKnobHasCustomSkin && minControlY < kDsTopOverlayBarPx)
-            {
-                controlYOffsetPx = juce::jlimit(0.0,
-                                                std::max(0.0, visibleUiH - 8.0 - maxControlBottom),
-                                                kDsTopOverlayBarPx - minControlY);
-            }
-        }
+        // 2. Offset ALL controls (rotary knobs, custom filmstrip knobs, sliders, buttons, labels, and <tab> images)
+        //    downward by kDsCanvasHeaderPx on the DS canvas!
+        const double controlYOffsetPx = kDsCanvasHeaderPx;
 
         for (size_t i = 0; i < parsed.instrument.knobs.size() && i < rawKnobRects.size(); ++i)
         {
             auto& k = parsed.instrument.knobs[i];
             const auto& r = rawKnobRects[i];
-            const double shiftedY = r.y + controlYOffsetPx;
+            const double shiftedY = juce::jlimit(kDsCanvasHeaderPx,
+                                                 std::max(kDsCanvasHeaderPx, visibleUiH - r.h),
+                                                 r.y + controlYOffsetPx);
             k.xNorm = juce::jlimit(0.02f, 0.98f, static_cast<float>((r.x + r.w * 0.5) / uiW));
             k.yNorm = juce::jlimit(0.02f, 0.98f, static_cast<float>((shiftedY + r.h * 0.5) / visibleUiH));
         }
@@ -2096,8 +2095,8 @@ bool DecentSamplerFormat::parseFile(
         {
             auto& d = parsed.instrument.decorLabels[i];
             const auto& r = rawLabelRects[i];
-            const double maxLblY = std::max(0.0, visibleUiH - r.h);
-            const double shiftedY = juce::jlimit(0.0, maxLblY, r.y + controlYOffsetPx);
+            const double maxLblY = std::max(kDsCanvasHeaderPx, visibleUiH - r.h);
+            const double shiftedY = juce::jlimit(kDsCanvasHeaderPx, maxLblY, r.y + controlYOffsetPx);
             d.xNorm = juce::jlimit(0.0f, 1.0f, static_cast<float>(r.x / uiW));
             d.yNorm = juce::jlimit(0.0f, 1.0f, static_cast<float>(shiftedY / visibleUiH));
             d.wNorm = juce::jlimit(0.02f, 1.0f, static_cast<float>(r.w / uiW));
@@ -2108,10 +2107,13 @@ bool DecentSamplerFormat::parseFile(
         {
             auto& d = parsed.instrument.decorImages[i];
             const auto& r = rawImageRects[i];
+            const double shiftedY = juce::jlimit(kDsCanvasHeaderPx,
+                                                 std::max(kDsCanvasHeaderPx, visibleUiH - 8.0),
+                                                 r.y + controlYOffsetPx);
             d.xNorm = juce::jlimit(0.0f, 1.0f, static_cast<float>(r.x / uiW));
-            d.yNorm = juce::jlimit(0.0f, 1.0f, static_cast<float>(r.y / visibleUiH));
+            d.yNorm = juce::jlimit(0.0f, 1.0f, static_cast<float>(shiftedY / visibleUiH));
             d.wNorm = juce::jlimit(0.01f, 1.0f, static_cast<float>(r.w / uiW));
-            d.hNorm = juce::jlimit(0.01f, 1.0f, static_cast<float>(std::min(r.h, visibleUiH - r.y) / visibleUiH));
+            d.hNorm = juce::jlimit(0.01f, 1.0f, static_cast<float>(std::max(4.0, std::min(r.h, visibleUiH - shiftedY)) / visibleUiH));
         }
     }
 

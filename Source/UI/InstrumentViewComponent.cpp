@@ -953,16 +953,13 @@ juce::Rectangle<float> InstrumentViewComponent::getActivePanelBounds() const
 
     if (panelState.dsCanvasWidth >= 200 && panelState.dsCanvasHeight >= 120)
     {
-        // Reserve top bar offset matching DecentSampler's overlay menu bar so DS panels & knobs sit lower on Y
-        const float dsTopBarOffset = std::min(28.0f, canvas.getHeight() * 0.095f);
-        auto dsArea = canvas.withTrimmedTop(dsTopBarOffset);
         const float dsW = static_cast<float>(panelState.dsCanvasWidth);
         const float dsH = static_cast<float>(panelState.dsCanvasHeight);
-        const float scale = std::min(dsArea.getWidth() / dsW, dsArea.getHeight() / dsH);
+        const float scale = std::min(canvas.getWidth() / dsW, canvas.getHeight() / dsH);
         const float w = dsW * scale;
         const float h = dsH * scale;
-        return juce::Rectangle<float>(dsArea.getCentreX() - w * 0.5f,
-                                      dsArea.getCentreY() - h * 0.5f,
+        return juce::Rectangle<float>(canvas.getCentreX() - w * 0.5f,
+                                      canvas.getCentreY() - h * 0.5f,
                                       w, h);
     }
     return canvas;
@@ -999,26 +996,9 @@ void InstrumentViewComponent::paint(juce::Graphics& g)
         clipPath.addRoundedRectangle(canvas.toFloat(), 10.0f);
         g.reduceClipRegion(clipPath);
 
-        if (panelState.dsCanvasWidth >= 200 && panelState.dsCanvasHeight >= 120)
+        const bool hasDsCanvas = (panelState.dsCanvasWidth >= 200 && panelState.dsCanvasHeight >= 120);
+        if (hasDsCanvas)
         {
-            // Render subtle DS top menu bar header strip above the offset DS faceplate
-            const float headerH = panelRect.getY() - static_cast<float>(canvas.getY());
-            if (headerH >= 10.0f)
-            {
-                juce::Rectangle<float> dsHeaderBar(panelRect.getX(), static_cast<float>(canvas.getY()),
-                                                   panelRect.getWidth(), headerH);
-                g.setColour(juce::Colour(0xFF10141C));
-                g.fillRect(dsHeaderBar);
-                g.setColour(juce::Colours::white.withAlpha(0.08f));
-                g.drawHorizontalLine(juce::roundToInt(panelRect.getY()) - 1,
-                                     dsHeaderBar.getX(), dsHeaderBar.getRight());
-                g.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.65f));
-                g.setFont(OpenWavLookAndFeel::getMonoFont(10.0f));
-                g.drawText("DS INSTRUMENT  |  " + panelState.instrumentName,
-                           dsHeaderBar.reduced(12.0f, 0.0f).toNearestInt(),
-                           juce::Justification::centredLeft, true);
-            }
-
             g.setColour(parseHexColour(panelState.bgColourHex, juce::Colour(0xFF12151C)));
             g.fillRoundedRectangle(panelRect, 6.0f);
         }
@@ -1026,7 +1006,7 @@ void InstrumentViewComponent::paint(juce::Graphics& g)
         if (bgImage.isValid())
         {
             g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
-            if (panelState.dsCanvasWidth >= 200 && panelState.dsCanvasHeight >= 120)
+            if (hasDsCanvas)
             {
                 int srcH = bgImage.getHeight();
                 if (panelState.dsSourceFullHeight > panelState.dsCanvasHeight)
@@ -1066,12 +1046,33 @@ void InstrumentViewComponent::paint(juce::Graphics& g)
                 g.fillRect(canvas);
             }
         }
-        else if (panelState.dsCanvasWidth < 200)
+        else if (!hasDsCanvas)
         {
             juce::ColourGradient plateGrad(juce::Colour(0xFF181D26), static_cast<float>(canvas.getX()), static_cast<float>(canvas.getY()),
                                            juce::Colour(0xFF0F131A), static_cast<float>(canvas.getX()), static_cast<float>(canvas.getBottom()), false);
             g.setGradientFill(plateGrad);
             g.fillRoundedRectangle(canvas.toFloat(), 10.0f);
+        }
+
+        // Render translucent DecentSampler overlay header bar ON the DS canvas (y = 0..32 in DS coords),
+        // with bgImage starting at y = 0 behind it and all controls/labels/images offset below it!
+        if (hasDsCanvas)
+        {
+            const float dsHeaderH = panelRect.getHeight() * (32.0f / static_cast<float>(panelState.dsCanvasHeight));
+            juce::Rectangle<float> dsHeaderBar(panelRect.getX(), panelRect.getY(), panelRect.getWidth(), dsHeaderH);
+            g.setColour(juce::Colour(0xC40D1117));
+            g.fillRect(dsHeaderBar);
+            g.setColour(juce::Colours::white.withAlpha(0.10f));
+            g.drawHorizontalLine(juce::roundToInt(dsHeaderBar.getBottom()) - 1,
+                                 dsHeaderBar.getX(), dsHeaderBar.getRight());
+            if (!editMode)
+            {
+                g.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.75f));
+                g.setFont(OpenWavLookAndFeel::getMonoFont(10.0f));
+                g.drawText("DS INSTRUMENT  |  " + panelState.instrumentName,
+                           dsHeaderBar.reduced(12.0f, 0.0f).toNearestInt(),
+                           juce::Justification::centredLeft, true);
+            }
         }
 
         // Render imported DecentSampler decorative <image> overlays
@@ -1112,8 +1113,11 @@ void InstrumentViewComponent::paint(juce::Graphics& g)
 
     if (editMode)
     {
-        // Show DecentSampler Top Menu Overlay Safe-Zone Guide (~14% of panel height = ~46px in DS)
-        const int topBarGuideH = std::max(24, juce::roundToInt(panelRect.getHeight() * 0.14f));
+        // Show DecentSampler Top Header Overlay Safe-Zone Guide on the DS canvas
+        const bool hasDsCanvas = (panelState.dsCanvasWidth >= 200 && panelState.dsCanvasHeight >= 120);
+        const int topBarGuideH = hasDsCanvas
+            ? std::max(20, juce::roundToInt(panelRect.getHeight() * (32.0f / static_cast<float>(panelState.dsCanvasHeight))))
+            : std::max(24, juce::roundToInt(panelRect.getHeight() * 0.14f));
         auto dsTopBarRect = juce::Rectangle<int>(juce::roundToInt(panelRect.getX()),
                                                  juce::roundToInt(panelRect.getY()),
                                                  juce::roundToInt(panelRect.getWidth()),
@@ -1417,6 +1421,10 @@ void InstrumentViewComponent::layoutKnobs()
 
     const bool hasDsScale = (panelState.dsCanvasWidth >= 200 && panelState.dsCanvasHeight >= 120);
     const float scale = hasDsScale ? (panel.getWidth() / static_cast<float>(panelState.dsCanvasWidth)) : 1.0f;
+    const float dsHeaderOffsetPx = hasDsScale
+        ? (panel.getHeight() * (32.0f / static_cast<float>(panelState.dsCanvasHeight)))
+        : 0.0f;
+    const int minTopWithHeader = juce::roundToInt(panel.getY() + dsHeaderOffsetPx);
 
     for (int i = 0; i < knobWidgets.size() && i < static_cast<int>(panelState.knobs.size()); ++i)
     {
@@ -1435,8 +1443,8 @@ void InstrumentViewComponent::layoutKnobs()
         const int x = juce::jlimit(juce::roundToInt(panel.getX()),
                                    std::max(juce::roundToInt(panel.getX()), juce::roundToInt(panel.getRight()) - w),
                                    cx - w / 2);
-        const int y = juce::jlimit(juce::roundToInt(panel.getY()),
-                                   std::max(juce::roundToInt(panel.getY()), juce::roundToInt(panel.getBottom()) - baseH),
+        const int y = juce::jlimit(minTopWithHeader,
+                                   std::max(minTopWithHeader, juce::roundToInt(panel.getBottom()) - baseH),
                                    cy - baseH / 2);
         knobWidgets[i]->setBounds(x, y, w, h);
     }
