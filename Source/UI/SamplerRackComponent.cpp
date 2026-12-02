@@ -934,6 +934,13 @@ bool SamplerRackComponent::createSlotFromFile(const juce::File& file)
         if (!SampleMapComponent::parseSampleMapFromFile(file, parsed, err))
             return false;
 
+        if (parsed.hasPresetRackEffects)
+        {
+            SampleMapComponent::applyPresetRackEffectsToEngine(parsed, audioEngine);
+            if (onPresetRackEffectsApplied)
+                onPresetRackEffectsApplied();
+        }
+
         addEmptySlot(parsed, file.getFileNameWithoutExtension());
         return true;
     }
@@ -1033,6 +1040,12 @@ void SamplerRackComponent::loadMapFileIntoSlot(int index)
             juce::String err;
             if (SampleMapComponent::parseSampleMapFromFile(file, parsed, err))
             {
+                if (parsed.hasPresetRackEffects)
+                {
+                    SampleMapComponent::applyPresetRackEffectsToEngine(parsed, safeThis->audioEngine);
+                    if (safeThis->onPresetRackEffectsApplied)
+                        safeThis->onPresetRackEffectsApplied();
+                }
                 parsed.midiChannel = sl.midiChannel;
                 parsed.outputBus = sl.outputBus;
                 parsed.triggerOnNoteOff = sl.triggerOnNoteOff;

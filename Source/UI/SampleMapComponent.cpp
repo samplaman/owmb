@@ -3121,23 +3121,76 @@ void SampleMapComponent::setRackEditingContext(int slotIndex,
     repaint();
 }
 
+void SampleMapComponent::applyPresetRackEffectsToEngine(const SampleMapState& state, AudioEngine& engine)
+{
+    if (!state.hasPresetRackEffects)
+        return;
+
+    auto& rack = engine.getPerformanceRack();
+    rack.clearEffects();
+    rack.setMasterBypassed(false);
+
+    for (const auto& es : state.presetRackEffects)
+    {
+        auto fx = rack.addEffect(static_cast<PerformanceEffectType>(es.effectType));
+        if (!fx)
+            continue;
+
+        if (es.instanceId.isNotEmpty())
+            fx->setId(es.instanceId);
+        fx->setBypassed(!es.enabled);
+
+        if (auto scriptFx = std::dynamic_pointer_cast<RackScriptDSP>(fx))
+        {
+            if (es.scriptCode.isNotEmpty())
+                scriptFx->compileAndSetScript(es.scriptCode, es.parameters.empty());
+        }
+
+        const auto pInfos = fx->getParameterInfos();
+        for (size_t i = 0; i < pInfos.size() && i < es.parameters.size(); ++i)
+            fx->setParameter(pInfos[i].id, es.parameters[i]);
+    }
+}
+
 bool SampleMapComponent::loadSampleMapFile(const juce::File& file)
 {
     SampleMapState parsedState;
     juce::String parseErr;
     if (!parseSampleMapFromFile(file, parsedState, parseErr))
     {
-        if (file.hasFileExtension("sfz"))
+        if (file.hasFileExtension("sfz") || file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary"))
         {
             juce::AlertWindow::showMessageBoxAsync(
                 juce::AlertWindow::WarningIcon,
-                "SFZ Import Failed",
-                parseErr.isNotEmpty() ? parseErr : "Could not parse SFZ file.");
+                "Instrument Import Failed",
+                parseErr.isNotEmpty() ? parseErr : "Could not parse instrument preset file.");
         }
         return false;
     }
 
+    if (parsedState.hasPresetRackEffects)
+    {
+        applyPresetRackEffectsToEngine(parsedState, audioEngine);
+    }
+
     setState(parsedState);
+
+    // If an imported preset carries a custom DecentSampler UI / filmstrips / background, present Instrument View immediately!
+    const bool hasDsCustomUi = (parsedState.instrument.dsCanvasWidth >= 200)
+                            || !parsedState.instrument.decorImages.empty()
+                            || (!parsedState.instrument.knobs.empty() && parsedState.instrument.backgroundImagePath.isNotEmpty());
+    if (hasDsCustomUi && !instrumentModeActive)
+    {
+        instrumentModeActive = true;
+        instrumentModeButton.setToggleState(true, juce::dontSendNotification);
+        instrumentView.setVisible(true);
+        resized();
+        repaint();
+    }
+
+    if (parsedState.hasPresetRackEffects && onPresetRackEffectsApplied)
+        onPresetRackEffectsApplied();
+
     if (onStateChanged)
         onStateChanged();
     return true;
@@ -4912,11 +4965,15 @@ SampleMapState SampleMapComponent::getState() const
     s.velocityCurveMode = globalVelocityCurveMode;
     s.velocityMinFloor = globalVelocityMinFloor;
     s.instrument = instrumentView.getState();
+    s.hasPresetRackEffects = currentHasPresetRackEffects;
+    s.presetRackEffects = currentPresetRackEffects;
     return s;
 }
 
 void SampleMapComponent::setState(const SampleMapState& state)
 {
+    currentHasPresetRackEffects = state.hasPresetRackEffects;
+    currentPresetRackEffects = state.presetRackEffects;
     zones.clear();
     selectedZoneIndex = -1;
     selectedZoneIndices.clear();

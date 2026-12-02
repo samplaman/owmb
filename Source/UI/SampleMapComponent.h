@@ -170,6 +170,7 @@ public:
     void downloadAndImportInstrument(const juce::String& urlOrRepo);
     bool loadSampleMapFile(const juce::File& file);
     static bool parseSampleMapFromFile(const juce::File& file, SampleMapState& outState, juce::String& outError);
+    static void applyPresetRackEffectsToEngine(const SampleMapState& state, AudioEngine& engine);
 
     struct RackSlotSummary
     {
@@ -201,6 +202,7 @@ public:
     std::function<void()> onSliceToSamplerStarted;
     std::function<void()> onStateChanged;
     std::function<void()> onOpenFxRackRequested;
+    std::function<void()> onPresetRackEffectsApplied;
     std::function<void()> onFoldToRackRequested;
     std::function<void(int slotIndex)> onSwitchRackSlotRequested;
     std::function<void()> onCreateNewRackSlotRequested;
@@ -411,6 +413,8 @@ private:
     int dragStartNote { -1 };
     int dragStartVel { -1 };
     std::map<int, SampleMapZone> dragStartZones;
+    bool currentHasPresetRackEffects { false };
+    std::vector<RackEffectState> currentPresetRackEffects;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SampleMapComponent)
 };

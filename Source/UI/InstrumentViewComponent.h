@@ -34,6 +34,7 @@ public:
     void setState(const InstrumentKnobState& newState);
     const InstrumentKnobState& getState() const { return knobState; }
     InstrumentKnobState& getMutableState() { return knobState; }
+    bool isInteracting() const { return draggingValue || draggingMove || draggingResizeHandle; }
 
     std::function<void(InstrumentKnobWidget*)> onSelected;
     std::function<void(InstrumentKnobWidget*)> onRightClick;
@@ -43,7 +44,11 @@ public:
     std::function<void()> onInteractionFinished;
 
 private:
+    void refreshFilmstripImage();
+
     InstrumentKnobState knobState;
+    juce::Image filmstripImage;
+    juce::String loadedFilmstripPath;
     bool editMode { false };
     bool selected { false };
     bool hovering { false };
@@ -57,7 +62,8 @@ private:
     juce::Rectangle<float> getResizeHandleBounds() const;
 };
 
-class InstrumentViewComponent : public juce::Component
+class InstrumentViewComponent : public juce::Component,
+                                private juce::Timer
 {
 public:
     explicit InstrumentViewComponent(AudioEngine& engine);
@@ -70,6 +76,7 @@ public:
     InstrumentPanelState getState() const;
     void setState(const InstrumentPanelState& state);
     void applyAllMacros();
+    void syncKnobsFromBackend();
 
     std::function<void()> onStateChanged;
     std::function<void()> onOpenFxRackRequested;
@@ -114,11 +121,14 @@ private:
     static bool isTargetExportableToDecentSampler(const InstrumentMacroTarget& t);
     void chooseBackgroundImage();
     void clearBackgroundImage();
+    void chooseKnobFilmstripImage();
     void loadBackgroundImageFromPath(const juce::String& path);
     void syncInspectorFromSelectedKnob();
     void rebuildMacroRows();
     void updateToolbarVisibility();
+    void timerCallback() override;
     juce::Rectangle<int> getCanvasBounds() const;
+    juce::Rectangle<float> getActivePanelBounds() const;
     juce::Rectangle<int> getInspectorBounds() const;
 
     AudioEngine& audioEngine;
@@ -154,6 +164,8 @@ private:
 
     juce::Label knobStyleLabel { {}, "Style:" };
     juce::ComboBox knobStyleCombo;
+    juce::TextButton loadFilmstripButton { "Filmstrip..." };
+    juce::ToggleButton showLabelToggle { "Label" };
 
     juce::Label knobSizeLabel { {}, "Size:" };
     juce::Slider knobSizeSlider;

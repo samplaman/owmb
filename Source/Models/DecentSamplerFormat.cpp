@@ -63,6 +63,81 @@ int parseDecentMidiNote(const juce::String& raw, int fallbackNote)
     return juce::jlimit(0, 127, (octave + 1) * 12 + semitone);
 }
 
+juce::File resolveDsRelativeFile(const juce::File& baseDir, const juce::String& rawPath)
+{
+    juce::String clean = rawPath.trim().unquoted().replaceCharacter('\\', '/');
+    while (clean.startsWith("./"))
+        clean = clean.substring(2);
+    if (clean.isEmpty())
+        return {};
+
+    auto tryRoot = [&](const juce::File& root) -> juce::File
+    {
+        if (!root.isDirectory())
+            return {};
+
+        juce::File direct = root.getChildFile(clean);
+        if (direct.existsAsFile())
+            return direct;
+
+        // Case-insensitive path segment walk (handles Windows-authored libraries on macOS/Linux)
+        juce::StringArray segs;
+        segs.addTokens(clean, "/", "");
+        segs.removeEmptyStrings();
+        juce::File cur = root;
+        for (int i = 0; i < segs.size(); ++i)
+        {
+            const juce::String& seg = segs[i];
+            if (seg == "..")
+            {
+                cur = cur.getParentDirectory();
+                continue;
+            }
+            juce::File exact = cur.getChildFile(seg);
+            if (exact.exists())
+            {
+                cur = exact;
+                continue;
+            }
+            bool matched = false;
+            juce::Array<juce::File> children = cur.findChildFiles(
+                (i + 1 == segs.size()) ? juce::File::findFiles : juce::File::findDirectories, false);
+            for (const auto& ch : children)
+            {
+                if (ch.getFileName().equalsIgnoreCase(seg))
+                {
+                    cur = ch;
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched)
+                return {};
+        }
+        return cur.existsAsFile() ? cur : juce::File();
+    };
+
+    if (auto f = tryRoot(baseDir); f.existsAsFile())
+        return f;
+    // Many DS libraries keep .dspreset in Presets/ while Samples/ and Images/ sit one folder up
+    if (auto f = tryRoot(baseDir.getParentDirectory()); f.existsAsFile())
+        return f;
+
+    const juce::String fn = juce::File(clean).getFileName();
+    const char* fallbackDirs[] = { "Samples", "Images", "Artwork", "Resources", "UI", "Graphics" };
+    for (const char* sub : fallbackDirs)
+    {
+        if (auto f = baseDir.getChildFile(sub).getChildFile(fn); f.existsAsFile())
+            return f;
+        if (auto f = baseDir.getParentDirectory().getChildFile(sub).getChildFile(fn); f.existsAsFile())
+            return f;
+    }
+    if (auto f = baseDir.getChildFile(fn); f.existsAsFile())
+        return f;
+
+    return baseDir.getChildFile(clean);
+}
+
 bool writeOrCopyZoneAudioToWav(const SampleMapZoneState& z,
                                const juce::File& targetWav,
                                AudioEngine* engine,
@@ -166,11 +241,13 @@ bool stageAssetsToDirectory(const SampleMapState& state,
                             AudioEngine* engine,
                             std::vector<DecentSamplerFormat::ResolvedZoneAsset>& outAssets,
                             juce::String& outRelBgImage,
+                            std::map<juce::String, juce::String>& outRelKnobFilmstrips,
                             juce::String& outError)
 {
     samplesDir.createDirectory();
     outAssets.clear();
     outRelBgImage.clear();
+    outRelKnobFilmstrips.clear();
 
     struct CachedExportedFile
     {
@@ -252,6 +329,34 @@ bool stageAssetsToDirectory(const SampleMapState& state,
         }
     }
 
+    // Optional per-knob custom filmstrip images
+    std::map<juce::String, juce::String> copiedFilmstripsBySrc;
+    for (const auto& k : state.instrument.knobs)
+    {
+        if (k.filmstripImagePath.isEmpty())
+            continue;
+        auto existing = copiedFilmstripsBySrc.find(k.filmstripImagePath);
+        if (existing != copiedFilmstripsBySrc.end())
+        {
+            outRelKnobFilmstrips[k.id] = existing->second;
+            continue;
+        }
+        juce::File fsSrc(k.filmstripImagePath);
+        if (fsSrc.existsAsFile())
+        {
+            artworkDir.createDirectory();
+            const juce::String cleanFs = juce::File::createLegalFileName(fsSrc.getFileName());
+            juce::File fsDst = artworkDir.getChildFile(cleanFs);
+            fsDst.deleteFile();
+            if (fsSrc.copyFileTo(fsDst))
+            {
+                const juce::String relFs = artworkRelPrefix + "/" + cleanFs;
+                copiedFilmstripsBySrc[k.filmstripImagePath] = relFs;
+                outRelKnobFilmstrips[k.id] = relFs;
+            }
+        }
+    }
+
     return true;
 }
 
@@ -266,7 +371,8 @@ std::unique_ptr<juce::XmlElement> DecentSamplerFormat::buildPresetXml(
     const SampleMapState& state,
     const std::vector<ResolvedZoneAsset>& resolvedZones,
     const juce::String& presetTitle,
-    const juce::String& relativeBgImagePath)
+    const juce::String& relativeBgImagePath,
+    const std::map<juce::String, juce::String>& relativeKnobFilmstrips)
 {
     auto root = std::make_unique<juce::XmlElement>("DecentSampler");
     root->setAttribute("minVersion", "1.0.0");
@@ -275,11 +381,18 @@ std::unique_ptr<juce::XmlElement> DecentSamplerFormat::buildPresetXml(
         ? presetTitle.trim()
         : (state.instrument.instrumentName.trim().isNotEmpty() ? state.instrument.instrumentName.trim() : "OWMB Instrument");
 
-    // ── 1. <ui> Panel, Custom/Studio Knobs, & Mapped Keyboard Colors ──
+    const bool hasDsRefCanvas = (state.instrument.dsCanvasWidth >= 200 && state.instrument.dsCanvasHeight >= 120);
+    const int exportW = hasDsRefCanvas ? state.instrument.dsCanvasWidth : 812;
+    const int refFaceplateH = hasDsRefCanvas ? state.instrument.dsCanvasHeight : 375;
+    const int exportH = (hasDsRefCanvas && state.instrument.dsSourceFullHeight > refFaceplateH)
+        ? state.instrument.dsSourceFullHeight
+        : refFaceplateH;
+
+    // 1. <ui> Panel, Custom/Filmstrip Knobs, & Mapped Keyboard Colors
     auto* ui = root->createNewChildElement("ui");
-    ui->setAttribute("width", 812);
-    ui->setAttribute("height", 375);
-    ui->setAttribute("bgColor", "FF12151C");
+    ui->setAttribute("width", exportW);
+    ui->setAttribute("height", exportH);
+    ui->setAttribute("bgColor", state.instrument.bgColourHex.isNotEmpty() ? state.instrument.bgColourHex : "FF12151C");
     ui->setAttribute("layoutMode", "relative");
     if (relativeBgImagePath.isNotEmpty())
         ui->setAttribute("bgImage", relativeBgImagePath);
@@ -287,28 +400,63 @@ std::unique_ptr<juce::XmlElement> DecentSamplerFormat::buildPresetXml(
     auto* tab = ui->createNewChildElement("tab");
     tab->setAttribute("name", "main");
 
-    // Instrument Title Label
+    // Real DecentSampler draws a ~44px top overlay menu bar (y = 0..44) and a ~110px bottom keyboard (y = exportH-110..exportH).
+    constexpr int kDsTopOverlayBarPx = 46;
+    constexpr int kDsBottomKeyboardPx = 110;
+
+    if (!state.instrument.decorImages.empty())
     {
+        for (const auto& di : state.instrument.decorImages)
+        {
+            if (di.imagePath.isEmpty())
+                continue;
+            auto* im = tab->createNewChildElement("image");
+            im->setAttribute("x", juce::roundToInt(di.xNorm * exportW));
+            im->setAttribute("y", juce::roundToInt(di.yNorm * refFaceplateH));
+            im->setAttribute("width", std::max(8, juce::roundToInt(di.wNorm * exportW)));
+            im->setAttribute("height", std::max(8, juce::roundToInt(di.hNorm * refFaceplateH)));
+            im->setAttribute("path", di.imagePath);
+            im->setAttribute("aspectRatio", di.maintainAspect ? "preserve" : "stretch");
+        }
+    }
+
+    if (!state.instrument.decorLabels.empty())
+    {
+        for (const auto& dl : state.instrument.decorLabels)
+        {
+            auto* lbl = tab->createNewChildElement("label");
+            lbl->setAttribute("x", juce::roundToInt(dl.xNorm * exportW));
+            lbl->setAttribute("y", std::max(kDsTopOverlayBarPx, juce::roundToInt(dl.yNorm * refFaceplateH)));
+            lbl->setAttribute("width", std::max(12, juce::roundToInt(dl.wNorm * exportW)));
+            lbl->setAttribute("height", std::max(10, juce::roundToInt(dl.hNorm * refFaceplateH)));
+            lbl->setAttribute("text", dl.text);
+            lbl->setAttribute("textSize", std::max(8, juce::roundToInt(dl.fontSize)));
+            lbl->setAttribute("textColor", dl.colourHex);
+            lbl->setAttribute("hAlign", dl.hAlign == 1 ? "center" : (dl.hAlign == 2 ? "right" : "left"));
+        }
+    }
+    else if (!hasDsRefCanvas)
+    {
+        // Place OWMB title & subtitle BELOW DecentSampler's 46px top overlay menu bar!
         auto* lbl = tab->createNewChildElement("label");
         lbl->setAttribute("x", 28);
-        lbl->setAttribute("y", 18);
-        lbl->setAttribute("width", 520);
-        lbl->setAttribute("height", 30);
+        lbl->setAttribute("y", kDsTopOverlayBarPx + 4);
+        lbl->setAttribute("width", 480);
+        lbl->setAttribute("height", 24);
         lbl->setAttribute("text", displayTitle);
-        lbl->setAttribute("textSize", 20);
+        lbl->setAttribute("textSize", 18);
         lbl->setAttribute("textColor", "FF00D4FF");
         lbl->setAttribute("hAlign", "left");
-    }
-    {
+
         auto* sub = tab->createNewChildElement("label");
-        sub->setAttribute("x", 28);
-        sub->setAttribute("y", 44);
-        sub->setAttribute("width", 520);
-        sub->setAttribute("height", 18);
-        sub->setAttribute("text", "Exported from OWMB Sample Mapper");
-        sub->setAttribute("textSize", 12);
-        sub->setAttribute("textColor", "AA9BA3B0");
-        sub->setAttribute("hAlign", "left");
+        sub->setAttribute("x", exportW - 260);
+        sub->setAttribute("y", kDsTopOverlayBarPx + 8);
+        sub->setAttribute("width", 232);
+        sub->setAttribute("height", 16);
+        sub->setAttribute("text", "OWMB Sample Mapper");
+        sub->setAttribute("textSize", 11);
+        sub->setAttribute("textColor", "999BA3B0");
+        sub->setAttribute("hAlign", "right");
     }
 
     const double globalAtkSec = juce::jlimit(0.0, 10.0, static_cast<double>(state.globalAttackMs) / 1000.0);
@@ -351,12 +499,45 @@ std::unique_ptr<juce::XmlElement> DecentSamplerFormat::buildPresetXml(
         ? InstrumentPanelState::createDefaultStarterKnobs()
         : state.instrument.knobs;
 
+    // Detect multi-row knob layouts so 2-row grids scale comfortably between the DS top bar and DS keyboard
+    float minKnobY = 1.0f, maxKnobY = 0.0f;
+    for (const auto& k : knobsToExport)
+    {
+        minKnobY = std::min(minKnobY, k.yNorm);
+        maxKnobY = std::max(maxKnobY, k.yNorm);
+    }
+    const bool multiRowKnobs = (!hasDsRefCanvas && knobsToExport.size() >= 2 && (maxKnobY - minKnobY) > 0.22f);
+
     for (size_t ki = 0; ki < knobsToExport.size(); ++ki)
     {
         const auto& k = knobsToExport[ki];
-        const int sizePx = juce::jlimit(48, 136, k.sizePx);
-        const int xPx = juce::jlimit(14, 812 - sizePx - 14, juce::roundToInt(k.xNorm * 812.0f) - sizePx / 2);
-        const int yPx = juce::jlimit(58, 265 - sizePx, 58 + juce::roundToInt(k.yNorm * 195.0f) - sizePx / 2);
+        const int maxScratchSize = multiRowKnobs ? 68 : 116;
+        const int wPx = (k.widthPx > 0) ? k.widthPx : juce::jlimit(28, maxScratchSize, k.sizePx);
+        const int hPx = (k.heightPx > 0) ? k.heightPx : (wPx + (k.showLabel ? 20 : 0));
+
+        const int xPx = hasDsRefCanvas
+            ? juce::jlimit(0, std::max(0, exportW - wPx), juce::roundToInt(k.xNorm * exportW) - wPx / 2)
+            : juce::jlimit(14, exportW - wPx - 14, juce::roundToInt(k.xNorm * exportW) - wPx / 2);
+
+        int yPx = 0;
+        if (hasDsRefCanvas)
+        {
+            // Keep controls below DecentSampler's 46px top overlay menu bar while preserving 1:1 faceplate Y
+            yPx = juce::jlimit(kDsTopOverlayBarPx,
+                               std::max(kDsTopOverlayBarPx, exportH - hPx),
+                               juce::roundToInt(k.yNorm * refFaceplateH) - hPx / 2);
+        }
+        else
+        {
+            // Map OWMB [0..1] Y into the safe playable band below DS's top bar + title (y >= 78) and above DS's keyboard (exportH - 110)
+            const int safeTopY = kDsTopOverlayBarPx + 32; // 78px on 375px height (clears 46px DS top bar + title row)
+            const int safeBotY = std::max(safeTopY + hPx, exportH - kDsBottomKeyboardPx - 2); // 263px on 375px height
+            const int availSpan = std::max(0, (safeBotY - hPx) - safeTopY);
+            // Normalize yNorm from [0.16..0.90] -> [0..1] so knobs placed in OWMB's lower safe zone map across the full safe DS band
+            const float normBand = juce::jlimit(0.0f, 1.0f, (k.yNorm - 0.16f) / 0.74f);
+            yPx = safeTopY + juce::roundToInt(normBand * static_cast<float>(availSpan));
+        }
+
         const juce::String cleanHex = k.colourHex.trim().replace("#", "");
         const juce::String hex = (cleanHex.length() == 8)
             ? cleanHex
@@ -364,16 +545,39 @@ std::unique_ptr<juce::XmlElement> DecentSamplerFormat::buildPresetXml(
 
         const double kNorm = juce::jlimit(0.0, 1.0, static_cast<double>(k.value));
 
-        auto* knob = tab->createNewChildElement("labeled-knob");
+        auto fsIt = relativeKnobFilmstrips.find(k.id);
+        const bool hasExportedFilmstrip = (fsIt != relativeKnobFilmstrips.end() && fsIt->second.isNotEmpty());
+        const bool useControlTag = hasExportedFilmstrip || !k.showLabel || k.controlType == 2 || k.controlType == 3;
+
+        auto* knob = tab->createNewChildElement(useControlTag ? "control" : "labeled-knob");
         knob->setAttribute("x", xPx);
         knob->setAttribute("y", yPx);
-        knob->setAttribute("width", sizePx);
-        knob->setAttribute("height", sizePx + 22);
+        knob->setAttribute("width", wPx);
+        knob->setAttribute("height", hPx);
         knob->setAttribute("textSize", 13);
-        knob->setAttribute("textColor", "FFE4E8F0");
+        knob->setAttribute("textColor", k.textColourHex.isNotEmpty() ? k.textColourHex : "FFE4E8F0");
         knob->setAttribute("trackForegroundColor", hex);
-        knob->setAttribute("trackBackgroundColor", "FF2A303C");
+        knob->setAttribute("trackBackgroundColor", k.trackBgColourHex.isNotEmpty() ? k.trackBgColourHex : "FF2A303C");
         knob->setAttribute("label", k.label);
+        knob->setAttribute("parameterName", k.label);
+        if (useControlTag)
+        {
+            knob->setAttribute("showLabel", k.showLabel ? "true" : "false");
+            if (hasExportedFilmstrip)
+            {
+                knob->setAttribute("style", "custom_skin_vertical_drag");
+                knob->setAttribute("customSkinImage", fsIt->second);
+                if (k.filmstripNumFrames > 1)
+                    knob->setAttribute("customSkinNumFrames", k.filmstripNumFrames);
+                knob->setAttribute("customSkinImageOrientation", k.filmstripHorizontal ? "horizontal" : "vertical");
+            }
+            else if (k.controlType == 2)
+                knob->setAttribute("style", "linear_bar_vertical");
+            else if (k.controlType == 3)
+                knob->setAttribute("style", "linear_bar");
+            else
+                knob->setAttribute("style", "rotary_vertical_drag");
+        }
         knob->setAttribute("type", "float");
         knob->setAttribute("minValue", 0.0);
         knob->setAttribute("maxValue", 1.0);
@@ -892,13 +1096,14 @@ bool DecentSamplerFormat::exportPresetWithSamples(
 
     std::vector<ResolvedZoneAsset> resolved;
     juce::String relBgImage;
+    std::map<juce::String, juce::String> relFilmstrips;
     if (!stageAssetsToDirectory(state, samplesDir, samplesSubName, artworkDir, artworkSubName,
-                                audioEngine, resolved, relBgImage, outError))
+                                audioEngine, resolved, relBgImage, relFilmstrips, outError))
     {
         return false;
     }
 
-    auto xml = buildPresetXml(state, resolved, dspresetFile.getFileNameWithoutExtension(), relBgImage);
+    auto xml = buildPresetXml(state, resolved, dspresetFile.getFileNameWithoutExtension(), relBgImage, relFilmstrips);
     if (xml == nullptr || !xml->writeTo(dspresetFile))
     {
         outError = "Failed to write .dspreset XML file to disk.";
@@ -936,15 +1141,16 @@ bool DecentSamplerFormat::exportDsLibrary(
 
     std::vector<ResolvedZoneAsset> resolved;
     juce::String relBgImage;
+    std::map<juce::String, juce::String> relFilmstrips;
     if (!stageAssetsToDirectory(state, samplesDir, "Samples", artworkDir, "Artwork",
-                                audioEngine, resolved, relBgImage, outError))
+                                audioEngine, resolved, relBgImage, relFilmstrips, outError))
     {
         tempRoot.deleteRecursively();
         return false;
     }
 
     juce::File dspresetFile = libRoot.getChildFile(libName + ".dspreset");
-    auto presetXml = buildPresetXml(state, resolved, libName, relBgImage);
+    auto presetXml = buildPresetXml(state, resolved, libName, relBgImage, relFilmstrips);
     if (presetXml == nullptr || !presetXml->writeTo(dspresetFile))
     {
         tempRoot.deleteRecursively();
@@ -1123,15 +1329,7 @@ bool DecentSamplerFormat::parseFile(
             if (relPath.isEmpty())
                 continue;
 
-            juce::File resolvedFile = baseDir.getChildFile(relPath);
-            if (!resolvedFile.existsAsFile())
-            {
-                const juce::String fn = juce::File(relPath).getFileName();
-                if (baseDir.getChildFile("Samples").getChildFile(fn).existsAsFile())
-                    resolvedFile = baseDir.getChildFile("Samples").getChildFile(fn);
-                else if (baseDir.getChildFile(fn).existsAsFile())
-                    resolvedFile = baseDir.getChildFile(fn);
-            }
+            juce::File resolvedFile = resolveDsRelativeFile(baseDir, relPath);
 
             SampleMapZoneState z;
             z.filePath = resolvedFile.getFullPathName();
@@ -1225,157 +1423,723 @@ bool DecentSamplerFormat::parseFile(
         }
     }
 
-    // Parse <effects> types by slot index + reverb wet level
-    std::vector<juce::String> importedDsEffectTypes;
+    // ── Parse <effects> directly into OWMB Effects Rack modules (SampleMapState::presetRackEffects) ──
+    struct ImportedDsEffectSlot
+    {
+        juce::String dsType;
+        juce::String instanceId;
+        PerformanceEffectType owmbType { PerformanceEffectType::Reverb };
+        std::shared_ptr<RackEffectBase> proto;
+    };
+    std::vector<ImportedDsEffectSlot> importedSlots;
+
+    auto makeSlotFromDsXml = [&](const juce::XmlElement* eff, const juce::String& fallbackDsType, int slotIdx) -> ImportedDsEffectSlot
+    {
+        ImportedDsEffectSlot slot;
+        const juce::String tName = (eff != nullptr ? eff->getStringAttribute("type") : fallbackDsType).trim().toLowerCase();
+        slot.dsType = tName;
+        slot.instanceId = "ds_fx_" + juce::String(slotIdx);
+
+        if (tName == "reverb")
+        {
+            slot.owmbType = PerformanceEffectType::Reverb;
+            slot.proto = PerformanceRackDSP::createEffect(slot.owmbType);
+            if (slot.proto && eff != nullptr)
+            {
+                slot.proto->setParameter("size", static_cast<float>(juce::jlimit(0.0, 1.0, eff->getDoubleAttribute("roomSize", 0.65))));
+                slot.proto->setParameter("damping", static_cast<float>(juce::jlimit(0.0, 1.0, eff->getDoubleAttribute("damping", 0.35))));
+                slot.proto->setParameter("width", static_cast<float>(juce::jlimit(0.0, 1.0, eff->getDoubleAttribute("width", 1.0))));
+                slot.proto->setParameter("mix", static_cast<float>(juce::jlimit(0.0, 1.0, eff->getDoubleAttribute("wetLevel", 0.30))));
+            }
+        }
+        else if (tName == "shimmer")
+        {
+            slot.owmbType = PerformanceEffectType::ShimmerReverb;
+            slot.proto = PerformanceRackDSP::createEffect(slot.owmbType);
+            if (slot.proto && eff != nullptr)
+            {
+                slot.proto->setParameter("size", static_cast<float>(juce::jlimit(10.0, 100.0, eff->getDoubleAttribute("roomSize", 0.82) * 100.0)));
+                slot.proto->setParameter("mix", static_cast<float>(juce::jlimit(0.0, 100.0, eff->getDoubleAttribute("wetLevel", 0.40) * 100.0)));
+            }
+        }
+        else if (tName == "lowpass" || tName == "lowpass_4pl" || tName == "highpass" || tName == "bandpass" || tName == "notch" || tName == "peak")
+        {
+            slot.owmbType = PerformanceEffectType::Filter;
+            slot.proto = PerformanceRackDSP::createEffect(slot.owmbType);
+            if (slot.proto)
+            {
+                float modeVal = 0.0f;
+                if (tName == "highpass") modeVal = 1.0f;
+                else if (tName == "bandpass" || tName == "peak") modeVal = 2.0f;
+                else if (tName == "notch") modeVal = 3.0f;
+                slot.proto->setParameter("mode", modeVal);
+                if (eff != nullptr)
+                {
+                    slot.proto->setParameter("cutoff", static_cast<float>(juce::jlimit(20.0, 20000.0, eff->getDoubleAttribute("frequency", 18000.0))));
+                    slot.proto->setParameter("resonance", static_cast<float>(juce::jlimit(0.5, 10.0, eff->getDoubleAttribute("resonance", 0.707))));
+                }
+                else
+                {
+                    slot.proto->setParameter("cutoff", 16000.0f);
+                    slot.proto->setParameter("resonance", 0.8f);
+                }
+                slot.proto->setParameter("mix", 1.0f);
+            }
+        }
+        else if (tName == "delay")
+        {
+            slot.owmbType = PerformanceEffectType::Delay;
+            slot.proto = PerformanceRackDSP::createEffect(slot.owmbType);
+            if (slot.proto && eff != nullptr)
+            {
+                const double rawTime = eff->getDoubleAttribute("delayTime", 0.35);
+                const double timeMs = (rawTime <= 10.0) ? (rawTime * 1000.0) : rawTime;
+                slot.proto->setParameter("time", static_cast<float>(juce::jlimit(10.0, 2000.0, timeMs)));
+                slot.proto->setParameter("feedback", static_cast<float>(juce::jlimit(0.0, 0.95, eff->getDoubleAttribute("feedback", 0.35))));
+                const double stOff = std::abs(eff->getDoubleAttribute("stereoOffset", 0.0));
+                slot.proto->setParameter("pingpong", stOff > 0.0005 ? 0.65f : 0.20f);
+                slot.proto->setParameter("mix", static_cast<float>(juce::jlimit(0.0, 1.0, eff->getDoubleAttribute("wetLevel", 0.25))));
+            }
+        }
+        else if (tName == "chorus")
+        {
+            slot.owmbType = PerformanceEffectType::Chorus;
+            slot.proto = PerformanceRackDSP::createEffect(slot.owmbType);
+            if (slot.proto && eff != nullptr)
+            {
+                slot.proto->setParameter("rate", static_cast<float>(juce::jlimit(0.1, 10.0, eff->getDoubleAttribute("modRate", 1.0))));
+                const double rawD = eff->getDoubleAttribute("modDepth", 0.3);
+                slot.proto->setParameter("depth", static_cast<float>(juce::jlimit(0.5, 15.0, rawD <= 1.0 ? (0.5 + rawD * 10.0) : rawD)));
+                slot.proto->setParameter("mix", static_cast<float>(juce::jlimit(0.0, 1.0, eff->getDoubleAttribute("mix", 0.35))));
+            }
+        }
+        else if (tName == "phaser")
+        {
+            slot.owmbType = PerformanceEffectType::Phaser;
+            slot.proto = PerformanceRackDSP::createEffect(slot.owmbType);
+            if (slot.proto && eff != nullptr)
+            {
+                slot.proto->setParameter("rate", static_cast<float>(juce::jlimit(0.05, 8.0, eff->getDoubleAttribute("modRate", 0.5))));
+                slot.proto->setParameter("depth", static_cast<float>(juce::jlimit(0.0, 1.0, eff->getDoubleAttribute("modDepth", 0.65))));
+                slot.proto->setParameter("feedback", static_cast<float>(juce::jlimit(0.0, 0.9, eff->getDoubleAttribute("feedback", 0.45))));
+                slot.proto->setParameter("mix", static_cast<float>(juce::jlimit(0.0, 1.0, eff->getDoubleAttribute("mix", 0.45))));
+            }
+        }
+        else if (tName == "flanger")
+        {
+            slot.owmbType = PerformanceEffectType::Flanger;
+            slot.proto = PerformanceRackDSP::createEffect(slot.owmbType);
+        }
+        else if (tName == "wave_shaper" || tName == "overdrive" || tName == "distortion")
+        {
+            slot.owmbType = PerformanceEffectType::Distortion;
+            slot.proto = PerformanceRackDSP::createEffect(slot.owmbType);
+            if (slot.proto && eff != nullptr)
+            {
+                const double drv = eff->getDoubleAttribute("drive", 0.25);
+                const double boost = eff->getDoubleAttribute("driveBoost", 1.0);
+                const double db = (drv <= 1.5) ? (drv * 22.0 + (boost - 1.0) * 4.0) : drv;
+                slot.proto->setParameter("drive", static_cast<float>(juce::jlimit(0.0, 36.0, db)));
+                slot.proto->setParameter("mix", static_cast<float>(juce::jlimit(0.0, 1.0, eff->getDoubleAttribute("mix", 0.80))));
+            }
+        }
+        else if (tName == "bitcrusher" || tName == "lofi")
+        {
+            slot.owmbType = PerformanceEffectType::Bitcrusher;
+            slot.proto = PerformanceRackDSP::createEffect(slot.owmbType);
+        }
+        else if (tName == "compressor")
+        {
+            slot.owmbType = PerformanceEffectType::Compressor;
+            slot.proto = PerformanceRackDSP::createEffect(slot.owmbType);
+        }
+        else // "gain" or unknown -> clean 3-Band EQ / utility stage
+        {
+            slot.owmbType = PerformanceEffectType::ParametricEQ;
+            slot.proto = PerformanceRackDSP::createEffect(slot.owmbType);
+        }
+
+        if (slot.proto != nullptr && eff != nullptr && eff->hasAttribute("enabled"))
+            slot.proto->setBypassed(!eff->getBoolAttribute("enabled", true));
+
+        return slot;
+    };
+
     if (auto* effectsXml = root->getChildByName("effects"))
     {
         for (auto* eff : effectsXml->getChildIterator())
         {
             if (eff->hasTagName("effect"))
             {
-                const juce::String tName = eff->getStringAttribute("type").toLowerCase();
-                importedDsEffectTypes.push_back(tName);
-                if (tName == "reverb")
-                    parsed.samplerReverbAmount = static_cast<float>(juce::jlimit(0.0, 1.0, eff->getDoubleAttribute("wetLevel", 0.0)));
+                const int idx = static_cast<int>(importedSlots.size());
+                importedSlots.push_back(makeSlotFromDsXml(eff, "reverb", idx));
             }
         }
     }
 
-    // Parse <ui> background image AND placed <labeled-knob> / <control> knobs + <binding>s into OWMB's Knob Edit View!
+    // Helper: find an imported slot at `effPos` (if compatible) or find/create a matching OWMB effect slot
+    auto resolveOrEnsureEffectSlot = [&](int effPos, PerformanceEffectType desiredType, const juce::String& fallbackDsType) -> ImportedDsEffectSlot&
+    {
+        if (effPos >= 0 && effPos < static_cast<int>(importedSlots.size())
+            && importedSlots[static_cast<size_t>(effPos)].owmbType == desiredType)
+        {
+            return importedSlots[static_cast<size_t>(effPos)];
+        }
+        for (auto& s : importedSlots)
+        {
+            if (s.owmbType == desiredType)
+                return s;
+        }
+        const int newIdx = static_cast<int>(importedSlots.size());
+        importedSlots.push_back(makeSlotFromDsXml(nullptr, fallbackDsType, newIdx));
+        return importedSlots.back();
+    };
+
+    auto mapDsValueToOwmbParamNorm = [](const RackEffectBase* proto,
+                                        const juce::String& paramId,
+                                        const juce::String& dsParamUpper,
+                                        double dsVal) -> float
+    {
+        if (proto == nullptr)
+            return juce::jlimit(0.0f, 1.0f, static_cast<float>(dsVal));
+
+        for (const auto& p : proto->getParameterInfos())
+        {
+            if (p.id != paramId)
+                continue;
+
+            double physical = dsVal;
+            if (paramId == "cutoff")
+            {
+                // DS frequency is usually 20..22000 Hz, or normalized 0..1 if no translation table
+                if (dsVal >= 0.0 && dsVal <= 1.2 && !dsParamUpper.contains("HZ"))
+                    physical = 20.0 + dsVal * (20000.0 - 20.0);
+            }
+            else if (paramId == "time")
+            {
+                // DS FX_DELAY_TIME is in seconds (e.g. 0.01..2.0), OWMB RackDelay is in ms
+                if (dsVal <= 10.0)
+                    physical = dsVal * 1000.0;
+            }
+            else if (paramId == "depth" && proto->getType() == PerformanceEffectType::Chorus)
+            {
+                if (dsVal <= 1.0)
+                    physical = 0.5 + dsVal * 12.0;
+            }
+            else if (paramId == "drive" && proto->getType() == PerformanceEffectType::Distortion)
+            {
+                if (dsVal <= 1.5)
+                    physical = dsVal * 24.0;
+            }
+            else if ((paramId == "mix" || paramId == "size" || paramId == "damping") && p.maxValue > 5.0f && dsVal <= 1.5)
+            {
+                physical = dsVal * 100.0;
+            }
+
+            const double span = std::max(1e-6, static_cast<double>(p.maxValue - p.minValue));
+            return juce::jlimit(0.0f, 1.0f, static_cast<float>((physical - p.minValue) / span));
+        }
+        return juce::jlimit(0.0f, 1.0f, static_cast<float>(dsVal));
+    };
+
+    // ── Parse <ui> background, decorative <image>/<label>s, custom filmstrip knobs/sliders, & <binding>s ──
     if (auto* uiXml = root->getChildByName("ui"))
     {
-        const juce::String bgRel = uiXml->getStringAttribute("bgImage");
-        if (bgRel.isNotEmpty() && baseDir.getChildFile(bgRel).existsAsFile())
-            parsed.instrument.backgroundImagePath = baseDir.getChildFile(bgRel).getFullPathName();
-
         const double uiW = std::max(200.0, uiXml->getDoubleAttribute("width", 812.0));
         const double uiH = std::max(120.0, uiXml->getDoubleAttribute("height", 375.0));
+        parsed.instrument.dsCanvasWidth = juce::roundToInt(uiW);
+        parsed.instrument.dsCanvasHeight = juce::roundToInt(uiH);
+        parsed.instrument.dsSourceFullHeight = juce::roundToInt(uiH);
+        parsed.instrument.backgroundFitMode = 1; // Contain (1:1 aspect alignment with DS controls & artwork)
+        parsed.instrument.backgroundDim = 0.0f;  // Show DS preset artwork at full clarity
 
-        auto parseKnobElement = [&](const juce::XmlElement& kn) {
+        const juce::String uiBgCol = uiXml->getStringAttribute("bgColor");
+        if (uiBgCol.isNotEmpty())
+            parsed.instrument.bgColourHex = uiBgCol;
+
+        const juce::String bgRel = uiXml->getStringAttribute("bgImage");
+        if (bgRel.isNotEmpty())
+        {
+            juce::File bgFile = resolveDsRelativeFile(baseDir, bgRel);
+            if (bgFile.existsAsFile())
+                parsed.instrument.backgroundImagePath = bgFile.getFullPathName();
+        }
+
+        struct RawRectPx { double x { 0.0 }; double y { 0.0 }; double w { 0.0 }; double h { 0.0 }; };
+        std::vector<RawRectPx> rawLabelRects;
+        std::vector<RawRectPx> rawImageRects;
+        std::vector<RawRectPx> rawKnobRects;
+        bool anyKnobHasCustomSkin = false;
+
+        auto parseLabelElement = [&](const juce::XmlElement& el)
+        {
+            const juce::String txt = el.getStringAttribute("text");
+            if (txt.isEmpty())
+                return;
+            InstrumentDecorLabelState d;
+            d.text = txt;
+            const double lx = el.getDoubleAttribute("x", 0.0);
+            const double ly = el.getDoubleAttribute("y", 0.0);
+            const double lw = el.getDoubleAttribute("width", 160.0);
+            const double lh = el.getDoubleAttribute("height", 24.0);
+            d.fontSize = static_cast<float>(juce::jlimit(8.0, 48.0, el.getDoubleAttribute("textSize", 14.0)));
+            const juce::String col = el.getStringAttribute("textColor");
+            if (col.isNotEmpty())
+                d.colourHex = col;
+            const juce::String align = el.getStringAttribute("hAlign", "center").toLowerCase();
+            d.hAlign = (align == "left") ? 0 : ((align == "right") ? 2 : 1);
+            rawLabelRects.push_back({ lx, ly, lw, lh });
+            parsed.instrument.decorLabels.push_back(std::move(d));
+        };
+
+        auto parseImageElement = [&](const juce::XmlElement& el)
+        {
+            const juce::String rel = el.getStringAttribute("image", el.getStringAttribute("path"));
+            if (rel.isEmpty())
+                return;
+            juce::File imgFile = resolveDsRelativeFile(baseDir, rel);
+            if (!imgFile.existsAsFile())
+                return;
+            InstrumentDecorImageState d;
+            d.imagePath = imgFile.getFullPathName();
+            const double ix = el.getDoubleAttribute("x", 0.0);
+            const double iy = el.getDoubleAttribute("y", 0.0);
+            const double iw = el.getDoubleAttribute("width", uiW);
+            const double ih = el.getDoubleAttribute("height", uiH);
+            d.maintainAspect = el.getStringAttribute("aspectRatio", "preserve") != "stretch";
+            rawImageRects.push_back({ ix, iy, iw, ih });
+            parsed.instrument.decorImages.push_back(std::move(d));
+        };
+
+        auto parseControlElement = [&](const juce::XmlElement& kn)
+        {
+            const bool isLabeledKnobTag = kn.hasTagName("labeled-knob");
+            const bool isButtonTag = kn.hasTagName("button");
+            const juce::String styleStr = kn.getStringAttribute("style", isLabeledKnobTag ? "rotary" : "rotary_vertical_drag").toLowerCase();
+
+            // Skip non-interactive / menu-only controls with no bindings
+            if (!isLabeledKnobTag && !isButtonTag && !kn.hasTagName("control"))
+                return;
+
             InstrumentKnobState k;
             k.id = juce::Uuid().toString();
-            k.label = kn.getStringAttribute("label", kn.getStringAttribute("parameterName", "Knob"));
-            const int wPx = juce::jlimit(48, 150, kn.getIntAttribute("width", 84));
+            k.label = kn.getStringAttribute("label", kn.getStringAttribute("parameterName", ""));
+
+            // <labeled-knob> displays a caption by default; <control> normally sits over baked artwork labels unless showLabel="true"
+            if (kn.hasAttribute("showLabel"))
+                k.showLabel = kn.getBoolAttribute("showLabel", isLabeledKnobTag);
+            else
+                k.showLabel = isLabeledKnobTag && k.label.isNotEmpty();
+
+            if (k.label.isEmpty())
+                k.label = "Control " + juce::String(parsed.instrument.knobs.size() + 1);
+
+            const int wPx = juce::jlimit(18, 320, kn.getIntAttribute("width", 72));
+            const int hPx = juce::jlimit(18, 320, kn.getIntAttribute("height", isLabeledKnobTag ? (wPx + 20) : wPx));
             const double xPx = kn.getDoubleAttribute("x", uiW * 0.5 - wPx * 0.5);
-            const double yPx = kn.getDoubleAttribute("y", 96.0);
+            const double yPx = kn.getDoubleAttribute("y", uiH * 0.35 - hPx * 0.5);
 
-            k.sizePx = wPx;
-            k.xNorm = juce::jlimit(0.06f, 0.94f, static_cast<float>((xPx + wPx * 0.5) / uiW));
-            const double usableTop = 58.0;
-            const double usableSpan = std::max(100.0, uiH - 120.0);
-            k.yNorm = juce::jlimit(0.12f, 0.88f, static_cast<float>((yPx + wPx * 0.5 - usableTop) / usableSpan));
+            k.sizePx = juce::jlimit(28, 180, std::min(wPx, hPx));
+            k.widthPx = wPx;
+            k.heightPx = hPx;
+            rawKnobRects.push_back({ xPx, yPx, static_cast<double>(wPx), static_cast<double>(hPx) });
 
-            const double minV = kn.getDoubleAttribute("minValue", 0.0);
-            const double maxV = kn.getDoubleAttribute("maxValue", 1.0);
-            const double rawV = kn.getDoubleAttribute("value", 0.5 * (minV + maxV));
+            // Custom Filmstrip Image (customSkinImage / custom_skin_vertical_drag / custom_skin_horizontal_drag)
+            const juce::String skinRel = kn.getStringAttribute("customSkinImage", kn.getStringAttribute("image"));
+            if (skinRel.isNotEmpty())
+            {
+                juce::File skinFile = resolveDsRelativeFile(baseDir, skinRel);
+                if (skinFile.existsAsFile())
+                {
+                    k.filmstripImagePath = skinFile.getFullPathName();
+                    k.filmstripNumFrames = std::max(0, kn.getIntAttribute("customSkinNumFrames", kn.getIntAttribute("numFrames", 0)));
+                    const juce::String orient = kn.getStringAttribute("customSkinImageOrientation", "vertical").toLowerCase();
+                    k.filmstripHorizontal = orient.startsWith("horiz");
+                    k.controlType = 1; // Filmstrip
+                    k.style = 4;       // Custom Filmstrip style
+                    anyKnobHasCustomSkin = true;
+                }
+            }
+
+            if (k.controlType != 1)
+            {
+                if (isButtonTag)
+                    k.controlType = 4;
+                else if (styleStr.contains("linear") && styleStr.contains("vert"))
+                    k.controlType = 2; // LinearVertical
+                else if (styleStr.contains("linear"))
+                    k.controlType = 3; // LinearHorizontal
+                else
+                    k.controlType = 0; // Rotary
+            }
+
+            double minV = kn.getDoubleAttribute("minValue", 0.0);
+            double maxV = kn.getDoubleAttribute("maxValue", 1.0);
+            double rawV = kn.getDoubleAttribute("value", kn.getDoubleAttribute("defaultValue", 0.5 * (minV + maxV)));
+
+            // Handle DecentSampler multi-state <button><state name="..."> elements (0/1 toggle)
+            int numStates = 0;
+            const juce::XmlElement* activeStateXml = nullptr;
+            for (auto* st : kn.getChildIterator())
+            {
+                if (st->hasTagName("state"))
+                {
+                    if (numStates == kn.getIntAttribute("value", 0))
+                        activeStateXml = st;
+                    ++numStates;
+                }
+            }
+            if (isButtonTag && numStates >= 2)
+            {
+                minV = 0.0;
+                maxV = static_cast<double>(numStates - 1);
+                rawV = kn.getDoubleAttribute("value", 0.0);
+            }
+            juce::ignoreUnused(activeStateXml);
+
             const double normV = (std::abs(maxV - minV) > 1e-6) ? ((rawV - minV) / (maxV - minV)) : 0.5;
             k.value = juce::jlimit(0.0f, 1.0f, static_cast<float>(normV));
             k.defaultValue = k.value;
 
             const juce::String fgHex = kn.getStringAttribute("trackForegroundColor");
-            if (fgHex.isNotEmpty())
-                k.colourHex = fgHex;
+            if (fgHex.isNotEmpty()) k.colourHex = fgHex;
+            const juce::String bgHex = kn.getStringAttribute("trackBackgroundColor");
+            if (bgHex.isNotEmpty()) k.trackBgColourHex = bgHex;
+            const juce::String txtHex = kn.getStringAttribute("textColor");
+            if (txtHex.isNotEmpty()) k.textColourHex = txtHex;
 
-            for (auto* b : kn.getChildIterator())
+            auto parseBindingXml = [&](const juce::XmlElement& bEl)
             {
-                if (!b->hasTagName("binding"))
-                    continue;
-                const juce::String param = b->getStringAttribute("parameter").toUpperCase();
-                const int effPos = b->hasAttribute("effectIndex") ? b->getIntAttribute("effectIndex", 0) : b->getIntAttribute("position", 0);
-                InstrumentMacroTarget t;
+                const juce::String param = bEl.getStringAttribute("parameter").trim().toUpperCase();
+                const juce::String bType = bEl.getStringAttribute("type").trim().toLowerCase();
+                const int effPos = bEl.hasAttribute("effectIndex")
+                    ? bEl.getIntAttribute("effectIndex", 0)
+                    : bEl.getIntAttribute("position", 0);
 
-                if (param == "ENV_ATTACK")        { t.targetKind = 0; t.paramId = "attackMs";     t.displayName = "Sampler: Attack"; }
-                else if (param == "ENV_DECAY")    { t.targetKind = 0; t.paramId = "decayMs";      t.displayName = "Sampler: Decay"; }
-                else if (param == "ENV_SUSTAIN")  { t.targetKind = 0; t.paramId = "sustain";      t.displayName = "Sampler: Sustain"; }
-                else if (param == "ENV_RELEASE")  { t.targetKind = 0; t.paramId = "releaseMs";    t.displayName = "Sampler: Release"; }
-                else if (param == "AMP_VOLUME")   { t.targetKind = 0; t.paramId = "masterGain";   t.displayName = "Sampler: Master Volume"; }
-                else if (param == "GLOBAL_TUNING"){ t.targetKind = 0; t.paramId = "globalTuning"; t.displayName = "Sampler: Global Tune"; }
+                double outAtZero = minV;
+                double outAtOne  = maxV;
+                if (bEl.hasAttribute("translationOutputMin") || bEl.hasAttribute("translationOutputMax"))
+                {
+                    outAtZero = bEl.getDoubleAttribute("translationOutputMin", minV);
+                    outAtOne  = bEl.getDoubleAttribute("translationOutputMax", maxV);
+                }
+                else if (bEl.getStringAttribute("translation").equalsIgnoreCase("fixed_value"))
+                {
+                    return;
+                }
+
+                auto assignSamplerRange = [&](InstrumentMacroTarget& t, double n0, double n1)
+                {
+                    n0 = juce::jlimit(0.0, 1.0, n0);
+                    n1 = juce::jlimit(0.0, 1.0, n1);
+                    if (n0 > n1) { t.inverted = true;  t.minRange = static_cast<float>(n1); t.maxRange = static_cast<float>(n0); }
+                    else         { t.inverted = false; t.minRange = static_cast<float>(n0); t.maxRange = static_cast<float>(n1); }
+                };
+
+                InstrumentMacroTarget t;
+                if (param == "ENV_ATTACK")
+                {
+                    t.targetKind = 0; t.paramId = "attackMs"; t.displayName = "Sampler: Attack";
+                    assignSamplerRange(t, (outAtZero * 1000.0 - 1.0) / 1999.0, (outAtOne * 1000.0 - 1.0) / 1999.0);
+                }
+                else if (param == "ENV_DECAY")
+                {
+                    t.targetKind = 0; t.paramId = "decayMs"; t.displayName = "Sampler: Decay";
+                    assignSamplerRange(t, (outAtZero * 1000.0 - 1.0) / 1999.0, (outAtOne * 1000.0 - 1.0) / 1999.0);
+                }
+                else if (param == "ENV_SUSTAIN")
+                {
+                    t.targetKind = 0; t.paramId = "sustain"; t.displayName = "Sampler: Sustain";
+                    assignSamplerRange(t, outAtZero, outAtOne);
+                }
+                else if (param == "ENV_RELEASE")
+                {
+                    t.targetKind = 0; t.paramId = "releaseMs"; t.displayName = "Sampler: Release";
+                    assignSamplerRange(t, (outAtZero * 1000.0 - 5.0) / 4995.0, (outAtOne * 1000.0 - 5.0) / 4995.0);
+                }
+                else if (param == "AMP_VOLUME" || (param == "LEVEL" && bType == "effect"))
+                {
+                    t.targetKind = 0; t.paramId = "masterGain"; t.displayName = "Sampler: Master Volume";
+                    assignSamplerRange(t, outAtZero / 1.5, outAtOne / 1.5);
+                }
+                else if (param == "GLOBAL_TUNING" || param == "GROUP_TUNING")
+                {
+                    t.targetKind = 0; t.paramId = "globalTuning"; t.displayName = "Sampler: Global Tune";
+                    assignSamplerRange(t, (outAtZero + 12.0) / 24.0, (outAtOne + 12.0) / 24.0);
+                }
+                else if (param == "AMP_VEL_TRACK")
+                {
+                    t.targetKind = 0; t.paramId = "velSensitivity"; t.displayName = "Sampler: Velocity Sensitivity";
+                    assignSamplerRange(t, outAtZero, outAtOne);
+                }
                 else if (param.contains("FILTER"))
                 {
+                    auto& slot = resolveOrEnsureEffectSlot(effPos, PerformanceEffectType::Filter, "lowpass");
                     t.targetKind = 1;
+                    t.effectId = slot.instanceId;
                     t.effectType = static_cast<int>(PerformanceEffectType::Filter);
                     t.paramId = param.contains("RES") ? "resonance" : "cutoff";
                     t.displayName = param.contains("RES") ? "Multi-Mode Filter: Resonance" : "Multi-Mode Filter: Cutoff";
+                    assignSamplerRange(t,
+                        mapDsValueToOwmbParamNorm(slot.proto.get(), t.paramId, param, outAtZero),
+                        mapDsValueToOwmbParamNorm(slot.proto.get(), t.paramId, param, outAtOne));
                 }
                 else if (param.contains("REVERB"))
                 {
+                    // Always bind DS Reverb controls directly to OWMB's Studio Reverb module in the Effects Rack!
+                    auto& slot = resolveOrEnsureEffectSlot(effPos, PerformanceEffectType::Reverb, "reverb");
+                    t.targetKind = 1;
+                    t.effectId = slot.instanceId;
+                    t.effectType = static_cast<int>(PerformanceEffectType::Reverb);
                     if (param.contains("ROOM") || param.contains("SIZE"))
                     {
-                        t.targetKind = 1;
-                        t.effectType = static_cast<int>(PerformanceEffectType::Reverb);
                         t.paramId = "size";
                         t.displayName = "Studio Reverb: Room Size";
                     }
                     else if (param.contains("DAMP"))
                     {
-                        t.targetKind = 1;
-                        t.effectType = static_cast<int>(PerformanceEffectType::Reverb);
                         t.paramId = "damping";
                         t.displayName = "Studio Reverb: Damping";
                     }
+                    else if (param.contains("WIDTH"))
+                    {
+                        t.paramId = "width";
+                        t.displayName = "Studio Reverb: Stereo Width";
+                    }
                     else
                     {
-                        t.targetKind = 0;
-                        t.paramId = "samplerReverb";
-                        t.displayName = "Sampler: Reverb";
+                        t.paramId = "mix";
+                        t.displayName = "Studio Reverb: Mix";
                     }
+                    assignSamplerRange(t,
+                        mapDsValueToOwmbParamNorm(slot.proto.get(), t.paramId, param, outAtZero),
+                        mapDsValueToOwmbParamNorm(slot.proto.get(), t.paramId, param, outAtOne));
                 }
                 else if (param.contains("DELAY"))
                 {
+                    auto& slot = resolveOrEnsureEffectSlot(effPos, PerformanceEffectType::Delay, "delay");
                     t.targetKind = 1;
+                    t.effectId = slot.instanceId;
                     t.effectType = static_cast<int>(PerformanceEffectType::Delay);
-                    t.paramId = param.contains("TIME") ? "time" : (param.contains("FEED") ? "feedback" : "mix");
+                    t.paramId = param.contains("TIME") ? "time" : (param.contains("FEED") ? "feedback" : (param.contains("OFFSET") ? "pingpong" : "mix"));
                     t.displayName = "Stereo Delay: " + juce::String(param.contains("TIME") ? "Time" : (param.contains("FEED") ? "Feedback" : "Mix"));
+                    assignSamplerRange(t,
+                        mapDsValueToOwmbParamNorm(slot.proto.get(), t.paramId, param, outAtZero),
+                        mapDsValueToOwmbParamNorm(slot.proto.get(), t.paramId, param, outAtOne));
                 }
-                else if (param.contains("CHORUS") || (param == "FX_MOD_MIX" && effPos >= 0 && effPos < static_cast<int>(importedDsEffectTypes.size()) && importedDsEffectTypes[static_cast<size_t>(effPos)] == "chorus"))
+                else if (param.contains("CHORUS")
+                         || ((param.contains("MOD_") || param == "FX_MIX") && effPos >= 0 && effPos < static_cast<int>(importedSlots.size())
+                             && importedSlots[static_cast<size_t>(effPos)].owmbType == PerformanceEffectType::Chorus))
                 {
+                    auto& slot = resolveOrEnsureEffectSlot(effPos, PerformanceEffectType::Chorus, "chorus");
                     t.targetKind = 1;
+                    t.effectId = slot.instanceId;
                     t.effectType = static_cast<int>(PerformanceEffectType::Chorus);
                     t.paramId = param.contains("RATE") ? "rate" : (param.contains("DEPTH") ? "depth" : "mix");
                     t.displayName = "Stereo Chorus: " + juce::String(param.contains("RATE") ? "Rate" : (param.contains("DEPTH") ? "Depth" : "Mix"));
+                    assignSamplerRange(t,
+                        mapDsValueToOwmbParamNorm(slot.proto.get(), t.paramId, param, outAtZero),
+                        mapDsValueToOwmbParamNorm(slot.proto.get(), t.paramId, param, outAtOne));
                 }
-                else if (param.contains("PHASER") || (param == "FX_MOD_MIX" && effPos >= 0 && effPos < static_cast<int>(importedDsEffectTypes.size()) && importedDsEffectTypes[static_cast<size_t>(effPos)] == "phaser"))
+                else if (param.contains("PHASER")
+                         || ((param.contains("MOD_") || param == "FX_MIX") && effPos >= 0 && effPos < static_cast<int>(importedSlots.size())
+                             && importedSlots[static_cast<size_t>(effPos)].owmbType == PerformanceEffectType::Phaser))
                 {
+                    auto& slot = resolveOrEnsureEffectSlot(effPos, PerformanceEffectType::Phaser, "phaser");
                     t.targetKind = 1;
+                    t.effectId = slot.instanceId;
                     t.effectType = static_cast<int>(PerformanceEffectType::Phaser);
-                    t.paramId = param.contains("RATE") ? "rate" : (param.contains("DEPTH") ? "depth" : "mix");
+                    t.paramId = param.contains("RATE") ? "rate" : (param.contains("DEPTH") ? "depth" : (param.contains("FEED") ? "feedback" : "mix"));
                     t.displayName = "Analog Phaser: " + juce::String(param.contains("RATE") ? "Rate" : (param.contains("DEPTH") ? "Depth" : "Mix"));
+                    assignSamplerRange(t,
+                        mapDsValueToOwmbParamNorm(slot.proto.get(), t.paramId, param, outAtZero),
+                        mapDsValueToOwmbParamNorm(slot.proto.get(), t.paramId, param, outAtOne));
                 }
                 else if (param.contains("SHAPER") || param.contains("DRIVE"))
                 {
+                    auto& slot = resolveOrEnsureEffectSlot(effPos, PerformanceEffectType::Distortion, "wave_shaper");
                     t.targetKind = 1;
+                    t.effectId = slot.instanceId;
                     t.effectType = static_cast<int>(PerformanceEffectType::Distortion);
-                    t.paramId = "drive";
-                    t.displayName = "Analog Saturation: Drive";
+                    t.paramId = param.contains("OUT") ? "output" : "drive";
+                    t.displayName = param.contains("OUT") ? "Analog Saturation: Output" : "Analog Saturation: Drive";
+                    assignSamplerRange(t,
+                        mapDsValueToOwmbParamNorm(slot.proto.get(), t.paramId, param, outAtZero),
+                        mapDsValueToOwmbParamNorm(slot.proto.get(), t.paramId, param, outAtOne));
+                }
+                else if (param == "ENABLED" && bType == "effect" && effPos >= 0 && effPos < static_cast<int>(importedSlots.size()))
+                {
+                    auto& slot = importedSlots[static_cast<size_t>(effPos)];
+                    t.targetKind = 1;
+                    t.effectId = slot.instanceId;
+                    t.effectType = static_cast<int>(slot.owmbType);
+                    t.paramId = "mix";
+                    t.displayName = (slot.proto ? slot.proto->getName() : juce::String("Effect")) + ": Mix";
+                    assignSamplerRange(t, 0.0, slot.proto ? mapDsValueToOwmbParamNorm(slot.proto.get(), "mix", param, slot.proto->getParameter("mix")) : 0.5);
                 }
                 else
                 {
-                    continue;
+                    return;
                 }
+
+                // Also seed the prototype rack effect's initial parameter value from this knob's initial position!
+                if (t.targetKind == 1)
+                {
+                    for (auto& sl : importedSlots)
+                    {
+                        if (sl.instanceId == t.effectId && sl.proto != nullptr)
+                        {
+                            const float effV = t.inverted ? (1.0f - k.value) : k.value;
+                            const float mappedN = juce::jlimit(0.0f, 1.0f, t.minRange + effV * (t.maxRange - t.minRange));
+                            for (const auto& pInfo : sl.proto->getParameterInfos())
+                            {
+                                if (pInfo.id == t.paramId)
+                                {
+                                    sl.proto->setParameter(pInfo.id, pInfo.minValue + mappedN * (pInfo.maxValue - pInfo.minValue));
+                                    break;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+
                 k.targets.push_back(std::move(t));
+            };
+
+            for (auto* b : kn.getChildIterator())
+            {
+                if (b->hasTagName("binding"))
+                    parseBindingXml(*b);
             }
+
             parsed.instrument.knobs.push_back(std::move(k));
             parsed.instrument.initialized = true;
         };
 
+        auto parseUiContainer = [&](const juce::XmlElement& container)
+        {
+            for (auto* el : container.getChildIterator())
+            {
+                if (el->hasTagName("image"))
+                    parseImageElement(*el);
+                else if (el->hasTagName("label"))
+                    parseLabelElement(*el);
+                else if (el->hasTagName("labeled-knob") || el->hasTagName("control") || el->hasTagName("button"))
+                    parseControlElement(*el);
+            }
+        };
+
+        parseUiContainer(*uiXml);
         for (auto* child : uiXml->getChildIterator())
         {
-            if (child->hasTagName("labeled-knob") || (child->hasTagName("control") && child->getStringAttribute("style").containsIgnoreCase("rotary")))
+            if (child->hasTagName("tab"))
+                parseUiContainer(*child);
+        }
+
+        // ── Map DecentSampler <ui> coordinates into OWMB's Instrument faceplate with DS top-bar offset ──
+        // 1. Real DecentSampler uses the bottom ~110px of a standard 812x375 <ui> for its virtual keyboard
+        //    (whereas OWMB renders its own MIDI keyboard below InstrumentViewComponent).
+        constexpr double kDsTopOverlayBarPx = 46.0;
+        constexpr double kDsTopMenuBarPadPx = 32.0;
+        constexpr double kDsBottomKeyboardPx = 110.0;
+
+        double minControlY = uiH;
+        double maxControlBottom = 0.0;
+        for (const auto& r : rawKnobRects)
+        {
+            minControlY = std::min(minControlY, r.y);
+            maxControlBottom = std::max(maxControlBottom, r.y + r.h);
+        }
+
+        double visibleUiH = uiH;
+        if (uiH >= 320.0 && (rawKnobRects.empty() || maxControlBottom <= uiH - 95.0))
+            visibleUiH = std::max(140.0, uiH - kDsBottomKeyboardPx);
+
+        parsed.instrument.dsCanvasHeight = juce::roundToInt(visibleUiH);
+        parsed.instrument.dsSourceFullHeight = juce::roundToInt(uiH);
+
+        // 2. Apply DecentSampler top overlay menu bar Y-offset on load so controls sit lower on Y
+        //    (clearing DS's top bar menu while keeping custom skin knobs aligned with bgImage dial rings).
+        const bool hasBgImage = parsed.instrument.backgroundImagePath.isNotEmpty();
+        double controlYOffsetPx = 0.0;
+        if (!rawKnobRects.empty())
+        {
+            if (!hasBgImage)
             {
-                parseKnobElement(*child);
+                double desiredShift = 0.0;
+                if (minControlY < kDsTopOverlayBarPx)
+                    desiredShift = std::max(kDsTopMenuBarPadPx, (kDsTopOverlayBarPx + 6.0) - minControlY);
+                else if (minControlY < 72.0)
+                    desiredShift = std::min(kDsTopMenuBarPadPx, 72.0 - minControlY);
+
+                controlYOffsetPx = juce::jlimit(0.0, std::max(0.0, visibleUiH - 8.0 - maxControlBottom), desiredShift);
             }
-            else if (child->hasTagName("tab"))
+            else if (!anyKnobHasCustomSkin && minControlY < kDsTopOverlayBarPx)
             {
-                for (auto* tc : child->getChildIterator())
-                {
-                    if (tc->hasTagName("labeled-knob") || (tc->hasTagName("control") && tc->getStringAttribute("style").containsIgnoreCase("rotary")))
-                        parseKnobElement(*tc);
-                }
+                controlYOffsetPx = juce::jlimit(0.0,
+                                                std::max(0.0, visibleUiH - 8.0 - maxControlBottom),
+                                                kDsTopOverlayBarPx - minControlY);
             }
+        }
+
+        for (size_t i = 0; i < parsed.instrument.knobs.size() && i < rawKnobRects.size(); ++i)
+        {
+            auto& k = parsed.instrument.knobs[i];
+            const auto& r = rawKnobRects[i];
+            const double shiftedY = r.y + controlYOffsetPx;
+            k.xNorm = juce::jlimit(0.02f, 0.98f, static_cast<float>((r.x + r.w * 0.5) / uiW));
+            k.yNorm = juce::jlimit(0.02f, 0.98f, static_cast<float>((shiftedY + r.h * 0.5) / visibleUiH));
+        }
+
+        for (size_t i = 0; i < parsed.instrument.decorLabels.size() && i < rawLabelRects.size(); ++i)
+        {
+            auto& d = parsed.instrument.decorLabels[i];
+            const auto& r = rawLabelRects[i];
+            const double maxLblY = std::max(0.0, visibleUiH - r.h);
+            const double shiftedY = juce::jlimit(0.0, maxLblY, r.y + controlYOffsetPx);
+            d.xNorm = juce::jlimit(0.0f, 1.0f, static_cast<float>(r.x / uiW));
+            d.yNorm = juce::jlimit(0.0f, 1.0f, static_cast<float>(shiftedY / visibleUiH));
+            d.wNorm = juce::jlimit(0.02f, 1.0f, static_cast<float>(r.w / uiW));
+            d.hNorm = juce::jlimit(0.02f, 1.0f, static_cast<float>(r.h / visibleUiH));
+        }
+
+        for (size_t i = 0; i < parsed.instrument.decorImages.size() && i < rawImageRects.size(); ++i)
+        {
+            auto& d = parsed.instrument.decorImages[i];
+            const auto& r = rawImageRects[i];
+            d.xNorm = juce::jlimit(0.0f, 1.0f, static_cast<float>(r.x / uiW));
+            d.yNorm = juce::jlimit(0.0f, 1.0f, static_cast<float>(r.y / visibleUiH));
+            d.wNorm = juce::jlimit(0.01f, 1.0f, static_cast<float>(r.w / uiW));
+            d.hNorm = juce::jlimit(0.01f, 1.0f, static_cast<float>(std::min(r.h, visibleUiH - r.y) / visibleUiH));
         }
     }
 
-    // Restore exact OWMB metadata if present
+    // Materialize all imported / bound DecentSampler effects into OWMB RackEffectState entries!
+    if (!importedSlots.empty())
+    {
+        parsed.hasPresetRackEffects = true;
+        parsed.samplerReverbAmount = 0.0f; // Handled directly by Studio Reverb in OWMB Effects Rack
+        for (const auto& sl : importedSlots)
+        {
+            if (!sl.proto)
+                continue;
+            RackEffectState res;
+            res.instanceId = sl.instanceId;
+            res.effectType = static_cast<int>(sl.owmbType);
+            res.enabled = !sl.proto->getBypassed();
+            for (const auto& p : sl.proto->getParameterInfos())
+            {
+                const float val = sl.proto->getParameter(p.id);
+                res.parameters.push_back(val);
+                if (p.id == "mix")
+                    res.wetDry = val;
+            }
+            parsed.presetRackEffects.push_back(std::move(res));
+        }
+    }
+
+    // Restore exact OWMB metadata if this .dspreset was exported from OWMB
     if (auto* meta = root->getChildByName("owmbMetadata"))
     {
         parsed.globalAttackMs = static_cast<float>(meta->getDoubleAttribute("globalAttackMs", parsed.globalAttackMs));
@@ -1399,9 +2163,25 @@ bool DecentSamplerFormat::parseFile(
         if (auto* instXml = meta->getChildByName("Instrument"))
         {
             const juce::String resolvedBg = parsed.instrument.backgroundImagePath;
+            const auto resolvedKnobs = parsed.instrument.knobs;
             parsed.instrument = InstrumentPanelState::fromXml(*instXml);
             if (!juce::File(parsed.instrument.backgroundImagePath).existsAsFile() && resolvedBg.isNotEmpty())
                 parsed.instrument.backgroundImagePath = resolvedBg;
+            for (size_t i = 0; i < parsed.instrument.knobs.size() && i < resolvedKnobs.size(); ++i)
+            {
+                if (!juce::File(parsed.instrument.knobs[i].filmstripImagePath).existsAsFile()
+                    && resolvedKnobs[i].filmstripImagePath.isNotEmpty())
+                {
+                    parsed.instrument.knobs[i].filmstripImagePath = resolvedKnobs[i].filmstripImagePath;
+                }
+            }
+
+            // Ensure any pre-offset OWMB metadata knobs in the top DS overlay bar zone also respect the top-bar Y offset on load
+            for (auto& k : parsed.instrument.knobs)
+            {
+                if (k.yNorm < 0.18f)
+                    k.yNorm = juce::jlimit(0.20f, 0.92f, k.yNorm + 0.14f);
+            }
         }
     }
 

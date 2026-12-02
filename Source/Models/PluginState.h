@@ -377,6 +377,218 @@ struct InstrumentMacroTarget
     }
 };
 
+struct RackEffectState
+{
+    juce::String instanceId;
+    int effectType { 0 };
+    bool enabled { true };
+    float wetDry { 0.5f };
+    std::vector<float> parameters;
+    juce::String scriptCode;
+
+    juce::var toVar() const
+    {
+        auto* obj = new juce::DynamicObject();
+        if (instanceId.isNotEmpty())
+            obj->setProperty("instanceId", instanceId);
+        obj->setProperty("effectType", effectType);
+        obj->setProperty("enabled", enabled);
+        obj->setProperty("wetDry", wetDry);
+        juce::Array<juce::var> pArray;
+        for (float p : parameters)
+            pArray.add(static_cast<double>(p));
+        obj->setProperty("parameters", pArray);
+        if (scriptCode.isNotEmpty())
+            obj->setProperty("scriptCode", scriptCode);
+        return juce::var(obj);
+    }
+
+    static RackEffectState fromVar(const juce::var& v)
+    {
+        RackEffectState s;
+        if (!v.isObject()) return s;
+        auto* obj = v.getDynamicObject();
+        if (!obj) return s;
+        if (obj->hasProperty("instanceId")) s.instanceId = obj->getProperty("instanceId").toString();
+        if (obj->hasProperty("effectType")) s.effectType = static_cast<int>(obj->getProperty("effectType"));
+        if (obj->hasProperty("enabled")) s.enabled = static_cast<bool>(obj->getProperty("enabled"));
+        if (obj->hasProperty("wetDry")) s.wetDry = static_cast<float>(static_cast<double>(obj->getProperty("wetDry")));
+        if (obj->hasProperty("parameters") && obj->getProperty("parameters").isArray())
+        {
+            for (const auto& val : *obj->getProperty("parameters").getArray())
+                s.parameters.push_back(static_cast<float>(static_cast<double>(val)));
+        }
+        if (obj->hasProperty("scriptCode"))
+            s.scriptCode = obj->getProperty("scriptCode").toString();
+        return s;
+    }
+
+    std::unique_ptr<juce::XmlElement> toXml() const
+    {
+        auto xml = std::make_unique<juce::XmlElement>("PresetRackEffect");
+        if (instanceId.isNotEmpty())
+            xml->setAttribute("instanceId", instanceId);
+        xml->setAttribute("effectType", effectType);
+        xml->setAttribute("enabled", enabled ? 1 : 0);
+        xml->setAttribute("wetDry", static_cast<double>(wetDry));
+        juce::StringArray paramStrs;
+        for (float p : parameters)
+            paramStrs.add(juce::String(p, 6));
+        xml->setAttribute("parameters", paramStrs.joinIntoString(","));
+        if (scriptCode.isNotEmpty())
+            xml->setAttribute("scriptCode", scriptCode);
+        return xml;
+    }
+
+    static RackEffectState fromXml(const juce::XmlElement& xml)
+    {
+        RackEffectState s;
+        s.instanceId = xml.getStringAttribute("instanceId");
+        s.effectType = xml.getIntAttribute("effectType", 0);
+        s.enabled = xml.getBoolAttribute("enabled", true);
+        s.wetDry = static_cast<float>(xml.getDoubleAttribute("wetDry", 0.5));
+        juce::StringArray paramStrs;
+        paramStrs.addTokens(xml.getStringAttribute("parameters"), ",", "");
+        paramStrs.removeEmptyStrings();
+        for (const auto& ps : paramStrs)
+            s.parameters.push_back(ps.getFloatValue());
+        s.scriptCode = xml.getStringAttribute("scriptCode");
+        return s;
+    }
+};
+
+struct InstrumentDecorLabelState
+{
+    juce::String text;
+    float xNorm { 0.0f };
+    float yNorm { 0.0f };
+    float wNorm { 0.3f };
+    float hNorm { 0.08f };
+    float fontSize { 14.0f };
+    juce::String colourHex { "FFE4E8F0" };
+    int hAlign { 0 }; // 0 = left, 1 = center, 2 = right
+
+    juce::var toVar() const
+    {
+        auto* obj = new juce::DynamicObject();
+        obj->setProperty("text", text);
+        obj->setProperty("xNorm", xNorm);
+        obj->setProperty("yNorm", yNorm);
+        obj->setProperty("wNorm", wNorm);
+        obj->setProperty("hNorm", hNorm);
+        obj->setProperty("fontSize", fontSize);
+        obj->setProperty("colourHex", colourHex);
+        obj->setProperty("hAlign", hAlign);
+        return juce::var(obj);
+    }
+
+    static InstrumentDecorLabelState fromVar(const juce::var& v)
+    {
+        InstrumentDecorLabelState d;
+        if (!v.isObject()) return d;
+        auto* o = v.getDynamicObject();
+        if (!o) return d;
+        d.text = o->getProperty("text").toString();
+        if (o->hasProperty("xNorm")) d.xNorm = static_cast<float>(o->getProperty("xNorm"));
+        if (o->hasProperty("yNorm")) d.yNorm = static_cast<float>(o->getProperty("yNorm"));
+        if (o->hasProperty("wNorm")) d.wNorm = static_cast<float>(o->getProperty("wNorm"));
+        if (o->hasProperty("hNorm")) d.hNorm = static_cast<float>(o->getProperty("hNorm"));
+        if (o->hasProperty("fontSize")) d.fontSize = static_cast<float>(o->getProperty("fontSize"));
+        if (o->hasProperty("colourHex")) d.colourHex = o->getProperty("colourHex").toString();
+        if (o->hasProperty("hAlign")) d.hAlign = static_cast<int>(o->getProperty("hAlign"));
+        return d;
+    }
+
+    std::unique_ptr<juce::XmlElement> toXml() const
+    {
+        auto xml = std::make_unique<juce::XmlElement>("DecorLabel");
+        xml->setAttribute("text", text);
+        xml->setAttribute("xNorm", static_cast<double>(xNorm));
+        xml->setAttribute("yNorm", static_cast<double>(yNorm));
+        xml->setAttribute("wNorm", static_cast<double>(wNorm));
+        xml->setAttribute("hNorm", static_cast<double>(hNorm));
+        xml->setAttribute("fontSize", static_cast<double>(fontSize));
+        xml->setAttribute("colourHex", colourHex);
+        xml->setAttribute("hAlign", hAlign);
+        return xml;
+    }
+
+    static InstrumentDecorLabelState fromXml(const juce::XmlElement& xml)
+    {
+        InstrumentDecorLabelState d;
+        d.text = xml.getStringAttribute("text");
+        d.xNorm = static_cast<float>(xml.getDoubleAttribute("xNorm", 0.0));
+        d.yNorm = static_cast<float>(xml.getDoubleAttribute("yNorm", 0.0));
+        d.wNorm = static_cast<float>(xml.getDoubleAttribute("wNorm", 0.3));
+        d.hNorm = static_cast<float>(xml.getDoubleAttribute("hNorm", 0.08));
+        d.fontSize = static_cast<float>(xml.getDoubleAttribute("fontSize", 14.0));
+        d.colourHex = xml.getStringAttribute("colourHex", "FFE4E8F0");
+        d.hAlign = xml.getIntAttribute("hAlign", 0);
+        return d;
+    }
+};
+
+struct InstrumentDecorImageState
+{
+    juce::String imagePath;
+    float xNorm { 0.0f };
+    float yNorm { 0.0f };
+    float wNorm { 0.2f };
+    float hNorm { 0.2f };
+    bool maintainAspect { true };
+
+    juce::var toVar() const
+    {
+        auto* obj = new juce::DynamicObject();
+        obj->setProperty("imagePath", imagePath);
+        obj->setProperty("xNorm", xNorm);
+        obj->setProperty("yNorm", yNorm);
+        obj->setProperty("wNorm", wNorm);
+        obj->setProperty("hNorm", hNorm);
+        obj->setProperty("maintainAspect", maintainAspect);
+        return juce::var(obj);
+    }
+
+    static InstrumentDecorImageState fromVar(const juce::var& v)
+    {
+        InstrumentDecorImageState d;
+        if (!v.isObject()) return d;
+        auto* o = v.getDynamicObject();
+        if (!o) return d;
+        d.imagePath = o->getProperty("imagePath").toString();
+        if (o->hasProperty("xNorm")) d.xNorm = static_cast<float>(o->getProperty("xNorm"));
+        if (o->hasProperty("yNorm")) d.yNorm = static_cast<float>(o->getProperty("yNorm"));
+        if (o->hasProperty("wNorm")) d.wNorm = static_cast<float>(o->getProperty("wNorm"));
+        if (o->hasProperty("hNorm")) d.hNorm = static_cast<float>(o->getProperty("hNorm"));
+        if (o->hasProperty("maintainAspect")) d.maintainAspect = static_cast<bool>(o->getProperty("maintainAspect"));
+        return d;
+    }
+
+    std::unique_ptr<juce::XmlElement> toXml() const
+    {
+        auto xml = std::make_unique<juce::XmlElement>("DecorImage");
+        xml->setAttribute("imagePath", imagePath);
+        xml->setAttribute("xNorm", static_cast<double>(xNorm));
+        xml->setAttribute("yNorm", static_cast<double>(yNorm));
+        xml->setAttribute("wNorm", static_cast<double>(wNorm));
+        xml->setAttribute("hNorm", static_cast<double>(hNorm));
+        xml->setAttribute("maintainAspect", maintainAspect ? 1 : 0);
+        return xml;
+    }
+
+    static InstrumentDecorImageState fromXml(const juce::XmlElement& xml)
+    {
+        InstrumentDecorImageState d;
+        d.imagePath = xml.getStringAttribute("imagePath");
+        d.xNorm = static_cast<float>(xml.getDoubleAttribute("xNorm", 0.0));
+        d.yNorm = static_cast<float>(xml.getDoubleAttribute("yNorm", 0.0));
+        d.wNorm = static_cast<float>(xml.getDoubleAttribute("wNorm", 0.2));
+        d.hNorm = static_cast<float>(xml.getDoubleAttribute("hNorm", 0.2));
+        d.maintainAspect = xml.getBoolAttribute("maintainAspect", true);
+        return d;
+    }
+};
+
 struct InstrumentKnobState
 {
     juce::String id;
@@ -386,8 +598,17 @@ struct InstrumentKnobState
     float xNorm { 0.5f };
     float yNorm { 0.5f };
     int sizePx { 84 };
-    int style { 0 }; // 0 = Modern Arc, 1 = Vintage Bakelite, 2 = Studio Minimal, 3 = Neon Ring
+    int widthPx { 0 };       // Optional explicit control width (0 = use sizePx)
+    int heightPx { 0 };      // Optional explicit control height (0 = auto)
+    bool showLabel { true };
+    int style { 0 };         // 0 = Modern Arc, 1 = Vintage Bakelite, 2 = Studio Minimal, 3 = Neon Ring, 4 = Custom Filmstrip
+    int controlType { 0 };   // 0 = Rotary, 1 = Filmstrip, 2 = LinearVertical, 3 = LinearHorizontal, 4 = ToggleButton
     juce::String colourHex { "FF00D4FF" };
+    juce::String trackBgColourHex { "FF2A303C" };
+    juce::String textColourHex { "FFE4E8F0" };
+    juce::String filmstripImagePath;
+    int filmstripNumFrames { 0 };      // 0 = auto-detect from aspect ratio
+    bool filmstripHorizontal { false }; // false = vertical strip (DS default), true = horizontal strip
     std::vector<InstrumentMacroTarget> targets;
 
     juce::var toVar() const
@@ -400,8 +621,18 @@ struct InstrumentKnobState
         obj->setProperty("xNorm", xNorm);
         obj->setProperty("yNorm", yNorm);
         obj->setProperty("sizePx", sizePx);
+        obj->setProperty("widthPx", widthPx);
+        obj->setProperty("heightPx", heightPx);
+        obj->setProperty("showLabel", showLabel);
         obj->setProperty("style", style);
+        obj->setProperty("controlType", controlType);
         obj->setProperty("colourHex", colourHex);
+        obj->setProperty("trackBgColourHex", trackBgColourHex);
+        obj->setProperty("textColourHex", textColourHex);
+        if (filmstripImagePath.isNotEmpty())
+            obj->setProperty("filmstripImagePath", filmstripImagePath);
+        obj->setProperty("filmstripNumFrames", filmstripNumFrames);
+        obj->setProperty("filmstripHorizontal", filmstripHorizontal);
         juce::Array<juce::var> targetArr;
         for (const auto& t : targets)
             targetArr.add(t.toVar());
@@ -423,8 +654,17 @@ struct InstrumentKnobState
         if (obj->hasProperty("xNorm")) k.xNorm = static_cast<float>(obj->getProperty("xNorm"));
         if (obj->hasProperty("yNorm")) k.yNorm = static_cast<float>(obj->getProperty("yNorm"));
         if (obj->hasProperty("sizePx")) k.sizePx = static_cast<int>(obj->getProperty("sizePx"));
+        if (obj->hasProperty("widthPx")) k.widthPx = static_cast<int>(obj->getProperty("widthPx"));
+        if (obj->hasProperty("heightPx")) k.heightPx = static_cast<int>(obj->getProperty("heightPx"));
+        if (obj->hasProperty("showLabel")) k.showLabel = static_cast<bool>(obj->getProperty("showLabel"));
         if (obj->hasProperty("style")) k.style = static_cast<int>(obj->getProperty("style"));
+        if (obj->hasProperty("controlType")) k.controlType = static_cast<int>(obj->getProperty("controlType"));
         if (obj->hasProperty("colourHex")) k.colourHex = obj->getProperty("colourHex").toString();
+        if (obj->hasProperty("trackBgColourHex")) k.trackBgColourHex = obj->getProperty("trackBgColourHex").toString();
+        if (obj->hasProperty("textColourHex")) k.textColourHex = obj->getProperty("textColourHex").toString();
+        if (obj->hasProperty("filmstripImagePath")) k.filmstripImagePath = obj->getProperty("filmstripImagePath").toString();
+        if (obj->hasProperty("filmstripNumFrames")) k.filmstripNumFrames = static_cast<int>(obj->getProperty("filmstripNumFrames"));
+        if (obj->hasProperty("filmstripHorizontal")) k.filmstripHorizontal = static_cast<bool>(obj->getProperty("filmstripHorizontal"));
         if (obj->hasProperty("targets") && obj->getProperty("targets").isArray())
         {
             for (const auto& tv : *obj->getProperty("targets").getArray())
@@ -443,8 +683,18 @@ struct InstrumentKnobState
         xml->setAttribute("xNorm", static_cast<double>(xNorm));
         xml->setAttribute("yNorm", static_cast<double>(yNorm));
         xml->setAttribute("sizePx", sizePx);
+        xml->setAttribute("widthPx", widthPx);
+        xml->setAttribute("heightPx", heightPx);
+        xml->setAttribute("showLabel", showLabel ? 1 : 0);
         xml->setAttribute("style", style);
+        xml->setAttribute("controlType", controlType);
         xml->setAttribute("colourHex", colourHex);
+        xml->setAttribute("trackBgColourHex", trackBgColourHex);
+        xml->setAttribute("textColourHex", textColourHex);
+        if (filmstripImagePath.isNotEmpty())
+            xml->setAttribute("filmstripImagePath", filmstripImagePath);
+        xml->setAttribute("filmstripNumFrames", filmstripNumFrames);
+        xml->setAttribute("filmstripHorizontal", filmstripHorizontal ? 1 : 0);
         for (const auto& t : targets)
             xml->addChildElement(t.toXml().release());
         return xml;
@@ -460,8 +710,17 @@ struct InstrumentKnobState
         k.xNorm = static_cast<float>(xml.getDoubleAttribute("xNorm", 0.5));
         k.yNorm = static_cast<float>(xml.getDoubleAttribute("yNorm", 0.5));
         k.sizePx = xml.getIntAttribute("sizePx", 84);
+        k.widthPx = xml.getIntAttribute("widthPx", 0);
+        k.heightPx = xml.getIntAttribute("heightPx", 0);
+        k.showLabel = xml.getBoolAttribute("showLabel", true);
         k.style = xml.getIntAttribute("style", 0);
+        k.controlType = xml.getIntAttribute("controlType", 0);
         k.colourHex = xml.getStringAttribute("colourHex", "FF00D4FF");
+        k.trackBgColourHex = xml.getStringAttribute("trackBgColourHex", "FF2A303C");
+        k.textColourHex = xml.getStringAttribute("textColourHex", "FFE4E8F0");
+        k.filmstripImagePath = xml.getStringAttribute("filmstripImagePath");
+        k.filmstripNumFrames = xml.getIntAttribute("filmstripNumFrames", 0);
+        k.filmstripHorizontal = xml.getBoolAttribute("filmstripHorizontal", false);
         for (auto* child : xml.getChildIterator())
         {
             if (child->hasTagName("MacroTarget"))
@@ -475,10 +734,16 @@ struct InstrumentPanelState
 {
     juce::String instrumentName { "Custom Instrument" };
     juce::String backgroundImagePath;
+    juce::String bgColourHex { "FF12151C" };
     float backgroundDim { 0.35f };
     int backgroundFitMode { 0 }; // 0 = Cover, 1 = Contain, 2 = Stretch
+    int dsCanvasWidth { 0 };
+    int dsCanvasHeight { 0 };
+    int dsSourceFullHeight { 0 }; // Full <ui height="..."> before cropping DS bottom keyboard strip
     bool initialized { false };
     std::vector<InstrumentKnobState> knobs;
+    std::vector<InstrumentDecorLabelState> decorLabels;
+    std::vector<InstrumentDecorImageState> decorImages;
 
     static std::vector<InstrumentKnobState> createDefaultStarterKnobs()
     {
@@ -507,10 +772,10 @@ struct InstrumentPanelState
         };
 
         return {
-            makeKnob("Attack",  0.18f, 0.52f, "FF00D4FF", 0, 0, "attackMs",      "Sampler: Attack",  0.02f, 0.0f, 0.60f),
-            makeKnob("Release", 0.39f, 0.52f, "FF2EE59D", 0, 0, "releaseMs",     "Sampler: Release", 0.12f, 0.0f, 0.80f),
-            makeKnob("Tone",    0.61f, 0.52f, "FFFFB800", 1, 2, "cutoff",        "Multi-Mode Filter: Cutoff", 0.85f, 0.05f, 1.0f),
-            makeKnob("Reverb",  0.82f, 0.52f, "FFA855F7", 0, 0, "samplerReverb", "Sampler: Reverb",  0.22f, 0.0f, 1.0f)
+            makeKnob("Attack",  0.18f, 0.58f, "FF00D4FF", 0, 0, "attackMs",      "Sampler: Attack",  0.02f, 0.0f, 0.60f),
+            makeKnob("Release", 0.39f, 0.58f, "FF2EE59D", 0, 0, "releaseMs",     "Sampler: Release", 0.12f, 0.0f, 0.80f),
+            makeKnob("Tone",    0.61f, 0.58f, "FFFFB800", 1, 2, "cutoff",        "Multi-Mode Filter: Cutoff", 0.85f, 0.05f, 1.0f),
+            makeKnob("Reverb",  0.82f, 0.58f, "FFA855F7", 1, 0, "mix",           "Studio Reverb: Mix", 0.25f, 0.0f, 1.0f)
         };
     }
 
@@ -519,13 +784,27 @@ struct InstrumentPanelState
         auto* obj = new juce::DynamicObject();
         obj->setProperty("instrumentName", instrumentName);
         obj->setProperty("backgroundImagePath", backgroundImagePath);
+        obj->setProperty("bgColourHex", bgColourHex);
         obj->setProperty("backgroundDim", backgroundDim);
         obj->setProperty("backgroundFitMode", backgroundFitMode);
+        obj->setProperty("dsCanvasWidth", dsCanvasWidth);
+        obj->setProperty("dsCanvasHeight", dsCanvasHeight);
+        obj->setProperty("dsSourceFullHeight", dsSourceFullHeight);
         obj->setProperty("initialized", true);
         juce::Array<juce::var> knobArr;
         for (const auto& k : knobs)
             knobArr.add(k.toVar());
         obj->setProperty("knobs", knobArr);
+
+        juce::Array<juce::var> lblArr;
+        for (const auto& l : decorLabels)
+            lblArr.add(l.toVar());
+        obj->setProperty("decorLabels", lblArr);
+
+        juce::Array<juce::var> imgArr;
+        for (const auto& im : decorImages)
+            imgArr.add(im.toVar());
+        obj->setProperty("decorImages", imgArr);
         return juce::var(obj);
     }
 
@@ -538,14 +817,28 @@ struct InstrumentPanelState
 
         if (obj->hasProperty("instrumentName")) inst.instrumentName = obj->getProperty("instrumentName").toString();
         inst.backgroundImagePath = obj->getProperty("backgroundImagePath").toString();
+        if (obj->hasProperty("bgColourHex")) inst.bgColourHex = obj->getProperty("bgColourHex").toString();
         if (obj->hasProperty("backgroundDim")) inst.backgroundDim = static_cast<float>(obj->getProperty("backgroundDim"));
         if (obj->hasProperty("backgroundFitMode")) inst.backgroundFitMode = static_cast<int>(obj->getProperty("backgroundFitMode"));
+        if (obj->hasProperty("dsCanvasWidth")) inst.dsCanvasWidth = static_cast<int>(obj->getProperty("dsCanvasWidth"));
+        if (obj->hasProperty("dsCanvasHeight")) inst.dsCanvasHeight = static_cast<int>(obj->getProperty("dsCanvasHeight"));
+        if (obj->hasProperty("dsSourceFullHeight")) inst.dsSourceFullHeight = static_cast<int>(obj->getProperty("dsSourceFullHeight"));
         if (obj->hasProperty("initialized")) inst.initialized = static_cast<bool>(obj->getProperty("initialized"));
         if (obj->hasProperty("knobs") && obj->getProperty("knobs").isArray())
         {
             inst.initialized = true;
             for (const auto& kv : *obj->getProperty("knobs").getArray())
                 inst.knobs.push_back(InstrumentKnobState::fromVar(kv));
+        }
+        if (obj->hasProperty("decorLabels") && obj->getProperty("decorLabels").isArray())
+        {
+            for (const auto& lv : *obj->getProperty("decorLabels").getArray())
+                inst.decorLabels.push_back(InstrumentDecorLabelState::fromVar(lv));
+        }
+        if (obj->hasProperty("decorImages") && obj->getProperty("decorImages").isArray())
+        {
+            for (const auto& iv : *obj->getProperty("decorImages").getArray())
+                inst.decorImages.push_back(InstrumentDecorImageState::fromVar(iv));
         }
         return inst;
     }
@@ -555,11 +848,19 @@ struct InstrumentPanelState
         auto xml = std::make_unique<juce::XmlElement>("Instrument");
         xml->setAttribute("instrumentName", instrumentName);
         xml->setAttribute("backgroundImagePath", backgroundImagePath);
+        xml->setAttribute("bgColourHex", bgColourHex);
         xml->setAttribute("backgroundDim", static_cast<double>(backgroundDim));
         xml->setAttribute("backgroundFitMode", backgroundFitMode);
+        xml->setAttribute("dsCanvasWidth", dsCanvasWidth);
+        xml->setAttribute("dsCanvasHeight", dsCanvasHeight);
+        xml->setAttribute("dsSourceFullHeight", dsSourceFullHeight);
         xml->setAttribute("initialized", 1);
         for (const auto& k : knobs)
             xml->addChildElement(k.toXml().release());
+        for (const auto& l : decorLabels)
+            xml->addChildElement(l.toXml().release());
+        for (const auto& im : decorImages)
+            xml->addChildElement(im.toXml().release());
         return xml;
     }
 
@@ -568,13 +869,21 @@ struct InstrumentPanelState
         InstrumentPanelState inst;
         inst.instrumentName = xml.getStringAttribute("instrumentName", "Custom Instrument");
         inst.backgroundImagePath = xml.getStringAttribute("backgroundImagePath");
+        inst.bgColourHex = xml.getStringAttribute("bgColourHex", "FF12151C");
         inst.backgroundDim = static_cast<float>(xml.getDoubleAttribute("backgroundDim", 0.35));
         inst.backgroundFitMode = xml.getIntAttribute("backgroundFitMode", 0);
+        inst.dsCanvasWidth = xml.getIntAttribute("dsCanvasWidth", 0);
+        inst.dsCanvasHeight = xml.getIntAttribute("dsCanvasHeight", 0);
+        inst.dsSourceFullHeight = xml.getIntAttribute("dsSourceFullHeight", 0);
         inst.initialized = true;
         for (auto* child : xml.getChildIterator())
         {
             if (child->hasTagName("Knob"))
                 inst.knobs.push_back(InstrumentKnobState::fromXml(*child));
+            else if (child->hasTagName("DecorLabel"))
+                inst.decorLabels.push_back(InstrumentDecorLabelState::fromXml(*child));
+            else if (child->hasTagName("DecorImage"))
+                inst.decorImages.push_back(InstrumentDecorImageState::fromXml(*child));
         }
         return inst;
     }
@@ -601,6 +910,8 @@ struct SampleMapState
     int velocityCurveMode { 0 };        // 0 = Linear, 1 = Soft/Exp, 2 = Hard/Log, 3 = S-Curve, 4 = Fixed
     int velocityMinFloor { 0 };         // 0 to 127
     InstrumentPanelState instrument;
+    bool hasPresetRackEffects { false };
+    std::vector<RackEffectState> presetRackEffects;
 
     float computeVelocityResponse(float inVelocity, float zoneSensitivity = -1.0f) const
     {
@@ -687,6 +998,14 @@ struct SampleMapState
         obj->setProperty("velocityCurveMode", velocityCurveMode);
         obj->setProperty("velocityMinFloor", velocityMinFloor);
         obj->setProperty("instrument", instrument.toVar());
+        obj->setProperty("hasPresetRackEffects", hasPresetRackEffects);
+        if (!presetRackEffects.empty())
+        {
+            juce::Array<juce::var> fxArr;
+            for (const auto& fx : presetRackEffects)
+                fxArr.add(fx.toVar());
+            obj->setProperty("presetRackEffects", fxArr);
+        }
         return juce::var(obj);
     }
 
@@ -722,6 +1041,13 @@ struct SampleMapState
         if (obj->hasProperty("velocityCurveMode")) s.velocityCurveMode = static_cast<int>(obj->getProperty("velocityCurveMode"));
         if (obj->hasProperty("velocityMinFloor")) s.velocityMinFloor = static_cast<int>(obj->getProperty("velocityMinFloor"));
         if (obj->hasProperty("instrument")) s.instrument = InstrumentPanelState::fromVar(obj->getProperty("instrument"));
+        if (obj->hasProperty("hasPresetRackEffects")) s.hasPresetRackEffects = static_cast<bool>(obj->getProperty("hasPresetRackEffects"));
+        if (obj->hasProperty("presetRackEffects") && obj->getProperty("presetRackEffects").isArray())
+        {
+            s.hasPresetRackEffects = true;
+            for (const auto& fxv : *obj->getProperty("presetRackEffects").getArray())
+                s.presetRackEffects.push_back(RackEffectState::fromVar(fxv));
+        }
         return s;
     }
 
@@ -746,7 +1072,10 @@ struct SampleMapState
         xml->setAttribute("velocityCurve", static_cast<double>(velocityCurve));
         xml->setAttribute("velocityCurveMode", velocityCurveMode);
         xml->setAttribute("velocityMinFloor", velocityMinFloor);
+        xml->setAttribute("hasPresetRackEffects", hasPresetRackEffects ? 1 : 0);
         xml->addChildElement(instrument.toXml().release());
+        for (const auto& fx : presetRackEffects)
+            xml->addChildElement(fx.toXml().release());
 
         auto baseDir = targetFile.getParentDirectory();
         for (const auto& z : zones)
@@ -785,6 +1114,7 @@ struct SampleMapState
         s.velocityCurve = static_cast<float>(xml.getDoubleAttribute("velocityCurve", 0.0));
         s.velocityCurveMode = xml.getIntAttribute("velocityCurveMode", 0);
         s.velocityMinFloor = xml.getIntAttribute("velocityMinFloor", 0);
+        s.hasPresetRackEffects = xml.getBoolAttribute("hasPresetRackEffects", false);
 
         auto baseDir = sourceFile.getParentDirectory();
         for (auto* child : xml.getChildIterator())
@@ -796,6 +1126,11 @@ struct SampleMapState
             else if (child->hasTagName("Instrument"))
             {
                 s.instrument = InstrumentPanelState::fromXml(*child);
+            }
+            else if (child->hasTagName("PresetRackEffect"))
+            {
+                s.hasPresetRackEffects = true;
+                s.presetRackEffects.push_back(RackEffectState::fromXml(*child));
             }
         }
         return s;
@@ -814,49 +1149,6 @@ struct SampleMapState
         auto xml = juce::XmlDocument::parse(file);
         if (xml == nullptr) return {};
         return fromXml(*xml, file);
-    }
-};
-
-struct RackEffectState
-{
-    int effectType { 0 };
-    bool enabled { true };
-    float wetDry { 0.5f };
-    std::vector<float> parameters;
-    juce::String scriptCode;
-
-    juce::var toVar() const
-    {
-        auto* obj = new juce::DynamicObject();
-        obj->setProperty("effectType", effectType);
-        obj->setProperty("enabled", enabled);
-        obj->setProperty("wetDry", wetDry);
-        juce::Array<juce::var> pArray;
-        for (float p : parameters)
-            pArray.add(static_cast<double>(p));
-        obj->setProperty("parameters", pArray);
-        if (scriptCode.isNotEmpty())
-            obj->setProperty("scriptCode", scriptCode);
-        return juce::var(obj);
-    }
-
-    static RackEffectState fromVar(const juce::var& v)
-    {
-        RackEffectState s;
-        if (!v.isObject()) return s;
-        auto* obj = v.getDynamicObject();
-        if (!obj) return s;
-        if (obj->hasProperty("effectType")) s.effectType = static_cast<int>(obj->getProperty("effectType"));
-        if (obj->hasProperty("enabled")) s.enabled = static_cast<bool>(obj->getProperty("enabled"));
-        if (obj->hasProperty("wetDry")) s.wetDry = static_cast<float>(static_cast<double>(obj->getProperty("wetDry")));
-        if (obj->hasProperty("parameters") && obj->getProperty("parameters").isArray())
-        {
-            for (const auto& val : *obj->getProperty("parameters").getArray())
-                s.parameters.push_back(static_cast<float>(static_cast<double>(val)));
-        }
-        if (obj->hasProperty("scriptCode"))
-            s.scriptCode = obj->getProperty("scriptCode").toString();
-        return s;
     }
 };
 

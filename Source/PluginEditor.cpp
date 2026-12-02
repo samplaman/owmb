@@ -278,9 +278,18 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
   };
   samplerRackComponent.onEditSlotInSampleMapRequested = [this](int /*slotIndex*/, const SamplerRackSlotState& slot) {
     syncSampleMapRackContext();
+    if (slot.sampleMap.hasPresetRackEffects)
+    {
+      SampleMapComponent::applyPresetRackEffectsToEngine(slot.sampleMap, audioProcessor.getAudioEngine());
+      performanceComponent.refreshRack();
+    }
     sampleMapComponent.setState(slot.sampleMap);
     saveStateToProcessor();
     headerBar.setViewMode(ViewMode::SampleMap);
+  };
+  samplerRackComponent.onPresetRackEffectsApplied = [this] {
+    performanceComponent.refreshRack();
+    saveStateToProcessor();
   };
   samplerRackComponent.onActiveSlotSyncedFromRack = [this](int /*slotIndex*/, const SamplerRackSlotState& slot) {
     syncSampleMapRackContext();
@@ -336,6 +345,10 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
 
   sampleMapComponent.onOpenFxRackRequested = [this] {
     headerBar.setViewMode(ViewMode::Performance);
+  };
+  sampleMapComponent.onPresetRackEffectsApplied = [this] {
+    performanceComponent.refreshRack();
+    saveStateToProcessor();
   };
 
   sampleMapComponent.onOpenAiKitBuilderRequested = [this] {

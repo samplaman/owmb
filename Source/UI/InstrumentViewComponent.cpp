@@ -58,6 +58,22 @@ InstrumentKnobWidget::InstrumentKnobWidget(InstrumentKnobState state)
     : knobState(std::move(state))
 {
     setRepaintsOnMouseActivity(true);
+    refreshFilmstripImage();
+}
+
+void InstrumentKnobWidget::refreshFilmstripImage()
+{
+    if (knobState.filmstripImagePath == loadedFilmstripPath)
+        return;
+
+    loadedFilmstripPath = knobState.filmstripImagePath;
+    filmstripImage = juce::Image();
+    if (loadedFilmstripPath.isNotEmpty())
+    {
+        juce::File f(loadedFilmstripPath);
+        if (f.existsAsFile())
+            filmstripImage = juce::ImageCache::getFromFile(f);
+    }
 }
 
 void InstrumentKnobWidget::setEditMode(bool editing)
@@ -82,6 +98,7 @@ void InstrumentKnobWidget::setSelected(bool sel)
 void InstrumentKnobWidget::setState(const InstrumentKnobState& newState)
 {
     knobState = newState;
+    refreshFilmstripImage();
     repaint();
 }
 
@@ -95,19 +112,15 @@ juce::Rectangle<float> InstrumentKnobWidget::getResizeHandleBounds() const
 void InstrumentKnobWidget::paint(juce::Graphics& g)
 {
     auto bounds = getLocalBounds().toFloat();
-    const float labelHeight = 22.0f;
-    auto dialArea = bounds.withTrimmedBottom(labelHeight).reduced(4.0f);
-    float diameter = std::min(dialArea.getWidth(), dialArea.getHeight());
-    if (diameter < 20.0f) return;
+    const bool drawCaption = knobState.showLabel || editMode || draggingValue;
+    const float labelHeight = (knobState.showLabel || editMode) ? 20.0f : 0.0f;
+    auto controlArea = bounds.withTrimmedBottom(labelHeight);
 
-    auto centre = dialArea.getCentre();
-    float radius = diameter * 0.5f;
     juce::Colour accent = parseHexColour(knobState.colourHex);
+    juce::Colour trackBg = parseHexColour(knobState.trackBgColourHex, juce::Colour(0xFF2A303C));
+    juce::Colour txtCol = parseHexColour(knobState.textColourHex, juce::Colours::white);
 
-    const float startAngle = juce::MathConstants<float>::pi * 1.25f;
-    const float endAngle = juce::MathConstants<float>::pi * 2.75f;
     const float val = juce::jlimit(0.0f, 1.0f, knobState.value);
-    const float angle = startAngle + val * (endAngle - startAngle);
 
     if (editMode && selected)
     {
@@ -122,82 +135,188 @@ void InstrumentKnobWidget::paint(juce::Graphics& g)
         g.drawRoundedRectangle(bounds.reduced(1.0f), 8.0f, 1.0f);
     }
 
-    // Track arc
+    // 1. Custom Filmstrip Sprite Sheet Rendering (DecentSampler customSkinImage / user filmstrip)
+    if (filmstripImage.isValid())
     {
-        juce::Path trackArc;
-        trackArc.addCentredArc(centre.x, centre.y, radius - 2.0f, radius - 2.0f, 0.0f, startAngle, endAngle, true);
-        g.setColour(juce::Colours::black.withAlpha(0.55f));
-        g.strokePath(trackArc, juce::PathStrokeType(knobState.style == 3 ? 4.5f : 3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    }
+        const int imgW = filmstripImage.getWidth();
+        const int imgH = filmstripImage.getHeight();
+        bool horiz = knobState.filmstripHorizontal;
+        int numFrames = knobState.filmstripNumFrames;
 
-    // Active value arc
-    if (val > 0.002f)
-    {
-        juce::Path valArc;
-        valArc.addCentredArc(centre.x, centre.y, radius - 2.0f, radius - 2.0f, 0.0f, startAngle, angle, true);
-        if (knobState.style == 3)
+        if (numFrames <= 0)
         {
-            g.setColour(accent.withAlpha(0.30f));
-            g.strokePath(valArc, juce::PathStrokeType(8.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            if (!horiz && imgH >= imgW * 2)
+                numFrames = std::max(1, imgH / std::max(1, imgW));
+            else if (imgW >= imgH * 2)
+            {
+                horiz = true;
+                numFrames = std::max(1, imgW / std::max(1, imgH));
+            }
+            else
+                numFrames = 1;
         }
+
+        const int frameIdx = juce::jlimit(0, std::max(0, numFrames - 1),
+                                          juce::roundToInt(val * static_cast<float>(std::max(0, numFrames - 1))));
+        const int srcW = horiz ? std::max(1, imgW / numFrames) : imgW;
+        const int srcH = horiz ? imgH : std::max(1, imgH / numFrames);
+        const int srcX = horiz ? (frameIdx * srcW) : 0;
+        const int srcY = horiz ? 0 : (frameIdx * srcH);
+
+        auto dest = controlArea.reduced(editMode ? 2.0f : 0.0f);
+        const float scale = std::min(dest.getWidth() / static_cast<float>(srcW),
+                                     dest.getHeight() / static_cast<float>(srcH));
+        const float dw = static_cast<float>(srcW) * scale;
+        const float dh = static_cast<float>(srcH) * scale;
+        const int dx = juce::roundToInt(dest.getCentreX() - dw * 0.5f);
+        const int dy = juce::roundToInt(dest.getCentreY() - dh * 0.5f);
+
+        juce::Graphics::ScopedSaveState ss(g);
+        g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
+        g.drawImage(filmstripImage,
+                    dx, dy, std::max(1, juce::roundToInt(dw)), std::max(1, juce::roundToInt(dh)),
+                    srcX, srcY, srcW, srcH, false);
+    }
+    else if (knobState.controlType == 2) // Linear Vertical Slider / Bar
+    {
+        auto bar = controlArea.reduced(std::max(4.0f, controlArea.getWidth() * 0.22f), 4.0f);
+        g.setColour(trackBg);
+        g.fillRoundedRectangle(bar, 4.0f);
+        const float fillH = bar.getHeight() * val;
+        auto fillRect = bar.withTop(bar.getBottom() - fillH);
         g.setColour(accent);
-        g.strokePath(valArc, juce::PathStrokeType(knobState.style == 3 ? 4.2f : 3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.fillRoundedRectangle(fillRect, 4.0f);
+        g.setColour(juce::Colours::white.withAlpha(0.28f));
+        g.drawRoundedRectangle(bar, 4.0f, 1.0f);
     }
-
-    // Knob body
-    float bodyRadius = radius - 8.0f;
-    auto bodyRect = juce::Rectangle<float>(centre.x - bodyRadius, centre.y - bodyRadius, bodyRadius * 2.0f, bodyRadius * 2.0f);
-
-    if (knobState.style == 1) // Vintage Bakelite
+    else if (knobState.controlType == 3) // Linear Horizontal Slider / Bar
     {
-        juce::ColourGradient grad(juce::Colour(0xFF3A3532), centre.x, centre.y - bodyRadius,
-                                  juce::Colour(0xFF161412), centre.x, centre.y + bodyRadius, false);
-        g.setGradientFill(grad);
-        g.fillEllipse(bodyRect);
-        g.setColour(juce::Colour(0xFF554E48));
-        g.drawEllipse(bodyRect, 1.5f);
-
-        auto inner = bodyRect.reduced(bodyRadius * 0.25f);
-        g.setColour(juce::Colour(0xFF24201E));
-        g.fillEllipse(inner);
+        auto bar = controlArea.reduced(4.0f, std::max(4.0f, controlArea.getHeight() * 0.24f));
+        g.setColour(trackBg);
+        g.fillRoundedRectangle(bar, 4.0f);
+        auto fillRect = bar.withWidth(bar.getWidth() * val);
+        g.setColour(accent);
+        g.fillRoundedRectangle(fillRect, 4.0f);
+        g.setColour(juce::Colours::white.withAlpha(0.28f));
+        g.drawRoundedRectangle(bar, 4.0f, 1.0f);
     }
-    else if (knobState.style == 2) // Studio Minimal
+    else if (knobState.controlType == 4) // Toggle Button
     {
-        g.setColour(juce::Colour(0xFF1A1E26));
-        g.fillEllipse(bodyRect);
-        g.setColour(hovering ? accent.withAlpha(0.8f) : juce::Colour(0xFF3B4354));
-        g.drawEllipse(bodyRect, 1.5f);
+        auto btn = controlArea.reduced(3.0f);
+        const bool on = (val >= 0.5f);
+        g.setColour(on ? accent.withAlpha(0.32f) : trackBg);
+        g.fillRoundedRectangle(btn, 5.0f);
+        g.setColour(on ? accent : juce::Colours::white.withAlpha(0.25f));
+        g.drawRoundedRectangle(btn, 5.0f, 1.3f);
+        g.setColour(on ? accent : txtCol.withAlpha(0.75f));
+        g.setFont(OpenWavLookAndFeel::getBodyFont(11.5f, true));
+        g.drawFittedText(knobState.label, btn.reduced(4.0f).toNearestInt(), juce::Justification::centred, 1);
     }
-    else // 0 = Modern Arc, 3 = Neon Ring
+    else // Vector Rotary Knob Styles (0..3)
     {
-        juce::ColourGradient grad(juce::Colour(0xFF2B313C), centre.x, centre.y - bodyRadius,
-                                  juce::Colour(0xFF14181F), centre.x, centre.y + bodyRadius, false);
-        g.setGradientFill(grad);
-        g.fillEllipse(bodyRect);
-        g.setColour(hovering || selected ? accent.withAlpha(0.75f) : juce::Colour(0xFF424B5B));
-        g.drawEllipse(bodyRect, 1.2f);
+        auto dialArea = controlArea.reduced(4.0f);
+        float diameter = std::min(dialArea.getWidth(), dialArea.getHeight());
+        if (diameter >= 16.0f)
+        {
+            auto centre = dialArea.getCentre();
+            float radius = diameter * 0.5f;
+            const float startAngle = juce::MathConstants<float>::pi * 1.25f;
+            const float endAngle = juce::MathConstants<float>::pi * 2.75f;
+            const float angle = startAngle + val * (endAngle - startAngle);
+
+            // Track arc
+            {
+                juce::Path trackArc;
+                trackArc.addCentredArc(centre.x, centre.y, radius - 2.0f, radius - 2.0f, 0.0f, startAngle, endAngle, true);
+                g.setColour(trackBg.withAlpha(0.85f));
+                g.strokePath(trackArc, juce::PathStrokeType(knobState.style == 3 ? 4.5f : 3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            }
+
+            // Active value arc
+            if (val > 0.002f)
+            {
+                juce::Path valArc;
+                valArc.addCentredArc(centre.x, centre.y, radius - 2.0f, radius - 2.0f, 0.0f, startAngle, angle, true);
+                if (knobState.style == 3)
+                {
+                    g.setColour(accent.withAlpha(0.30f));
+                    g.strokePath(valArc, juce::PathStrokeType(8.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                }
+                g.setColour(accent);
+                g.strokePath(valArc, juce::PathStrokeType(knobState.style == 3 ? 4.2f : 3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            }
+
+            // Knob body
+            float bodyRadius = std::max(4.0f, radius - 8.0f);
+            auto bodyRect = juce::Rectangle<float>(centre.x - bodyRadius, centre.y - bodyRadius, bodyRadius * 2.0f, bodyRadius * 2.0f);
+
+            if (knobState.style == 1) // Vintage Bakelite
+            {
+                juce::ColourGradient grad(juce::Colour(0xFF3A3532), centre.x, centre.y - bodyRadius,
+                                          juce::Colour(0xFF161412), centre.x, centre.y + bodyRadius, false);
+                g.setGradientFill(grad);
+                g.fillEllipse(bodyRect);
+                g.setColour(juce::Colour(0xFF554E48));
+                g.drawEllipse(bodyRect, 1.5f);
+
+                auto inner = bodyRect.reduced(bodyRadius * 0.25f);
+                g.setColour(juce::Colour(0xFF24201E));
+                g.fillEllipse(inner);
+            }
+            else if (knobState.style == 2) // Studio Minimal
+            {
+                g.setColour(juce::Colour(0xFF1A1E26));
+                g.fillEllipse(bodyRect);
+                g.setColour(hovering ? accent.withAlpha(0.8f) : juce::Colour(0xFF3B4354));
+                g.drawEllipse(bodyRect, 1.5f);
+            }
+            else // 0 = Modern Arc, 3 = Neon Ring
+            {
+                juce::ColourGradient grad(juce::Colour(0xFF2B313C), centre.x, centre.y - bodyRadius,
+                                          juce::Colour(0xFF14181F), centre.x, centre.y + bodyRadius, false);
+                g.setGradientFill(grad);
+                g.fillEllipse(bodyRect);
+                g.setColour(hovering || selected ? accent.withAlpha(0.75f) : juce::Colour(0xFF424B5B));
+                g.drawEllipse(bodyRect, 1.2f);
+            }
+
+            // Pointer / indicator line
+            {
+                float pointerLen = bodyRadius * 0.78f;
+                float innerStart = (knobState.style == 1) ? 0.0f : bodyRadius * 0.30f;
+                float sinA = std::sin(angle);
+                float cosA = -std::cos(angle);
+                juce::Point<float> p1(centre.x + sinA * innerStart, centre.y + cosA * innerStart);
+                juce::Point<float> p2(centre.x + sinA * pointerLen, centre.y + cosA * pointerLen);
+                g.setColour(knobState.style == 1 ? juce::Colours::ivory : accent);
+                g.drawLine(p1.x, p1.y, p2.x, p2.y, 2.4f);
+            }
+        }
     }
 
-    // Pointer / indicator line
+    // Label below knob (or live % tooltip badge while dragging an unlabeled filmstrip knob)
+    if (knobState.controlType != 4 && drawCaption)
     {
-        float pointerLen = bodyRadius * 0.78f;
-        float innerStart = (knobState.style == 1) ? 0.0f : bodyRadius * 0.30f;
-        float sinA = std::sin(angle);
-        float cosA = -std::cos(angle);
-        juce::Point<float> p1(centre.x + sinA * innerStart, centre.y + cosA * innerStart);
-        juce::Point<float> p2(centre.x + sinA * pointerLen, centre.y + cosA * pointerLen);
-        g.setColour(knobState.style == 1 ? juce::Colours::ivory : accent);
-        g.drawLine(p1.x, p1.y, p2.x, p2.y, 2.4f);
+        if (labelHeight > 0.0f)
+        {
+            auto labelArea = bounds.withTop(bounds.getBottom() - labelHeight);
+            g.setColour(txtCol.withAlpha(knobState.showLabel ? 0.94f : 0.65f));
+            g.setFont(OpenWavLookAndFeel::getBodyFont(11.5f, true));
+            juce::String caption = knobState.label;
+            if ((!editMode && (hovering || draggingValue)) || (editMode && draggingValue))
+                caption = juce::String(juce::roundToInt(val * 100.0f)) + "%";
+            g.drawFittedText(caption, labelArea.toNearestInt(), juce::Justification::centred, 1);
+        }
+        else if (draggingValue)
+        {
+            auto valPill = juce::Rectangle<float>(bounds.getCentreX() - 22.0f, bounds.getBottom() - 16.0f, 44.0f, 15.0f);
+            g.setColour(juce::Colours::black.withAlpha(0.78f));
+            g.fillRoundedRectangle(valPill, 4.0f);
+            g.setColour(accent);
+            g.setFont(OpenWavLookAndFeel::getMonoFont(10.0f));
+            g.drawText(juce::String(juce::roundToInt(val * 100.0f)) + "%", valPill.toNearestInt(), juce::Justification::centred);
+        }
     }
-
-    // Label below knob
-    auto labelArea = bounds.removeFromBottom(labelHeight);
-    g.setColour(juce::Colours::white.withAlpha(0.94f));
-    g.setFont(OpenWavLookAndFeel::getBodyFont(12.0f, true));
-    juce::String caption = knobState.label;
-    if ((!editMode && (hovering || draggingValue)) || (editMode && draggingValue))
-        caption = juce::String(juce::roundToInt(val * 100.0f)) + "%";
-    g.drawFittedText(caption, labelArea.toNearestInt(), juce::Justification::centred, 1);
 
     // Edit Mode badges: binding count / warning & resize handle
     if (editMode)
@@ -275,7 +394,17 @@ void InstrumentKnobWidget::mouseDown(const juce::MouseEvent& e)
     }
     else
     {
-        // Normal play mode OR Alt-drag in Edit Mode sweeps live value!
+        // Normal play mode OR Alt-drag in Edit Mode sweeps live value (or toggles button)!
+        if (knobState.controlType == 4)
+        {
+            knobState.value = (knobState.value >= 0.5f) ? 0.0f : 1.0f;
+            repaint();
+            if (onValueChanged)
+                onValueChanged(this, knobState.value);
+            if (onInteractionFinished)
+                onInteractionFinished();
+            return;
+        }
         draggingValue = true;
         dragStartValue = knobState.value;
     }
@@ -289,7 +418,7 @@ void InstrumentKnobWidget::mouseDrag(const juce::MouseEvent& e)
         if (draggingResizeHandle)
         {
             int d = std::max(delta.x, delta.y);
-            int newSize = juce::jlimit(48, 150, dragStartSize + d);
+            int newSize = juce::jlimit(28, 180, dragStartSize + d);
             if (newSize != knobState.sizePx && onResizedInEdit)
                 onResizedInEdit(this, newSize);
         }
@@ -302,7 +431,10 @@ void InstrumentKnobWidget::mouseDrag(const juce::MouseEvent& e)
     else if (draggingValue)
     {
         float sensitivity = e.mods.isShiftDown() ? 0.0015f : 0.005f;
-        float newVal = juce::jlimit(0.0f, 1.0f, dragStartValue - static_cast<float>(delta.y) * sensitivity);
+        const float axisDelta = (knobState.controlType == 3)
+            ? static_cast<float>(delta.x)
+            : static_cast<float>(-delta.y);
+        float newVal = juce::jlimit(0.0f, 1.0f, dragStartValue + axisDelta * sensitivity);
         if (std::abs(newVal - knobState.value) > 0.0005f)
         {
             knobState.value = newVal;
@@ -570,7 +702,7 @@ InstrumentViewComponent::InstrumentViewComponent(AudioEngine& engine)
     styleFieldLabel(knobPosLabel);
     auto setupCoordSlider = [this](juce::Slider& s, const juce::String& prefix, bool isX) {
         s.setSliderStyle(juce::Slider::LinearBar);
-        s.setRange(isX ? 5.0 : 8.0, isX ? 95.0 : 92.0, 0.5);
+        s.setRange(isX ? 4.0 : 18.0, isX ? 96.0 : 92.0, 0.5);
         s.setTextValueSuffix("%");
         s.setTooltip((isX ? "Horizontal X" : "Vertical Y") + juce::String(" placement on the Instrument & .dspreset canvas"));
         s.setColour(juce::Slider::trackColourId, OpenWavLookAndFeel::accentCyan.withAlpha(0.32f));
@@ -597,16 +729,59 @@ InstrumentViewComponent::InstrumentViewComponent(AudioEngine& engine)
     knobStyleCombo.addItem("Vintage Bakelite", 2);
     knobStyleCombo.addItem("Studio Minimal", 3);
     knobStyleCombo.addItem("Neon Ring", 4);
+    knobStyleCombo.addItem("Custom Filmstrip", 5);
+    knobStyleCombo.addItem("Vertical Fader", 6);
+    knobStyleCombo.addItem("Horizontal Fader", 7);
     knobStyleCombo.onChange = [this] {
         if (selectedKnobIndex >= 0 && selectedKnobIndex < static_cast<int>(panelState.knobs.size()))
         {
-            panelState.knobs[static_cast<size_t>(selectedKnobIndex)].style = juce::jlimit(0, 3, knobStyleCombo.getSelectedId() - 1);
+            auto& k = panelState.knobs[static_cast<size_t>(selectedKnobIndex)];
+            const int id = knobStyleCombo.getSelectedId();
+            if (id >= 1 && id <= 4)
+            {
+                k.style = id - 1;
+                k.controlType = 0;
+            }
+            else if (id == 5)
+            {
+                k.style = 4;
+                k.controlType = 1;
+                if (k.filmstripImagePath.isEmpty())
+                    chooseKnobFilmstripImage();
+            }
+            else if (id == 6)
+            {
+                k.controlType = 2;
+            }
+            else if (id == 7)
+            {
+                k.controlType = 3;
+            }
             panelState.initialized = true;
-            knobWidgets[selectedKnobIndex]->setState(panelState.knobs[static_cast<size_t>(selectedKnobIndex)]);
+            knobWidgets[selectedKnobIndex]->setState(k);
+            layoutKnobs();
             if (onStateChanged) onStateChanged();
         }
     };
     addAndMakeVisible(knobStyleCombo);
+
+    loadFilmstripButton.setTooltip("Load or clear a custom DecentSampler-compatible PNG/JPG knob filmstrip sprite sheet");
+    loadFilmstripButton.onClick = [this] { chooseKnobFilmstripImage(); };
+    addAndMakeVisible(loadFilmstripButton);
+
+    showLabelToggle.setTooltip("Show or hide text label under this control (turn off when labels are baked into background artwork)");
+    showLabelToggle.onClick = [this] {
+        if (selectedKnobIndex >= 0 && selectedKnobIndex < static_cast<int>(panelState.knobs.size()))
+        {
+            auto& k = panelState.knobs[static_cast<size_t>(selectedKnobIndex)];
+            k.showLabel = showLabelToggle.getToggleState();
+            panelState.initialized = true;
+            knobWidgets[selectedKnobIndex]->setState(k);
+            layoutKnobs();
+            if (onStateChanged) onStateChanged();
+        }
+    };
+    addAndMakeVisible(showLabelToggle);
 
     styleFieldLabel(knobSizeLabel);
     knobSizeSlider.setSliderStyle(juce::Slider::LinearHorizontal);
@@ -696,9 +871,19 @@ InstrumentViewComponent::InstrumentViewComponent(AudioEngine& engine)
 
     rebuildKnobsFromState();
     updateToolbarVisibility();
+    startTimerHz(15);
 }
 
-InstrumentViewComponent::~InstrumentViewComponent() = default;
+InstrumentViewComponent::~InstrumentViewComponent()
+{
+    stopTimer();
+}
+
+void InstrumentViewComponent::timerCallback()
+{
+    if (isShowing())
+        syncKnobsFromBackend();
+}
 
 void InstrumentViewComponent::setEditModeActive(bool shouldEdit)
 {
@@ -760,6 +945,29 @@ juce::Rectangle<int> InstrumentViewComponent::getCanvasBounds() const
     return area.reduced(8);
 }
 
+juce::Rectangle<float> InstrumentViewComponent::getActivePanelBounds() const
+{
+    auto canvas = getCanvasBounds().toFloat();
+    if (canvas.isEmpty())
+        return canvas;
+
+    if (panelState.dsCanvasWidth >= 200 && panelState.dsCanvasHeight >= 120)
+    {
+        // Reserve top bar offset matching DecentSampler's overlay menu bar so DS panels & knobs sit lower on Y
+        const float dsTopBarOffset = std::min(28.0f, canvas.getHeight() * 0.095f);
+        auto dsArea = canvas.withTrimmedTop(dsTopBarOffset);
+        const float dsW = static_cast<float>(panelState.dsCanvasWidth);
+        const float dsH = static_cast<float>(panelState.dsCanvasHeight);
+        const float scale = std::min(dsArea.getWidth() / dsW, dsArea.getHeight() / dsH);
+        const float w = dsW * scale;
+        const float h = dsH * scale;
+        return juce::Rectangle<float>(dsArea.getCentreX() - w * 0.5f,
+                                      dsArea.getCentreY() - h * 0.5f,
+                                      w, h);
+    }
+    return canvas;
+}
+
 juce::Rectangle<int> InstrumentViewComponent::getInspectorBounds() const
 {
     if (!editMode)
@@ -781,42 +989,143 @@ void InstrumentViewComponent::paint(juce::Graphics& g)
 
     // Instrument Canvas
     auto canvas = getCanvasBounds();
-    g.setColour(juce::Colour(0xFF0E1117));
+    auto panelRect = getActivePanelBounds();
+    g.setColour(juce::Colour(0xFF0A0D12));
     g.fillRoundedRectangle(canvas.toFloat(), 10.0f);
 
-    if (bgImage.isValid())
     {
         juce::Graphics::ScopedSaveState ss(g);
         juce::Path clipPath;
         clipPath.addRoundedRectangle(canvas.toFloat(), 10.0f);
         g.reduceClipRegion(clipPath);
 
-        juce::RectanglePlacement placement = juce::RectanglePlacement::centred;
-        if (panelState.backgroundFitMode == 0)
-            placement = juce::RectanglePlacement::centred | juce::RectanglePlacement::fillDestination;
-        else if (panelState.backgroundFitMode == 1)
-            placement = juce::RectanglePlacement::centred;
-        else
-            placement = juce::RectanglePlacement::stretchToFit;
-
-        g.drawImageWithin(bgImage, canvas.getX(), canvas.getY(), canvas.getWidth(), canvas.getHeight(), placement, false);
-
-        if (panelState.backgroundDim > 0.001f)
+        if (panelState.dsCanvasWidth >= 200 && panelState.dsCanvasHeight >= 120)
         {
-            g.setColour(juce::Colours::black.withAlpha(juce::jlimit(0.0f, 0.9f, panelState.backgroundDim)));
-            g.fillRect(canvas);
+            // Render subtle DS top menu bar header strip above the offset DS faceplate
+            const float headerH = panelRect.getY() - static_cast<float>(canvas.getY());
+            if (headerH >= 10.0f)
+            {
+                juce::Rectangle<float> dsHeaderBar(panelRect.getX(), static_cast<float>(canvas.getY()),
+                                                   panelRect.getWidth(), headerH);
+                g.setColour(juce::Colour(0xFF10141C));
+                g.fillRect(dsHeaderBar);
+                g.setColour(juce::Colours::white.withAlpha(0.08f));
+                g.drawHorizontalLine(juce::roundToInt(panelRect.getY()) - 1,
+                                     dsHeaderBar.getX(), dsHeaderBar.getRight());
+                g.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.65f));
+                g.setFont(OpenWavLookAndFeel::getMonoFont(10.0f));
+                g.drawText("DS INSTRUMENT  |  " + panelState.instrumentName,
+                           dsHeaderBar.reduced(12.0f, 0.0f).toNearestInt(),
+                           juce::Justification::centredLeft, true);
+            }
+
+            g.setColour(parseHexColour(panelState.bgColourHex, juce::Colour(0xFF12151C)));
+            g.fillRoundedRectangle(panelRect, 6.0f);
         }
-    }
-    else
-    {
-        juce::ColourGradient plateGrad(juce::Colour(0xFF181D26), static_cast<float>(canvas.getX()), static_cast<float>(canvas.getY()),
-                                       juce::Colour(0xFF0F131A), static_cast<float>(canvas.getX()), static_cast<float>(canvas.getBottom()), false);
-        g.setGradientFill(plateGrad);
-        g.fillRoundedRectangle(canvas.toFloat(), 10.0f);
+
+        if (bgImage.isValid())
+        {
+            g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
+            if (panelState.dsCanvasWidth >= 200 && panelState.dsCanvasHeight >= 120)
+            {
+                int srcH = bgImage.getHeight();
+                if (panelState.dsSourceFullHeight > panelState.dsCanvasHeight)
+                {
+                    const double imgAspectHOverW = static_cast<double>(bgImage.getHeight()) / std::max(1, bgImage.getWidth());
+                    const double croppedThreshold = static_cast<double>(panelState.dsCanvasHeight + 45) / std::max(1, panelState.dsCanvasWidth);
+                    if (imgAspectHOverW > croppedThreshold)
+                    {
+                        srcH = juce::jlimit(1, bgImage.getHeight(),
+                                            juce::roundToInt(bgImage.getHeight() * (static_cast<double>(panelState.dsCanvasHeight)
+                                                             / static_cast<double>(panelState.dsSourceFullHeight))));
+                    }
+                }
+                g.drawImage(bgImage,
+                            juce::roundToInt(panelRect.getX()),
+                            juce::roundToInt(panelRect.getY()),
+                            std::max(1, juce::roundToInt(panelRect.getWidth())),
+                            std::max(1, juce::roundToInt(panelRect.getHeight())),
+                            0, 0, bgImage.getWidth(), srcH, false);
+            }
+            else
+            {
+                juce::RectanglePlacement placement = juce::RectanglePlacement::centred;
+                if (panelState.backgroundFitMode == 0)
+                    placement = juce::RectanglePlacement::centred | juce::RectanglePlacement::fillDestination;
+                else if (panelState.backgroundFitMode == 1)
+                    placement = juce::RectanglePlacement::centred;
+                else
+                    placement = juce::RectanglePlacement::stretchToFit;
+
+                g.drawImageWithin(bgImage, canvas.getX(), canvas.getY(), canvas.getWidth(), canvas.getHeight(), placement, false);
+            }
+
+            if (panelState.backgroundDim > 0.001f)
+            {
+                g.setColour(juce::Colours::black.withAlpha(juce::jlimit(0.0f, 0.9f, panelState.backgroundDim)));
+                g.fillRect(canvas);
+            }
+        }
+        else if (panelState.dsCanvasWidth < 200)
+        {
+            juce::ColourGradient plateGrad(juce::Colour(0xFF181D26), static_cast<float>(canvas.getX()), static_cast<float>(canvas.getY()),
+                                           juce::Colour(0xFF0F131A), static_cast<float>(canvas.getX()), static_cast<float>(canvas.getBottom()), false);
+            g.setGradientFill(plateGrad);
+            g.fillRoundedRectangle(canvas.toFloat(), 10.0f);
+        }
+
+        // Render imported DecentSampler decorative <image> overlays
+        for (const auto& di : panelState.decorImages)
+        {
+            if (di.imagePath.isEmpty())
+                continue;
+            juce::Image overlay = juce::ImageCache::getFromFile(juce::File(di.imagePath));
+            if (!overlay.isValid())
+                continue;
+            juce::Rectangle<float> r(panelRect.getX() + di.xNorm * panelRect.getWidth(),
+                                     panelRect.getY() + di.yNorm * panelRect.getHeight(),
+                                     di.wNorm * panelRect.getWidth(),
+                                     di.hNorm * panelRect.getHeight());
+            g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
+            g.drawImage(overlay, r, di.maintainAspect ? juce::RectanglePlacement::centred : juce::RectanglePlacement::stretchToFit);
+        }
+
+        // Render imported DecentSampler decorative <label> elements
+        const float fontScale = (panelState.dsCanvasHeight >= 120)
+            ? (panelRect.getHeight() / static_cast<float>(panelState.dsCanvasHeight))
+            : 1.0f;
+        for (const auto& dl : panelState.decorLabels)
+        {
+            if (dl.text.isEmpty())
+                continue;
+            juce::Rectangle<float> r(panelRect.getX() + dl.xNorm * panelRect.getWidth(),
+                                     panelRect.getY() + dl.yNorm * panelRect.getHeight(),
+                                     dl.wNorm * panelRect.getWidth(),
+                                     dl.hNorm * panelRect.getHeight());
+            g.setColour(parseHexColour(dl.colourHex, juce::Colours::white));
+            g.setFont(OpenWavLookAndFeel::getBodyFont(juce::jlimit(8.5f, 40.0f, dl.fontSize * fontScale), true));
+            const auto just = (dl.hAlign == 0) ? juce::Justification::centredLeft
+                            : ((dl.hAlign == 2) ? juce::Justification::centredRight : juce::Justification::centred);
+            g.drawFittedText(dl.text, r.toNearestInt(), just, 2);
+        }
     }
 
     if (editMode)
     {
+        // Show DecentSampler Top Menu Overlay Safe-Zone Guide (~14% of panel height = ~46px in DS)
+        const int topBarGuideH = std::max(24, juce::roundToInt(panelRect.getHeight() * 0.14f));
+        auto dsTopBarRect = juce::Rectangle<int>(juce::roundToInt(panelRect.getX()),
+                                                 juce::roundToInt(panelRect.getY()),
+                                                 juce::roundToInt(panelRect.getWidth()),
+                                                 topBarGuideH);
+        g.setColour(juce::Colour(0xFFF59E0B).withAlpha(0.09f));
+        g.fillRect(dsTopBarRect);
+        g.setColour(juce::Colour(0xFFF59E0B).withAlpha(0.42f));
+        float dash[] = { 5.0f, 4.0f };
+        g.drawDashedLine(juce::Line<float>(static_cast<float>(dsTopBarRect.getX()), static_cast<float>(dsTopBarRect.getBottom()),
+                                           static_cast<float>(dsTopBarRect.getRight()), static_cast<float>(dsTopBarRect.getBottom())),
+                         dash, 2, 1.1f);
+
         g.setColour(juce::Colours::white.withAlpha(0.055f));
         const int step = 28;
         for (int x = canvas.getX() + step; x < canvas.getRight(); x += step)
@@ -824,11 +1133,11 @@ void InstrumentViewComponent::paint(juce::Graphics& g)
         for (int y = canvas.getY() + step; y < canvas.getBottom(); y += step)
             g.drawHorizontalLine(y, static_cast<float>(canvas.getX()), static_cast<float>(canvas.getRight()));
 
-        // Helpful subtle hint at top-left of canvas in Edit Mode
-        g.setColour(OpenWavLookAndFeel::accentCyan.withAlpha(0.75f));
+        // Helpful subtle hint inside top safe-zone guide in Edit Mode
+        g.setColour(juce::Colour(0xFFFCD34D).withAlpha(0.85f));
         g.setFont(OpenWavLookAndFeel::getMonoFont(10.0f));
-        g.drawText("KNOB EDIT VIEW  •  Drag to place  •  Shift-drag to snap  •  Alt-drag to test value  •  Right-click knob to bind FX",
-                   canvas.reduced(12, 8).removeFromTop(16), juce::Justification::centredLeft, true);
+        g.drawText("DS TOP OVERLAY BAR ZONE (Keep knobs below line)  |  Drag to place  |  Shift: snap  |  Alt-drag: test  |  Right-click: bind FX",
+                   dsTopBarRect.reduced(12, 4), juce::Justification::centredLeft, true);
     }
 
     g.setColour(editMode ? OpenWavLookAndFeel::accentCyan.withAlpha(0.45f) : OpenWavLookAndFeel::borderColour);
@@ -923,7 +1232,19 @@ void InstrumentViewComponent::resized()
             insp.removeFromTop(4);
         }
 
-        layoutRow(knobStyleLabel, knobStyleCombo);
+        // Style + Filmstrip + Show Label row
+        {
+            auto r = insp.removeFromTop(21);
+            knobStyleLabel.setBounds(r.removeFromLeft(50));
+            r.removeFromLeft(4);
+            showLabelToggle.setBounds(r.removeFromRight(54));
+            r.removeFromRight(4);
+            loadFilmstripButton.setBounds(r.removeFromRight(72));
+            r.removeFromRight(4);
+            knobStyleCombo.setBounds(r);
+            insp.removeFromTop(4);
+        }
+
         layoutRow(knobSizeLabel, knobSizeSlider);
         layoutRow(knobDefaultLabel, knobDefaultSlider);
 
@@ -984,6 +1305,8 @@ void InstrumentViewComponent::updateToolbarVisibility()
     knobPosYSlider.setVisible(hasSel);
     knobStyleLabel.setVisible(hasSel);
     knobStyleCombo.setVisible(hasSel);
+    loadFilmstripButton.setVisible(hasSel);
+    showLabelToggle.setVisible(hasSel);
     knobSizeLabel.setVisible(hasSel);
     knobSizeSlider.setVisible(hasSel);
     knobDefaultLabel.setVisible(hasSel);
@@ -1037,13 +1360,14 @@ void InstrumentViewComponent::rebuildKnobsFromState()
 
         kw->onMovedInEdit = [this](InstrumentKnobWidget* w, juce::Point<int> delta, bool snapToGrid) {
             int idx = knobWidgets.indexOf(w);
-            auto canvas = getCanvasBounds();
-            if (idx < 0 || idx >= static_cast<int>(panelState.knobs.size()) || canvas.getWidth() <= 0 || canvas.getHeight() <= 0)
+            auto panel = getActivePanelBounds();
+            if (idx < 0 || idx >= static_cast<int>(panelState.knobs.size()) || panel.getWidth() <= 1.0f || panel.getHeight() <= 1.0f)
                 return;
 
             auto& k = panelState.knobs[static_cast<size_t>(idx)];
-            k.xNorm = juce::jlimit(0.05f, 0.95f, k.xNorm + static_cast<float>(delta.x) / static_cast<float>(canvas.getWidth()));
-            k.yNorm = juce::jlimit(0.10f, 0.90f, k.yNorm + static_cast<float>(delta.y) / static_cast<float>(canvas.getHeight()));
+            k.xNorm = juce::jlimit(0.04f, 0.96f, k.xNorm + static_cast<float>(delta.x) / panel.getWidth());
+            // Keep knobs below the ~16% DecentSampler top overlay menu bar safe line
+            k.yNorm = juce::jlimit(0.18f, 0.92f, k.yNorm + static_cast<float>(delta.y) / panel.getHeight());
             if (snapToGrid)
             {
                 k.xNorm = std::round(k.xNorm * 20.0f) / 20.0f;
@@ -1063,9 +1387,12 @@ void InstrumentViewComponent::rebuildKnobsFromState()
             int idx = knobWidgets.indexOf(w);
             if (idx >= 0 && idx < static_cast<int>(panelState.knobs.size()))
             {
-                panelState.knobs[static_cast<size_t>(idx)].sizePx = newSizePx;
+                auto& k = panelState.knobs[static_cast<size_t>(idx)];
+                k.sizePx = newSizePx;
+                k.widthPx = 0;
+                k.heightPx = 0;
                 panelState.initialized = true;
-                w->setState(panelState.knobs[static_cast<size_t>(idx)]);
+                w->setState(k);
                 knobSizeSlider.setValue(newSizePx, juce::dontSendNotification);
                 layoutKnobs();
             }
@@ -1084,19 +1411,33 @@ void InstrumentViewComponent::rebuildKnobsFromState()
 
 void InstrumentViewComponent::layoutKnobs()
 {
-    auto canvas = getCanvasBounds();
-    if (canvas.getWidth() <= 0 || canvas.getHeight() <= 0)
+    auto panel = getActivePanelBounds();
+    if (panel.getWidth() <= 1.0f || panel.getHeight() <= 1.0f)
         return;
+
+    const bool hasDsScale = (panelState.dsCanvasWidth >= 200 && panelState.dsCanvasHeight >= 120);
+    const float scale = hasDsScale ? (panel.getWidth() / static_cast<float>(panelState.dsCanvasWidth)) : 1.0f;
 
     for (int i = 0; i < knobWidgets.size() && i < static_cast<int>(panelState.knobs.size()); ++i)
     {
         const auto& k = panelState.knobs[static_cast<size_t>(i)];
-        int w = juce::jlimit(48, 150, k.sizePx);
-        int h = w + 20;
-        int cx = canvas.getX() + static_cast<int>(k.xNorm * static_cast<float>(canvas.getWidth()));
-        int cy = canvas.getY() + static_cast<int>(k.yNorm * static_cast<float>(canvas.getHeight()));
-        int x = juce::jlimit(canvas.getX(), std::max(canvas.getX(), canvas.getRight() - w), cx - w / 2);
-        int y = juce::jlimit(canvas.getY(), std::max(canvas.getY(), canvas.getBottom() - h), cy - h / 2);
+        const int w = (k.widthPx > 0)
+            ? std::max(18, juce::roundToInt(static_cast<float>(k.widthPx) * scale))
+            : juce::jlimit(28, 180, juce::roundToInt(static_cast<float>(k.sizePx) * scale));
+        const int baseH = (k.heightPx > 0)
+            ? std::max(18, juce::roundToInt(static_cast<float>(k.heightPx) * scale))
+            : (w + (k.showLabel ? 20 : 0));
+        const int extraEditCaptionH = (editMode && !k.showLabel) ? 20 : 0;
+        const int h = baseH + extraEditCaptionH;
+
+        const int cx = juce::roundToInt(panel.getX() + k.xNorm * panel.getWidth());
+        const int cy = juce::roundToInt(panel.getY() + k.yNorm * panel.getHeight());
+        const int x = juce::jlimit(juce::roundToInt(panel.getX()),
+                                   std::max(juce::roundToInt(panel.getX()), juce::roundToInt(panel.getRight()) - w),
+                                   cx - w / 2);
+        const int y = juce::jlimit(juce::roundToInt(panel.getY()),
+                                   std::max(juce::roundToInt(panel.getY()), juce::roundToInt(panel.getBottom()) - baseH),
+                                   cy - baseH / 2);
         knobWidgets[i]->setBounds(x, y, w, h);
     }
 }
@@ -1120,7 +1461,7 @@ void InstrumentViewComponent::addNewKnob()
     int col = static_cast<int>(panelState.knobs.size()) % 4;
     int row = static_cast<int>(panelState.knobs.size()) / 4;
     k.xNorm = juce::jlimit(0.14f, 0.86f, 0.18f + col * 0.21f);
-    k.yNorm = juce::jlimit(0.22f, 0.82f, 0.42f + (row % 2) * 0.30f);
+    k.yNorm = juce::jlimit(0.26f, 0.86f, 0.48f + (row % 2) * 0.30f);
     k.sizePx = 86;
     k.style = 0;
     k.colourHex = swatchHexes.empty() ? juce::String("FF00D4FF") : swatchHexes[panelState.knobs.size() % swatchHexes.size()];
@@ -1257,30 +1598,30 @@ void InstrumentViewComponent::applyStudioLayoutPreset(int presetId)
     if (presetId == 1) // Studio 6-Knob Strip
     {
         panelState.knobs.clear();
-        panelState.knobs.push_back(makeSamplerKnob("Attack",  0.11f, 0.54f, 80, "FF00D4FF", "attackMs",      "Sampler: Attack",  0.02f, 0.0f, 0.60f));
-        panelState.knobs.push_back(makeSamplerKnob("Decay",   0.27f, 0.54f, 80, "FF00D4FF", "decayMs",       "Sampler: Decay",   0.12f, 0.0f, 0.75f));
-        panelState.knobs.push_back(makeSamplerKnob("Sustain", 0.42f, 0.54f, 80, "FF2EE59D", "sustain",       "Sampler: Sustain", 0.90f, 0.0f, 1.00f));
-        panelState.knobs.push_back(makeSamplerKnob("Release", 0.58f, 0.54f, 80, "FF2EE59D", "releaseMs",     "Sampler: Release", 0.15f, 0.0f, 0.85f));
-        panelState.knobs.push_back(makeFxKnob     ("Tone",    0.73f, 0.54f, 80, "FFFFB800", PerformanceEffectType::Filter, "cutoff", "Cutoff", 0.88f, 0.05f, 1.0f));
-        panelState.knobs.push_back(makeSamplerKnob("Reverb",  0.89f, 0.54f, 80, "FFA855F7", "samplerReverb", "Sampler: Reverb",  0.25f, 0.0f, 1.00f));
+        panelState.knobs.push_back(makeSamplerKnob("Attack",  0.11f, 0.60f, 80, "FF00D4FF", "attackMs",      "Sampler: Attack",  0.02f, 0.0f, 0.60f));
+        panelState.knobs.push_back(makeSamplerKnob("Decay",   0.27f, 0.60f, 80, "FF00D4FF", "decayMs",       "Sampler: Decay",   0.12f, 0.0f, 0.75f));
+        panelState.knobs.push_back(makeSamplerKnob("Sustain", 0.42f, 0.60f, 80, "FF2EE59D", "sustain",       "Sampler: Sustain", 0.90f, 0.0f, 1.00f));
+        panelState.knobs.push_back(makeSamplerKnob("Release", 0.58f, 0.60f, 80, "FF2EE59D", "releaseMs",     "Sampler: Release", 0.15f, 0.0f, 0.85f));
+        panelState.knobs.push_back(makeFxKnob     ("Tone",    0.73f, 0.60f, 80, "FFFFB800", PerformanceEffectType::Filter, "cutoff", "Cutoff", 0.88f, 0.05f, 1.0f));
+        panelState.knobs.push_back(makeFxKnob     ("Reverb",  0.89f, 0.60f, 80, "FFA855F7", PerformanceEffectType::Reverb, "mix",    "Mix",    0.25f, 0.0f, 1.00f));
     }
     else if (presetId == 2) // Essential 4-Knob Strip
     {
         panelState.knobs.clear();
-        panelState.knobs.push_back(makeSamplerKnob("Attack",  0.18f, 0.52f, 88, "FF00D4FF", "attackMs",      "Sampler: Attack",  0.02f, 0.0f, 0.60f));
-        panelState.knobs.push_back(makeSamplerKnob("Release", 0.39f, 0.52f, 88, "FF2EE59D", "releaseMs",     "Sampler: Release", 0.14f, 0.0f, 0.85f));
-        panelState.knobs.push_back(makeFxKnob     ("Cutoff",  0.61f, 0.52f, 88, "FFFFB800", PerformanceEffectType::Filter, "cutoff", "Cutoff", 0.88f, 0.05f, 1.0f));
-        panelState.knobs.push_back(makeSamplerKnob("Reverb",  0.82f, 0.52f, 88, "FFA855F7", "samplerReverb", "Sampler: Reverb",  0.25f, 0.0f, 1.00f));
+        panelState.knobs.push_back(makeSamplerKnob("Attack",  0.18f, 0.58f, 88, "FF00D4FF", "attackMs",      "Sampler: Attack",  0.02f, 0.0f, 0.60f));
+        panelState.knobs.push_back(makeSamplerKnob("Release", 0.39f, 0.58f, 88, "FF2EE59D", "releaseMs",     "Sampler: Release", 0.14f, 0.0f, 0.85f));
+        panelState.knobs.push_back(makeFxKnob     ("Cutoff",  0.61f, 0.58f, 88, "FFFFB800", PerformanceEffectType::Filter, "cutoff", "Cutoff", 0.88f, 0.05f, 1.0f));
+        panelState.knobs.push_back(makeFxKnob     ("Reverb",  0.82f, 0.58f, 88, "FFA855F7", PerformanceEffectType::Reverb, "mix",    "Mix",    0.25f, 0.0f, 1.00f));
     }
     else if (presetId == 3) // FX Sound Design 6-Knob Grid
     {
         panelState.knobs.clear();
-        panelState.knobs.push_back(makeFxKnob("Cutoff",    0.22f, 0.34f, 80, "FF2EE59D", PerformanceEffectType::Filter,     "cutoff",    "Cutoff",    0.85f, 0.05f, 1.0f));
-        panelState.knobs.push_back(makeFxKnob("Resonance", 0.50f, 0.34f, 80, "FF2EE59D", PerformanceEffectType::Filter,     "resonance", "Resonance", 0.22f, 0.0f,  0.8f));
-        panelState.knobs.push_back(makeFxKnob("Drive",     0.78f, 0.34f, 80, "FFF59E0B", PerformanceEffectType::Distortion, "drive",     "Drive",     0.25f, 0.0f,  0.85f));
-        panelState.knobs.push_back(makeFxKnob("Chorus",    0.22f, 0.72f, 80, "FFEC4899", PerformanceEffectType::Chorus,     "mix",       "Mix",       0.30f, 0.0f,  1.0f));
-        panelState.knobs.push_back(makeFxKnob("Delay",     0.50f, 0.72f, 80, "FF00D4FF", PerformanceEffectType::Delay,      "mix",       "Mix",       0.25f, 0.0f,  0.85f));
-        panelState.knobs.push_back(makeFxKnob("Reverb",    0.78f, 0.72f, 80, "FFA855F7", PerformanceEffectType::Reverb,     "mix",       "Mix",       0.35f, 0.0f,  1.0f));
+        panelState.knobs.push_back(makeFxKnob("Cutoff",    0.22f, 0.42f, 74, "FF2EE59D", PerformanceEffectType::Filter,     "cutoff",    "Cutoff",    0.85f, 0.05f, 1.0f));
+        panelState.knobs.push_back(makeFxKnob("Resonance", 0.50f, 0.42f, 74, "FF2EE59D", PerformanceEffectType::Filter,     "resonance", "Resonance", 0.22f, 0.0f,  0.8f));
+        panelState.knobs.push_back(makeFxKnob("Drive",     0.78f, 0.42f, 74, "FFF59E0B", PerformanceEffectType::Distortion, "drive",     "Drive",     0.25f, 0.0f,  0.85f));
+        panelState.knobs.push_back(makeFxKnob("Chorus",    0.22f, 0.78f, 74, "FFEC4899", PerformanceEffectType::Chorus,     "mix",       "Mix",       0.30f, 0.0f,  1.0f));
+        panelState.knobs.push_back(makeFxKnob("Delay",     0.50f, 0.78f, 74, "FF00D4FF", PerformanceEffectType::Delay,      "mix",       "Mix",       0.25f, 0.0f,  0.85f));
+        panelState.knobs.push_back(makeFxKnob("Reverb",    0.78f, 0.78f, 74, "FFA855F7", PerformanceEffectType::Reverb,     "mix",       "Mix",       0.35f, 0.0f,  1.0f));
     }
     else if (presetId == 10 && !panelState.knobs.empty())
     {
@@ -1288,7 +1629,7 @@ void InstrumentViewComponent::applyStudioLayoutPreset(int presetId)
         for (size_t i = 0; i < n; ++i)
         {
             panelState.knobs[i].xNorm = (n == 1) ? 0.5f : (0.12f + 0.76f * (static_cast<float>(i) / static_cast<float>(n - 1)));
-            panelState.knobs[i].yNorm = 0.54f;
+            panelState.knobs[i].yNorm = 0.60f;
         }
     }
     else if (presetId == 11 && !panelState.knobs.empty())
@@ -1300,7 +1641,7 @@ void InstrumentViewComponent::applyStudioLayoutPreset(int presetId)
             const size_t r = i / cols;
             const size_t c = i % cols;
             panelState.knobs[i].xNorm = (cols == 1) ? 0.5f : (0.18f + 0.64f * (static_cast<float>(c) / static_cast<float>(cols - 1)));
-            panelState.knobs[i].yNorm = (n <= cols) ? 0.52f : (r == 0 ? 0.34f : 0.72f);
+            panelState.knobs[i].yNorm = (n <= cols) ? 0.58f : (r == 0 ? 0.42f : 0.78f);
         }
     }
     else if (presetId == 12)
@@ -1365,7 +1706,18 @@ void InstrumentViewComponent::syncInspectorFromSelectedKnob()
     knobNameEditor.setText(k.label, juce::dontSendNotification);
     knobPosXSlider.setValue(k.xNorm * 100.0, juce::dontSendNotification);
     knobPosYSlider.setValue(k.yNorm * 100.0, juce::dontSendNotification);
-    knobStyleCombo.setSelectedId(juce::jlimit(0, 3, k.style) + 1, juce::dontSendNotification);
+
+    int styleComboId = juce::jlimit(0, 3, k.style) + 1;
+    if (k.controlType == 1 || k.filmstripImagePath.isNotEmpty())
+        styleComboId = 5;
+    else if (k.controlType == 2)
+        styleComboId = 6;
+    else if (k.controlType == 3)
+        styleComboId = 7;
+
+    knobStyleCombo.setSelectedId(styleComboId, juce::dontSendNotification);
+    loadFilmstripButton.setButtonText(k.filmstripImagePath.isNotEmpty() ? "Strip*" : "Filmstrip");
+    showLabelToggle.setToggleState(k.showLabel, juce::dontSendNotification);
     knobSizeSlider.setValue(k.sizePx, juce::dontSendNotification);
     knobDefaultSlider.setValue(k.value * 100.0, juce::dontSendNotification);
     rebuildMacroRows();
@@ -1691,6 +2043,159 @@ void InstrumentViewComponent::showBindingMenu(int replaceTargetIndex, juce::Comp
         safeThis->rebuildMacroRows();
         if (safeThis->onStateChanged)
             safeThis->onStateChanged();
+    });
+}
+
+void InstrumentViewComponent::syncKnobsFromBackend()
+{
+    for (auto* kw : knobWidgets)
+    {
+        if (kw != nullptr && kw->isInteracting())
+            return;
+    }
+
+    auto rackEffects = audioEngine.getPerformanceRack().getEffectsSnapshot();
+    if (rackEffects.empty())
+        return;
+
+    for (size_t i = 0; i < panelState.knobs.size() && i < static_cast<size_t>(knobWidgets.size()); ++i)
+    {
+        auto& k = panelState.knobs[i];
+        if (k.targets.empty())
+            continue;
+
+        // Read primary Rack Effect binding back onto the front-end knob!
+        const auto& t = k.targets[0];
+        if (t.targetKind != 1)
+            continue;
+
+        const float spanRange = t.maxRange - t.minRange;
+        if (std::abs(spanRange) < 0.02f)
+            continue;
+
+        std::shared_ptr<RackEffectBase> targetFx;
+        for (const auto& fx : rackEffects)
+        {
+            if (fx && t.effectId.isNotEmpty() && fx->getId() == t.effectId)
+            {
+                targetFx = fx;
+                break;
+            }
+        }
+        if (targetFx == nullptr)
+        {
+            for (const auto& fx : rackEffects)
+            {
+                if (fx && static_cast<int>(fx->getType()) == t.effectType)
+                {
+                    targetFx = fx;
+                    break;
+                }
+            }
+        }
+        if (targetFx == nullptr)
+            continue;
+
+        for (const auto& pInfo : targetFx->getParameterInfos())
+        {
+            if (pInfo.id == t.paramId)
+            {
+                const float pSpan = pInfo.maxValue - pInfo.minValue;
+                if (std::abs(pSpan) < 1e-5f)
+                    break;
+                const float actual = targetFx->getParameter(pInfo.id);
+                const float mappedNorm = juce::jlimit(0.0f, 1.0f, (actual - pInfo.minValue) / pSpan);
+                float effectiveV = juce::jlimit(0.0f, 1.0f, (mappedNorm - t.minRange) / spanRange);
+                float reverseKnobVal = t.inverted ? (1.0f - effectiveV) : effectiveV;
+
+                if (std::abs(reverseKnobVal - k.value) > 0.008f)
+                {
+                    k.value = reverseKnobVal;
+                    knobWidgets[static_cast<int>(i)]->setState(k);
+                    if (static_cast<int>(i) == selectedKnobIndex && !knobDefaultSlider.isMouseButtonDown())
+                        knobDefaultSlider.setValue(k.value * 100.0, juce::dontSendNotification);
+                }
+                break;
+            }
+        }
+    }
+}
+
+void InstrumentViewComponent::chooseKnobFilmstripImage()
+{
+    if (selectedKnobIndex < 0 || selectedKnobIndex >= static_cast<int>(panelState.knobs.size()))
+        return;
+
+    const auto& curK = panelState.knobs[static_cast<size_t>(selectedKnobIndex)];
+    if (curK.filmstripImagePath.isNotEmpty())
+    {
+        juce::PopupMenu m;
+        m.addItem(1, "Load New Filmstrip Sprite Sheet...");
+        m.addItem(2, curK.filmstripHorizontal ? "Orientation: Horizontal (Switch to Vertical)" : "Orientation: Vertical (Switch to Horizontal)");
+        m.addSeparator();
+        m.addItem(3, "Clear Custom Filmstrip");
+
+        juce::Component::SafePointer<InstrumentViewComponent> safeThis(this);
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&loadFilmstripButton),
+                        [safeThis](int res) {
+            if (safeThis == nullptr || res <= 0) return;
+            if (safeThis->selectedKnobIndex < 0 || safeThis->selectedKnobIndex >= static_cast<int>(safeThis->panelState.knobs.size()))
+                return;
+            auto& k = safeThis->panelState.knobs[static_cast<size_t>(safeThis->selectedKnobIndex)];
+            if (res == 2)
+            {
+                k.filmstripHorizontal = !k.filmstripHorizontal;
+                safeThis->panelState.initialized = true;
+                safeThis->knobWidgets[safeThis->selectedKnobIndex]->setState(k);
+                if (safeThis->onStateChanged) safeThis->onStateChanged();
+                return;
+            }
+            if (res == 3)
+            {
+                k.filmstripImagePath.clear();
+                k.filmstripNumFrames = 0;
+                k.controlType = 0;
+                k.style = 0;
+                safeThis->panelState.initialized = true;
+                safeThis->knobWidgets[safeThis->selectedKnobIndex]->setState(k);
+                safeThis->syncInspectorFromSelectedKnob();
+                if (safeThis->onStateChanged) safeThis->onStateChanged();
+                return;
+            }
+            // Fall through to file chooser for res == 1
+            k.filmstripImagePath.clear();
+            safeThis->chooseKnobFilmstripImage();
+        });
+        return;
+    }
+
+    auto chooser = std::make_shared<juce::FileChooser>(
+        "Select Knob Filmstrip Sprite Sheet (Vertical or Horizontal PNG/JPG)",
+        juce::File::getSpecialLocation(juce::File::userPicturesDirectory),
+        "*.png;*.jpg;*.jpeg",
+        true);
+
+    juce::Component::SafePointer<InstrumentViewComponent> safeThis(this);
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                         [safeThis, chooser](const juce::FileChooser& fc) {
+        if (safeThis == nullptr) return;
+        if (safeThis->selectedKnobIndex < 0 || safeThis->selectedKnobIndex >= static_cast<int>(safeThis->panelState.knobs.size()))
+            return;
+        auto file = fc.getResult();
+        if (file.existsAsFile())
+        {
+            auto& k = safeThis->panelState.knobs[static_cast<size_t>(safeThis->selectedKnobIndex)];
+            k.filmstripImagePath = file.getFullPathName();
+            k.filmstripNumFrames = 0; // Auto-detect from image aspect ratio
+            juce::Image img = juce::ImageCache::getFromFile(file);
+            k.filmstripHorizontal = (img.isValid() && img.getWidth() > img.getHeight() * 2);
+            k.controlType = 1;
+            k.style = 4;
+            safeThis->panelState.initialized = true;
+            safeThis->knobWidgets[safeThis->selectedKnobIndex]->setState(k);
+            safeThis->syncInspectorFromSelectedKnob();
+            if (safeThis->onStateChanged) safeThis->onStateChanged();
+        }
     });
 }
 

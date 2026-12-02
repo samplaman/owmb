@@ -8,6 +8,7 @@
 #endif
 
 #include "PluginState.h"
+#include <map>
 
 namespace openwav
 {
@@ -30,7 +31,8 @@ public:
         const SampleMapState& state,
         const std::vector<ResolvedZoneAsset>& resolvedZones,
         const juce::String& presetTitle,
-        const juce::String& relativeBgImagePath = {});
+        const juce::String& relativeBgImagePath = {},
+        const std::map<juce::String, juce::String>& relativeKnobFilmstrips = {});
 
     // Export a standalone .dspreset XML file plus a companion Samples/ folder containing all mapped audio files.
     static bool exportPresetWithSamples(

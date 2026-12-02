@@ -1201,6 +1201,7 @@ PerformanceRackState PerformanceComponent::getState() const
     {
         if (!fx) continue;
         RackEffectState res;
+        res.instanceId = fx->getId();
         res.effectType = static_cast<int>(fx->getType());
         res.enabled = !fx->getBypassed();
         if (auto scriptFx = std::dynamic_pointer_cast<RackScriptDSP>(fx))
@@ -1229,6 +1230,8 @@ void PerformanceComponent::setState(const PerformanceRackState& state)
         auto fx = rack.addEffect(static_cast<PerformanceEffectType>(es.effectType));
         if (fx)
         {
+            if (es.instanceId.isNotEmpty())
+                fx->setId(es.instanceId);
             fx->setBypassed(!es.enabled);
             if (auto scriptFx = std::dynamic_pointer_cast<RackScriptDSP>(fx))
             {

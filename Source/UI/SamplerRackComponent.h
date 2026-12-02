@@ -141,6 +141,7 @@ public:
     std::function<void(int slotIndex, const SamplerRackSlotState& slot)> onActiveSlotSyncedFromRack;
     std::function<void(int activeSlotIndex, const SamplerRackSlotState* activeSlot)> onActiveSlotContextChanged;
     std::function<void()> onOpenMixerRequested;
+    std::function<void()> onPresetRackEffectsApplied;
     std::function<void()> onStateChanged;
 
 private:
