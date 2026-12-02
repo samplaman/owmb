@@ -384,7 +384,7 @@ std::unique_ptr<juce::XmlElement> DecentSamplerFormat::buildPresetXml(
     const bool hasDsRefCanvas = (state.instrument.dsCanvasWidth >= 200 && state.instrument.dsCanvasHeight >= 120);
     const int exportW = hasDsRefCanvas ? state.instrument.dsCanvasWidth : 812;
     const int refFaceplateH = hasDsRefCanvas ? state.instrument.dsCanvasHeight : 375;
-    const int exportH = (hasDsRefCanvas && state.instrument.dsSourceFullHeight > refFaceplateH)
+    const int exportH = (hasDsRefCanvas && state.instrument.dsSourceFullHeight > 0)
         ? state.instrument.dsSourceFullHeight
         : refFaceplateH;
 
@@ -1734,6 +1734,7 @@ bool DecentSamplerFormat::parseFile(
         parsed.instrument.dsCanvasWidth = juce::roundToInt(uiW);
         parsed.instrument.dsCanvasHeight = juce::roundToInt(uiH);
         parsed.instrument.dsSourceFullHeight = juce::roundToInt(uiH);
+        parsed.instrument.dsBgMode = uiXml->getStringAttribute("bgMode", "top_left").trim().toLowerCase();
         parsed.instrument.backgroundFitMode = 1; // Contain (1:1 aspect alignment with DS controls & artwork)
         parsed.instrument.backgroundDim = 0.0f;  // Show DS preset artwork at full clarity
 
@@ -1818,16 +1819,6 @@ bool DecentSamplerFormat::parseFile(
             if (k.label.isEmpty())
                 k.label = "Control " + juce::String(parsed.instrument.knobs.size() + 1);
 
-            const int wPx = juce::jlimit(18, 320, kn.getIntAttribute("width", 72));
-            const int hPx = juce::jlimit(18, 320, kn.getIntAttribute("height", isLabeledKnobTag ? (wPx + 20) : wPx));
-            const double xPx = kn.getDoubleAttribute("x", uiW * 0.5 - wPx * 0.5);
-            const double yPx = kn.getDoubleAttribute("y", uiH * 0.35 - hPx * 0.5);
-
-            k.sizePx = juce::jlimit(28, 180, std::min(wPx, hPx));
-            k.widthPx = wPx;
-            k.heightPx = hPx;
-            rawKnobRects.push_back({ xPx, yPx, static_cast<double>(wPx), static_cast<double>(hPx) });
-
             // Custom Filmstrip Image (customSkinImage / custom_skin_vertical_drag / custom_skin_horizontal_drag)
             const juce::String skinRel = kn.getStringAttribute("customSkinImage", kn.getStringAttribute("image"));
             if (skinRel.isNotEmpty())
@@ -1844,6 +1835,21 @@ bool DecentSamplerFormat::parseFile(
                     anyKnobHasCustomSkin = true;
                 }
             }
+
+            const int wPx = juce::jlimit(18, 320, kn.getIntAttribute("width", 72));
+            int hPx = juce::jlimit(18, 320, kn.getIntAttribute("height", isLabeledKnobTag ? (wPx + 20) : wPx));
+            // When a custom filmstrip <labeled-knob> sets height == width (e.g. 80x80), keep the full 80x80 dial
+            // anchored at (x, y) over its painted shadow on bgImage and extend the 20px caption band underneath.
+            if (k.controlType == 1 && k.showLabel && hPx < wPx + 16)
+                hPx = juce::jlimit(18, 340, wPx + 20);
+
+            const double xPx = kn.getDoubleAttribute("x", uiW * 0.5 - wPx * 0.5);
+            const double yPx = kn.getDoubleAttribute("y", uiH * 0.35 - hPx * 0.5);
+
+            k.sizePx = juce::jlimit(28, 180, std::min(wPx, hPx));
+            k.widthPx = wPx;
+            k.heightPx = hPx;
+            rawKnobRects.push_back({ xPx, yPx, static_cast<double>(wPx), static_cast<double>(hPx) });
 
             if (k.controlType != 1)
             {
@@ -2121,10 +2127,10 @@ bool DecentSamplerFormat::parseFile(
                 parseUiContainer(*child);
         }
 
-        // ── Map DecentSampler <ui>/<tab> coordinates onto the DS canvas with unconditional DS header offset ──
-        // 1. In DecentSampler, bgImage starts at y = 0 of the window (behind DS's ~32px translucent top header bar),
-        //    while ALL controls/labels/images on <tab> sit offset downward by the DS header height (~32px),
-        //    and the bottom ~110px of a standard 812x375 <ui> is occupied by DS's virtual piano keyboard.
+        // ── Map DecentSampler <ui>/<tab> coordinates onto the DS canvas with unified 32px DS header band ──
+        // Layout on OWMB's DS canvas (totalCanvasH = kDsCanvasHeaderPx + faceplateUiH):
+        //   y = 0 .. 32                    : DS Header Bar (Instrument title + Preset < > switcher)
+        //   y = 32 .. (32 + faceplateUiH)  : BOTH bgImage (0, 0) AND <tab> controls (0, 0) share (0, 32) at exact 1:1 DS scale!
         constexpr double kDsCanvasHeaderPx = 32.0;
         constexpr double kDsBottomKeyboardPx = 110.0;
 
@@ -2136,25 +2142,24 @@ bool DecentSamplerFormat::parseFile(
         for (const auto& r : rawLabelRects)
             maxLabelBottom = std::max(maxLabelBottom, r.y + r.h);
 
-        const double maxContentBottomWithHeader = std::max(maxControlBottom, maxLabelBottom) + kDsCanvasHeaderPx;
+        const double maxRawContentBottom = std::max(maxControlBottom, maxLabelBottom);
 
-        double visibleUiH = uiH;
+        double faceplateUiH = uiH;
         if (uiH >= 320.0 && (rawKnobRects.empty() || maxControlBottom <= uiH - 95.0))
         {
-            visibleUiH = std::max(140.0, uiH - kDsBottomKeyboardPx);
-            if (maxContentBottomWithHeader + 4.0 > visibleUiH)
-                visibleUiH = std::min(uiH, maxContentBottomWithHeader + 4.0);
+            faceplateUiH = std::max(140.0, uiH - kDsBottomKeyboardPx);
+            if (maxRawContentBottom + 4.0 > faceplateUiH)
+                faceplateUiH = std::min(uiH, maxRawContentBottom + 4.0);
         }
-        else if (maxContentBottomWithHeader + 4.0 > visibleUiH)
+        else if (maxRawContentBottom + 4.0 > faceplateUiH)
         {
-            visibleUiH = maxContentBottomWithHeader + 4.0;
+            faceplateUiH = maxRawContentBottom + 4.0;
         }
 
-        parsed.instrument.dsCanvasHeight = juce::roundToInt(visibleUiH);
+        const double totalCanvasH = faceplateUiH + kDsCanvasHeaderPx;
+        parsed.instrument.dsCanvasHeight = juce::roundToInt(totalCanvasH);
         parsed.instrument.dsSourceFullHeight = juce::roundToInt(uiH);
 
-        // 2. Offset ALL controls (rotary knobs, custom filmstrip knobs, sliders, buttons, labels, and <tab> images)
-        //    downward by kDsCanvasHeaderPx on the DS canvas!
         const double controlYOffsetPx = kDsCanvasHeaderPx;
 
         for (size_t i = 0; i < parsed.instrument.knobs.size() && i < rawKnobRects.size(); ++i)
@@ -2162,22 +2167,22 @@ bool DecentSamplerFormat::parseFile(
             auto& k = parsed.instrument.knobs[i];
             const auto& r = rawKnobRects[i];
             const double shiftedY = juce::jlimit(kDsCanvasHeaderPx,
-                                                 std::max(kDsCanvasHeaderPx, visibleUiH - r.h),
+                                                 std::max(kDsCanvasHeaderPx, totalCanvasH - r.h),
                                                  r.y + controlYOffsetPx);
             k.xNorm = juce::jlimit(0.02f, 0.98f, static_cast<float>((r.x + r.w * 0.5) / uiW));
-            k.yNorm = juce::jlimit(0.02f, 0.98f, static_cast<float>((shiftedY + r.h * 0.5) / visibleUiH));
+            k.yNorm = juce::jlimit(0.02f, 0.98f, static_cast<float>((shiftedY + r.h * 0.5) / totalCanvasH));
         }
 
         for (size_t i = 0; i < parsed.instrument.decorLabels.size() && i < rawLabelRects.size(); ++i)
         {
             auto& d = parsed.instrument.decorLabels[i];
             const auto& r = rawLabelRects[i];
-            const double maxLblY = std::max(kDsCanvasHeaderPx, visibleUiH - r.h);
+            const double maxLblY = std::max(kDsCanvasHeaderPx, totalCanvasH - r.h);
             const double shiftedY = juce::jlimit(kDsCanvasHeaderPx, maxLblY, r.y + controlYOffsetPx);
             d.xNorm = juce::jlimit(0.0f, 1.0f, static_cast<float>(r.x / uiW));
-            d.yNorm = juce::jlimit(0.0f, 1.0f, static_cast<float>(shiftedY / visibleUiH));
+            d.yNorm = juce::jlimit(0.0f, 1.0f, static_cast<float>(shiftedY / totalCanvasH));
             d.wNorm = juce::jlimit(0.02f, 1.0f, static_cast<float>(r.w / uiW));
-            d.hNorm = juce::jlimit(0.02f, 1.0f, static_cast<float>(r.h / visibleUiH));
+            d.hNorm = juce::jlimit(0.02f, 1.0f, static_cast<float>(r.h / totalCanvasH));
         }
 
         for (size_t i = 0; i < parsed.instrument.decorImages.size() && i < rawImageRects.size(); ++i)
@@ -2185,12 +2190,12 @@ bool DecentSamplerFormat::parseFile(
             auto& d = parsed.instrument.decorImages[i];
             const auto& r = rawImageRects[i];
             const double shiftedY = juce::jlimit(kDsCanvasHeaderPx,
-                                                 std::max(kDsCanvasHeaderPx, visibleUiH - 8.0),
+                                                 std::max(kDsCanvasHeaderPx, totalCanvasH - 8.0),
                                                  r.y + controlYOffsetPx);
             d.xNorm = juce::jlimit(0.0f, 1.0f, static_cast<float>(r.x / uiW));
-            d.yNorm = juce::jlimit(0.0f, 1.0f, static_cast<float>(shiftedY / visibleUiH));
+            d.yNorm = juce::jlimit(0.0f, 1.0f, static_cast<float>(shiftedY / totalCanvasH));
             d.wNorm = juce::jlimit(0.01f, 1.0f, static_cast<float>(r.w / uiW));
-            d.hNorm = juce::jlimit(0.01f, 1.0f, static_cast<float>(std::max(4.0, std::min(r.h, visibleUiH - shiftedY)) / visibleUiH));
+            d.hNorm = juce::jlimit(0.01f, 1.0f, static_cast<float>(std::max(4.0, std::min(r.h, totalCanvasH - shiftedY)) / totalCanvasH));
         }
     }
 

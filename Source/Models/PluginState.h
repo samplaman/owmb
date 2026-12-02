@@ -740,6 +740,7 @@ struct InstrumentPanelState
     int dsCanvasWidth { 0 };
     int dsCanvasHeight { 0 };
     int dsSourceFullHeight { 0 }; // Full <ui height="..."> before cropping DS bottom keyboard strip
+    juce::String dsBgMode { "top_left" };
     bool initialized { false };
     juce::StringArray bundledPresetPaths;
     int activeBundledPresetIndex { 0 };
@@ -792,6 +793,7 @@ struct InstrumentPanelState
         obj->setProperty("dsCanvasWidth", dsCanvasWidth);
         obj->setProperty("dsCanvasHeight", dsCanvasHeight);
         obj->setProperty("dsSourceFullHeight", dsSourceFullHeight);
+        obj->setProperty("dsBgMode", dsBgMode);
         obj->setProperty("initialized", true);
         obj->setProperty("activeBundledPresetIndex", activeBundledPresetIndex);
         if (!bundledPresetPaths.isEmpty())
@@ -833,6 +835,7 @@ struct InstrumentPanelState
         if (obj->hasProperty("dsCanvasWidth")) inst.dsCanvasWidth = static_cast<int>(obj->getProperty("dsCanvasWidth"));
         if (obj->hasProperty("dsCanvasHeight")) inst.dsCanvasHeight = static_cast<int>(obj->getProperty("dsCanvasHeight"));
         if (obj->hasProperty("dsSourceFullHeight")) inst.dsSourceFullHeight = static_cast<int>(obj->getProperty("dsSourceFullHeight"));
+        if (obj->hasProperty("dsBgMode")) inst.dsBgMode = obj->getProperty("dsBgMode").toString();
         if (obj->hasProperty("initialized")) inst.initialized = static_cast<bool>(obj->getProperty("initialized"));
         if (obj->hasProperty("activeBundledPresetIndex")) inst.activeBundledPresetIndex = static_cast<int>(obj->getProperty("activeBundledPresetIndex"));
         if (obj->hasProperty("bundledPresetPaths") && obj->getProperty("bundledPresetPaths").isArray())
@@ -874,6 +877,7 @@ struct InstrumentPanelState
         xml->setAttribute("dsCanvasWidth", dsCanvasWidth);
         xml->setAttribute("dsCanvasHeight", dsCanvasHeight);
         xml->setAttribute("dsSourceFullHeight", dsSourceFullHeight);
+        xml->setAttribute("dsBgMode", dsBgMode);
         xml->setAttribute("activeBundledPresetIndex", activeBundledPresetIndex);
         xml->setAttribute("initialized", 1);
         for (const auto& bp : bundledPresetPaths)
@@ -901,6 +905,7 @@ struct InstrumentPanelState
         inst.dsCanvasWidth = xml.getIntAttribute("dsCanvasWidth", 0);
         inst.dsCanvasHeight = xml.getIntAttribute("dsCanvasHeight", 0);
         inst.dsSourceFullHeight = xml.getIntAttribute("dsSourceFullHeight", 0);
+        inst.dsBgMode = xml.getStringAttribute("dsBgMode", "top_left");
         inst.activeBundledPresetIndex = xml.getIntAttribute("activeBundledPresetIndex", 0);
         inst.initialized = true;
         for (auto* child : xml.getChildIterator())
