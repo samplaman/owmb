@@ -68,6 +68,7 @@ private:
     juce::TextButton foldBtn { "Collapse Unit" };
     juce::Label slotIndexLabel;
     juce::Label nameEditor;
+    juce::ComboBox bundledPresetCombo;
     juce::Rectangle<int> zoneBadgeBounds;
     juce::ComboBox midiChannelCombo;
     juce::ComboBox outputBusCombo;
@@ -132,6 +133,7 @@ public:
     void moveSlot(int fromIdx, int toIdx);
     void removeSlot(int index);
     void loadMapFileIntoSlot(int index);
+    void switchSlotBundledPreset(int index, int presetIndex);
     void openSlotInSampleMapEditor(int index);
     int countLayeredPeersForSlot(int index) const;
     juce::String getOutputBusLabel(int busIdx) const;
@@ -140,6 +142,8 @@ public:
     std::function<void(int slotIndex, const SamplerRackSlotState& slot)> onEditSlotInSampleMapRequested;
     std::function<void(int slotIndex, const SamplerRackSlotState& slot)> onActiveSlotSyncedFromRack;
     std::function<void(int activeSlotIndex, const SamplerRackSlotState* activeSlot)> onActiveSlotContextChanged;
+    std::function<void(int removedIndex, const SamplerRackSlotState& removedSlot, bool wasActiveEditSlot, bool rackNowEmpty)> onSlotRemoved;
+    std::function<void(bool anyHadPresetRackEffects)> onAllSlotsCleared;
     std::function<void()> onOpenMixerRequested;
     std::function<void()> onPresetRackEffectsApplied;
     std::function<void()> onStateChanged;

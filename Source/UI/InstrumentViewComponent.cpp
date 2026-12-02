@@ -664,6 +664,32 @@ InstrumentViewComponent::InstrumentViewComponent(AudioEngine& engine)
     };
     addAndMakeVisible(bgFitCombo);
 
+    prevPresetButton.setTooltip("Load previous preset in this DecentSampler / ZIP instrument bundle");
+    prevPresetButton.onClick = [this] {
+        const int n = panelState.bundledPresetPaths.size();
+        if (n > 1)
+            selectBundledPresetByIndex((panelState.activeBundledPresetIndex - 1 + n) % n);
+    };
+    addChildComponent(prevPresetButton);
+
+    bundledPresetCombo.setTooltip("Switch between presets included in this DecentSampler / ZIP instrument bundle");
+    bundledPresetCombo.onChange = [this] {
+        if (isSyncingBundledPresets)
+            return;
+        const int idx = bundledPresetCombo.getSelectedId() - 1;
+        if (idx >= 0 && idx < panelState.bundledPresetPaths.size() && idx != panelState.activeBundledPresetIndex)
+            selectBundledPresetByIndex(idx);
+    };
+    addChildComponent(bundledPresetCombo);
+
+    nextPresetButton.setTooltip("Load next preset in this DecentSampler / ZIP instrument bundle");
+    nextPresetButton.onClick = [this] {
+        const int n = panelState.bundledPresetPaths.size();
+        if (n > 1)
+            selectBundledPresetByIndex((panelState.activeBundledPresetIndex + 1) % n);
+    };
+    addChildComponent(nextPresetButton);
+
     fxRackButton.setTooltip("Open the Performance Effects Rack");
     fxRackButton.onClick = [this] {
         if (onOpenFxRackRequested)
@@ -924,10 +950,66 @@ void InstrumentViewComponent::setState(const InstrumentPanelState& state)
     loadBackgroundImageFromPath(panelState.backgroundImagePath);
     selectedKnobIndex = (editMode && !panelState.knobs.empty()) ? 0 : -1;
     rebuildKnobsFromState();
+    syncBundledPresetControls();
     syncInspectorFromSelectedKnob();
     updateToolbarVisibility();
     resized();
     repaint();
+}
+
+void InstrumentViewComponent::clearGui()
+{
+    panelState = InstrumentPanelState {};
+    panelState.initialized = true; // Keep empty rather than auto-spawning default starter knobs
+    editMode = false;
+    editLayoutButton.setToggleState(false, juce::dontSendNotification);
+    selectedKnobIndex = -1;
+    bgImage = juce::Image();
+
+    instrumentTitleLabel.setText(panelState.instrumentName, juce::dontSendNotification);
+    bgDimSlider.setValue(panelState.backgroundDim, juce::dontSendNotification);
+    bgFitCombo.setSelectedId(juce::jlimit(0, 2, panelState.backgroundFitMode) + 1, juce::dontSendNotification);
+    knobWidgets.clear();
+    macroRows.clear();
+    syncBundledPresetControls();
+    syncInspectorFromSelectedKnob();
+    updateToolbarVisibility();
+    resized();
+    repaint();
+}
+
+void InstrumentViewComponent::syncBundledPresetControls()
+{
+    isSyncingBundledPresets = true;
+    bundledPresetCombo.clear(juce::dontSendNotification);
+    const int n = panelState.bundledPresetPaths.size();
+    if (n > 1)
+    {
+        panelState.activeBundledPresetIndex = juce::jlimit(0, n - 1, panelState.activeBundledPresetIndex);
+        for (int i = 0; i < n; ++i)
+        {
+            juce::File pf(panelState.bundledPresetPaths[i]);
+            juce::String label = juce::String(i + 1) + "/" + juce::String(n) + ": " + pf.getFileNameWithoutExtension();
+            bundledPresetCombo.addItem(label, i + 1);
+        }
+        bundledPresetCombo.setSelectedId(panelState.activeBundledPresetIndex + 1, juce::dontSendNotification);
+    }
+    isSyncingBundledPresets = false;
+}
+
+void InstrumentViewComponent::selectBundledPresetByIndex(int newIndex)
+{
+    const int n = panelState.bundledPresetPaths.size();
+    if (newIndex < 0 || newIndex >= n)
+        return;
+    juce::File pf(panelState.bundledPresetPaths[newIndex]);
+    if (!pf.existsAsFile())
+        return;
+
+    panelState.activeBundledPresetIndex = newIndex;
+    syncBundledPresetControls();
+    if (onBundledPresetSelected)
+        onBundledPresetSelected(newIndex, pf);
 }
 
 void InstrumentViewComponent::applyAllMacros()
@@ -1171,6 +1253,21 @@ void InstrumentViewComponent::resized()
     fxRackButton.setBounds(top.removeFromRight(76));
     top.removeFromRight(6);
 
+    const bool hasMultiPresets = (panelState.bundledPresetPaths.size() > 1);
+    const bool hasDsCanvas = (panelState.dsCanvasWidth >= 200 && panelState.dsCanvasHeight >= 120);
+    const bool placePresetsOnDsHeader = (hasMultiPresets && hasDsCanvas && !editMode);
+
+    if (hasMultiPresets && !placePresetsOnDsHeader && top.getWidth() > 380)
+    {
+        nextPresetButton.setBounds(top.removeFromRight(24));
+        top.removeFromRight(3);
+        const int comboW = juce::jlimit(130, 220, top.getWidth() / 3);
+        bundledPresetCombo.setBounds(top.removeFromRight(comboW));
+        top.removeFromRight(3);
+        prevPresetButton.setBounds(top.removeFromRight(24));
+        top.removeFromRight(8);
+    }
+
     instrumentTitleLabel.setBounds(top.removeFromLeft(165));
     top.removeFromLeft(6);
     editLayoutButton.setBounds(top.removeFromLeft(88));
@@ -1196,6 +1293,27 @@ void InstrumentViewComponent::resized()
             bgDimLabel.setBounds(top.removeFromLeft(30));
             bgDimSlider.setBounds(top.removeFromLeft(std::min(75, top.getWidth())));
         }
+    }
+
+    if (placePresetsOnDsHeader)
+    {
+        auto panelRect = getActivePanelBounds();
+        const float dsHeaderH = std::max(22.0f, panelRect.getHeight() * (32.0f / static_cast<float>(panelState.dsCanvasHeight)));
+        auto hdr = juce::Rectangle<int>(juce::roundToInt(panelRect.getX()),
+                                        juce::roundToInt(panelRect.getY()),
+                                        juce::roundToInt(panelRect.getWidth()),
+                                        juce::roundToInt(dsHeaderH)).reduced(8, 3);
+        const int btnH = juce::jlimit(18, 24, hdr.getHeight());
+        auto rightHdr = hdr.removeFromRight(std::min(hdr.getWidth() - 120, 290)).withSizeKeepingCentre(
+            std::min(hdr.getWidth() - 120, 290), btnH);
+        nextPresetButton.setBounds(rightHdr.removeFromRight(24));
+        rightHdr.removeFromRight(3);
+        prevPresetButton.setBounds(rightHdr.removeFromLeft(24));
+        rightHdr.removeFromLeft(3);
+        bundledPresetCombo.setBounds(rightHdr);
+        prevPresetButton.toFront(false);
+        bundledPresetCombo.toFront(false);
+        nextPresetButton.toFront(false);
     }
 
     layoutKnobs();
@@ -1297,6 +1415,11 @@ void InstrumentViewComponent::updateToolbarVisibility()
     bgFitCombo.setVisible(hasBg);
     bgDimLabel.setVisible(hasBg);
     bgDimSlider.setVisible(hasBg);
+
+    const bool hasMultiPresets = (panelState.bundledPresetPaths.size() > 1);
+    prevPresetButton.setVisible(hasMultiPresets);
+    bundledPresetCombo.setVisible(hasMultiPresets);
+    nextPresetButton.setVisible(hasMultiPresets);
 
     bool hasSel = editMode && (selectedKnobIndex >= 0 && selectedKnobIndex < static_cast<int>(panelState.knobs.size()));
     inspectorHeaderLabel.setVisible(editMode);

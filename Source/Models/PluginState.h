@@ -741,6 +741,8 @@ struct InstrumentPanelState
     int dsCanvasHeight { 0 };
     int dsSourceFullHeight { 0 }; // Full <ui height="..."> before cropping DS bottom keyboard strip
     bool initialized { false };
+    juce::StringArray bundledPresetPaths;
+    int activeBundledPresetIndex { 0 };
     std::vector<InstrumentKnobState> knobs;
     std::vector<InstrumentDecorLabelState> decorLabels;
     std::vector<InstrumentDecorImageState> decorImages;
@@ -791,6 +793,14 @@ struct InstrumentPanelState
         obj->setProperty("dsCanvasHeight", dsCanvasHeight);
         obj->setProperty("dsSourceFullHeight", dsSourceFullHeight);
         obj->setProperty("initialized", true);
+        obj->setProperty("activeBundledPresetIndex", activeBundledPresetIndex);
+        if (!bundledPresetPaths.isEmpty())
+        {
+            juce::Array<juce::var> presetArr;
+            for (const auto& p : bundledPresetPaths)
+                presetArr.add(p);
+            obj->setProperty("bundledPresetPaths", presetArr);
+        }
         juce::Array<juce::var> knobArr;
         for (const auto& k : knobs)
             knobArr.add(k.toVar());
@@ -824,6 +834,16 @@ struct InstrumentPanelState
         if (obj->hasProperty("dsCanvasHeight")) inst.dsCanvasHeight = static_cast<int>(obj->getProperty("dsCanvasHeight"));
         if (obj->hasProperty("dsSourceFullHeight")) inst.dsSourceFullHeight = static_cast<int>(obj->getProperty("dsSourceFullHeight"));
         if (obj->hasProperty("initialized")) inst.initialized = static_cast<bool>(obj->getProperty("initialized"));
+        if (obj->hasProperty("activeBundledPresetIndex")) inst.activeBundledPresetIndex = static_cast<int>(obj->getProperty("activeBundledPresetIndex"));
+        if (obj->hasProperty("bundledPresetPaths") && obj->getProperty("bundledPresetPaths").isArray())
+        {
+            for (const auto& pv : *obj->getProperty("bundledPresetPaths").getArray())
+            {
+                auto s = pv.toString();
+                if (s.isNotEmpty())
+                    inst.bundledPresetPaths.add(s);
+            }
+        }
         if (obj->hasProperty("knobs") && obj->getProperty("knobs").isArray())
         {
             inst.initialized = true;
@@ -854,7 +874,13 @@ struct InstrumentPanelState
         xml->setAttribute("dsCanvasWidth", dsCanvasWidth);
         xml->setAttribute("dsCanvasHeight", dsCanvasHeight);
         xml->setAttribute("dsSourceFullHeight", dsSourceFullHeight);
+        xml->setAttribute("activeBundledPresetIndex", activeBundledPresetIndex);
         xml->setAttribute("initialized", 1);
+        for (const auto& bp : bundledPresetPaths)
+        {
+            auto* pe = xml->createNewChildElement("BundledPreset");
+            pe->setAttribute("path", bp);
+        }
         for (const auto& k : knobs)
             xml->addChildElement(k.toXml().release());
         for (const auto& l : decorLabels)
@@ -875,6 +901,7 @@ struct InstrumentPanelState
         inst.dsCanvasWidth = xml.getIntAttribute("dsCanvasWidth", 0);
         inst.dsCanvasHeight = xml.getIntAttribute("dsCanvasHeight", 0);
         inst.dsSourceFullHeight = xml.getIntAttribute("dsSourceFullHeight", 0);
+        inst.activeBundledPresetIndex = xml.getIntAttribute("activeBundledPresetIndex", 0);
         inst.initialized = true;
         for (auto* child : xml.getChildIterator())
         {
@@ -884,6 +911,12 @@ struct InstrumentPanelState
                 inst.decorLabels.push_back(InstrumentDecorLabelState::fromXml(*child));
             else if (child->hasTagName("DecorImage"))
                 inst.decorImages.push_back(InstrumentDecorImageState::fromXml(*child));
+            else if (child->hasTagName("BundledPreset"))
+            {
+                auto bp = child->getStringAttribute("path");
+                if (bp.isNotEmpty())
+                    inst.bundledPresetPaths.add(bp);
+            }
         }
         return inst;
     }

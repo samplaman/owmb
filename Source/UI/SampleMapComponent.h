@@ -156,6 +156,7 @@ public:
     void sliceFileToZones(const juce::File& audioFile, const juce::AudioBuffer<float>& buffer, double sampleRate, const std::vector<double>& sliceRatios);
     void deleteSelectedZones();
     void clearAllZones();
+    void clearSampleMapAndGui(bool notifyStateChanged = false);
     void autoMapByPitch();
     void autoMapChromatic();
     void autoMapVelocityLayers();
@@ -169,6 +170,7 @@ public:
     void loadSampleMapFromUrlDialog();
     void downloadAndImportInstrument(const juce::String& urlOrRepo);
     bool loadSampleMapFile(const juce::File& file);
+    bool switchBundledPreset(int presetIndex, const juce::File& presetFile);
     static bool parseSampleMapFromFile(const juce::File& file, SampleMapState& outState, juce::String& outError);
     static void applyPresetRackEffectsToEngine(const SampleMapState& state, AudioEngine& engine);
 

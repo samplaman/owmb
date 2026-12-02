@@ -75,12 +75,14 @@ public:
 
     InstrumentPanelState getState() const;
     void setState(const InstrumentPanelState& state);
+    void clearGui();
     void applyAllMacros();
     void syncKnobsFromBackend();
 
     std::function<void()> onStateChanged;
     std::function<void()> onOpenFxRackRequested;
     std::function<void(const juce::String& paramId, float normalizedValue)> onSamplerParamMacroChanged;
+    std::function<void(int presetIndex, const juce::File& presetFile)> onBundledPresetSelected;
 
 private:
     class MacroTargetRow : public juce::Component
@@ -124,6 +126,8 @@ private:
     void chooseKnobFilmstripImage();
     void loadBackgroundImageFromPath(const juce::String& path);
     void syncInspectorFromSelectedKnob();
+    void syncBundledPresetControls();
+    void selectBundledPresetByIndex(int newIndex);
     void rebuildMacroRows();
     void updateToolbarVisibility();
     void timerCallback() override;
@@ -149,6 +153,10 @@ private:
     juce::Label bgDimLabel { {}, "Dim:" };
     juce::Slider bgDimSlider;
     juce::ComboBox bgFitCombo;
+    juce::TextButton prevPresetButton { "<" };
+    juce::ComboBox bundledPresetCombo;
+    juce::TextButton nextPresetButton { ">" };
+    bool isSyncingBundledPresets { false };
     juce::TextButton fxRackButton { "FX Rack" };
 
     // Right-side Knob Placement & Effect Bindings Editor (visible in Edit Mode)

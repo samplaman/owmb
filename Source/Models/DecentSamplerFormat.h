@@ -54,6 +54,11 @@ public:
         SampleMapState& outState,
         juce::String& outError);
 
+    // Discover all valid .dspreset files belonging to the same extracted bundle (.zip / .dslibrary) or sibling Presets folder.
+    static juce::Array<juce::File> discoverBundlePresets(
+        const juce::File& activePresetFile,
+        const juce::File& explicitRootDir = {});
+
     static bool isDecentSamplerXml(const juce::XmlElement& root);
 };
 

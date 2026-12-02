@@ -1208,6 +1208,83 @@ bool DecentSamplerFormat::exportDsLibrary(
     return true;
 }
 
+juce::Array<juce::File> DecentSamplerFormat::discoverBundlePresets(
+    const juce::File& activePresetFile,
+    const juce::File& explicitRootDir)
+{
+    auto isValidPresetCandidate = [](const juce::File& f) -> bool
+    {
+        if (!f.existsAsFile())
+            return false;
+        const juce::String fn = f.getFileName();
+        if (fn.startsWith("._") || fn.startsWith("."))
+            return false;
+        const juce::String full = f.getFullPathName();
+        if (full.contains("__MACOSX"))
+            return false;
+        return true;
+    };
+
+    juce::File searchRoot = explicitRootDir;
+    bool recursive = searchRoot.isDirectory();
+
+    if (!searchRoot.isDirectory() && activePresetFile.existsAsFile())
+    {
+        const juce::File importedMapsRoot = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                                                .getChildFile("OpenWav")
+                                                .getChildFile("ImportedMaps");
+        if (activePresetFile.isAChildOf(importedMapsRoot))
+        {
+            juce::File cur = activePresetFile.getParentDirectory();
+            while (cur.getParentDirectory() != importedMapsRoot && cur != importedMapsRoot && cur.getParentDirectory() != cur)
+                cur = cur.getParentDirectory();
+            if (cur.getParentDirectory() == importedMapsRoot && cur.isDirectory())
+            {
+                searchRoot = cur;
+                recursive = true;
+            }
+        }
+
+        if (!searchRoot.isDirectory())
+        {
+            juce::File parent = activePresetFile.getParentDirectory();
+            if (parent.getFileName().equalsIgnoreCase("Presets")
+                || parent.getFileName().equalsIgnoreCase("Patches")
+                || parent.getParentDirectory().getChildFile("Samples").isDirectory())
+            {
+                searchRoot = parent;
+                recursive = true;
+            }
+            else
+            {
+                searchRoot = parent;
+                recursive = false;
+            }
+        }
+    }
+
+    juce::Array<juce::File> result;
+    if (!searchRoot.isDirectory())
+        return result;
+
+    juce::Array<juce::File> raw;
+    searchRoot.findChildFiles(raw, juce::File::findFiles, recursive, "*.dspreset");
+    for (const auto& f : raw)
+    {
+        if (isValidPresetCandidate(f))
+            result.addIfNotAlreadyThere(f);
+    }
+
+    std::sort(result.begin(), result.end(), [](const juce::File& a, const juce::File& b) {
+        const int cmp = a.getFileNameWithoutExtension().compareNatural(b.getFileNameWithoutExtension());
+        if (cmp != 0)
+            return cmp < 0;
+        return a.getFullPathName().compareNatural(b.getFullPathName()) < 0;
+    });
+
+    return result;
+}
+
 bool DecentSamplerFormat::parseFile(
     const juce::File& file,
     SampleMapState& outState,
@@ -1226,6 +1303,7 @@ bool DecentSamplerFormat::parseFile(
                                     .getChildFile("OpenWav")
                                     .getChildFile("ImportedMaps")
                                     .getChildFile(file.getFileNameWithoutExtension());
+        extractDir.deleteRecursively();
         extractDir.createDirectory();
 
         juce::ZipFile zip(file);
@@ -1237,8 +1315,7 @@ bool DecentSamplerFormat::parseFile(
         for (int i = 0; i < zip.getNumEntries(); ++i)
             zip.uncompressEntry(i, extractDir, true);
 
-        juce::Array<juce::File> presets;
-        extractDir.findChildFiles(presets, juce::File::findFiles, true, "*.dspreset");
+        juce::Array<juce::File> presets = discoverBundlePresets({}, extractDir);
         if (presets.isEmpty())
         {
             outError = "No .dspreset file found inside .dslibrary archive.";
@@ -2191,6 +2268,20 @@ bool DecentSamplerFormat::parseFile(
     {
         outError = "No playable <sample> zones found in DecentSampler preset.";
         return false;
+    }
+
+    // Attach all sibling/bundled .dspreset variations from the same .zip / .dslibrary / Presets folder
+    const auto siblingPresets = discoverBundlePresets(file);
+    if (siblingPresets.size() > 1)
+    {
+        parsed.instrument.bundledPresetPaths.clear();
+        parsed.instrument.activeBundledPresetIndex = 0;
+        for (int i = 0; i < siblingPresets.size(); ++i)
+        {
+            parsed.instrument.bundledPresetPaths.add(siblingPresets[i].getFullPathName());
+            if (siblingPresets[i] == file)
+                parsed.instrument.activeBundledPresetIndex = i;
+        }
     }
 
     outState = std::move(parsed);

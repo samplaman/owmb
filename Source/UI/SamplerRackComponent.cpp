@@ -1,5 +1,6 @@
 #include "SamplerRackComponent.h"
 #include "SampleMapComponent.h"
+#include "ToastOverlay.h"
 #include <cmath>
 #include <algorithm>
 
@@ -85,6 +86,18 @@ SamplerRackUnitComponent::SamplerRackUnitComponent(SamplerRackComponent& ownerRa
         owner.updateSlotState(slotIdx, currentSlot, false);
     };
     addAndMakeVisible(nameEditor);
+
+    bundledPresetCombo.setTooltip("Switch between presets bundled inside this DecentSampler / ZIP instrument");
+    bundledPresetCombo.onChange = [this] {
+        if (isSyncing) return;
+        const int chosenIdx = bundledPresetCombo.getSelectedId() - 1;
+        if (chosenIdx >= 0 && chosenIdx < currentSlot.sampleMap.instrument.bundledPresetPaths.size()
+            && chosenIdx != currentSlot.sampleMap.instrument.activeBundledPresetIndex)
+        {
+            owner.switchSlotBundledPreset(slotIdx, chosenIdx);
+        }
+    };
+    addChildComponent(bundledPresetCombo);
 
     // MIDI Input Channel Selector (Omni or Ch 1..16)
     midiChannelCombo.addItem("MIDI: Omni", 1);
@@ -288,6 +301,25 @@ void SamplerRackUnitComponent::syncFromSlot(const SamplerRackSlotState& slotStat
     foldBtn.setButtonText(currentSlot.collapsed ? "Expand Unit" : "Collapse Unit");
     slotIndexLabel.setText(juce::String::formatted("#%02d", slotIdx + 1), juce::dontSendNotification);
     nameEditor.setText(currentSlot.name, juce::dontSendNotification);
+
+    bundledPresetCombo.clear(juce::dontSendNotification);
+    const auto& bundledPresets = currentSlot.sampleMap.instrument.bundledPresetPaths;
+    if (bundledPresets.size() > 1)
+    {
+        const int activePreset = juce::jlimit(0, bundledPresets.size() - 1, currentSlot.sampleMap.instrument.activeBundledPresetIndex);
+        for (int pi = 0; pi < bundledPresets.size(); ++pi)
+        {
+            juce::File pf(bundledPresets[pi]);
+            bundledPresetCombo.addItem(juce::String(pi + 1) + "/" + juce::String(bundledPresets.size())
+                                       + ": " + pf.getFileNameWithoutExtension(), pi + 1);
+        }
+        bundledPresetCombo.setSelectedId(activePreset + 1, juce::dontSendNotification);
+        bundledPresetCombo.setVisible(true);
+    }
+    else
+    {
+        bundledPresetCombo.setVisible(false);
+    }
 
     midiChannelCombo.setSelectedId(juce::jlimit(0, 16, currentSlot.midiChannel) + 1, juce::dontSendNotification);
     if (layeredPeerCount > 1)
@@ -617,6 +649,18 @@ void SamplerRackUnitComponent::resized()
         zoneBadgeBounds = {};
     }
 
+    if (currentSlot.sampleMap.instrument.bundledPresetPaths.size() > 1 && header.getWidth() >= 210)
+    {
+        bundledPresetCombo.setVisible(true);
+        const int presetW = juce::jlimit(124, 190, header.getWidth() / 2);
+        bundledPresetCombo.setBounds(header.removeFromRight(presetW).reduced(0, 3));
+        header.removeFromRight(5);
+    }
+    else
+    {
+        bundledPresetCombo.setVisible(false);
+    }
+
     nameEditor.setBounds(header.reduced(0, 4));
 
     if (currentSlot.collapsed)
@@ -702,10 +746,22 @@ SamplerRackComponent::SamplerRackComponent(OpenWavAudioProcessor& processor, Aud
     clearAllBtn.setComponentID("iconOnlyBtn");
     clearAllBtn.setTooltip("Clear all Sampler Rack instruments");
     clearAllBtn.onClick = [this] {
+        bool anyHadPresetFx = false;
+        for (const auto& sl : rackState.slots)
+        {
+            if (sl.sampleMap.hasPresetRackEffects)
+            {
+                anyHadPresetFx = true;
+                break;
+            }
+        }
+        audioEngine.stopAllZoneVoices(true);
         rackState.slots.clear();
         rackState.activeEditSlotIndex = -1;
+        audioProcessor.setSampleMapState({});
         audioProcessor.setSamplerRackState(rackState, false);
         refreshUnits();
+        if (onAllSlotsCleared) onAllSlotsCleared(anyHadPresetFx);
         if (onActiveSlotContextChanged) onActiveSlotContextChanged(-1, nullptr);
         if (onStateChanged) onStateChanged();
     };
@@ -858,9 +914,17 @@ void SamplerRackComponent::updateActiveSlotSampleMap(const SampleMapState& mapSt
     sl.sampleMap.midiChannel = sl.midiChannel;
     sl.sampleMap.outputBus = sl.outputBus;
     sl.sampleMap.triggerOnNoteOff = sl.triggerOnNoteOff;
+    if (mapState.instrument.bundledPresetPaths.size() > 1
+        && mapState.instrument.instrumentName.isNotEmpty()
+        && mapState.instrument.instrumentName != "Custom Instrument")
+    {
+        sl.name = mapState.instrument.instrumentName;
+    }
     audioProcessor.setSamplerRackState(rackState, false);
     if (isShowing())
         refreshUnits();
+    if (onActiveSlotContextChanged)
+        onActiveSlotContextChanged(rackState.activeEditSlotIndex, getActiveEditSlot());
 }
 
 bool SamplerRackComponent::updateSlotSampleMapById(const juce::String& slotId, const SampleMapState& mapState)
@@ -941,7 +1005,12 @@ bool SamplerRackComponent::createSlotFromFile(const juce::File& file)
                 onPresetRackEffectsApplied();
         }
 
-        addEmptySlot(parsed, file.getFileNameWithoutExtension());
+        const juce::String slotTitle = (parsed.instrument.bundledPresetPaths.size() > 1
+                                        && parsed.instrument.instrumentName.isNotEmpty()
+                                        && parsed.instrument.instrumentName != "Custom Instrument")
+            ? parsed.instrument.instrumentName
+            : file.getFileNameWithoutExtension();
+        addEmptySlot(parsed, slotTitle);
         return true;
     }
 
@@ -1086,6 +1155,58 @@ void SamplerRackComponent::loadMapFileIntoSlot(int index)
     });
 }
 
+void SamplerRackComponent::switchSlotBundledPreset(int index, int presetIndex)
+{
+    if (index < 0 || index >= static_cast<int>(rackState.slots.size()))
+        return;
+
+    auto& sl = rackState.slots[static_cast<size_t>(index)];
+    const juce::StringArray existingPaths = sl.sampleMap.instrument.bundledPresetPaths;
+    if (presetIndex < 0 || presetIndex >= existingPaths.size())
+        return;
+
+    const juce::File presetFile(existingPaths[presetIndex]);
+    if (!presetFile.existsAsFile())
+        return;
+
+    SampleMapState parsed;
+    juce::String err;
+    if (!SampleMapComponent::parseSampleMapFromFile(presetFile, parsed, err))
+    {
+        ToastOverlay::show(err.isNotEmpty() ? err : "Failed to load preset: " + presetFile.getFileName(), true);
+        return;
+    }
+
+    audioEngine.stopAllZoneVoices(true);
+    if (parsed.hasPresetRackEffects)
+    {
+        SampleMapComponent::applyPresetRackEffectsToEngine(parsed, audioEngine);
+        if (onPresetRackEffectsApplied)
+            onPresetRackEffectsApplied();
+    }
+
+    parsed.midiChannel = sl.midiChannel;
+    parsed.outputBus = sl.outputBus;
+    parsed.triggerOnNoteOff = sl.triggerOnNoteOff;
+    parsed.instrument.bundledPresetPaths = existingPaths;
+    parsed.instrument.activeBundledPresetIndex = presetIndex;
+
+    sl.sampleMap = parsed;
+    sl.name = presetFile.getFileNameWithoutExtension();
+
+    audioProcessor.setSamplerRackState(rackState, true);
+    refreshUnits();
+
+    if (index == rackState.activeEditSlotIndex && onActiveSlotSyncedFromRack)
+        onActiveSlotSyncedFromRack(index, sl);
+    if (onActiveSlotContextChanged)
+        onActiveSlotContextChanged(rackState.activeEditSlotIndex, getActiveEditSlot());
+    if (onStateChanged)
+        onStateChanged();
+
+    ToastOverlay::show("Slot #" + juce::String(index + 1) + " Preset: " + sl.name);
+}
+
 void SamplerRackComponent::openSlotInSampleMapEditor(int index)
 {
     if (index < 0 || index >= static_cast<int>(rackState.slots.size()))
@@ -1200,15 +1321,23 @@ void SamplerRackComponent::removeSlot(int index)
     if (index < 0 || index >= n)
         return;
 
+    const SamplerRackSlotState removedSlot = rackState.slots[static_cast<size_t>(index)];
+    const bool wasActiveEditSlot = (rackState.activeEditSlotIndex == index);
+
     audioEngine.stopAllZoneVoices(true);
     rackState.slots.erase(rackState.slots.begin() + index);
-    if (rackState.activeEditSlotIndex == index)
+    if (wasActiveEditSlot)
         rackState.activeEditSlotIndex = -1;
     else if (rackState.activeEditSlotIndex > index)
         --rackState.activeEditSlotIndex;
 
+    if (wasActiveEditSlot || rackState.slots.empty() || rackState.activeEditSlotIndex < 0)
+        audioProcessor.setSampleMapState({});
+
     audioProcessor.setSamplerRackState(rackState, false);
     refreshUnits();
+    if (onSlotRemoved)
+        onSlotRemoved(index, removedSlot, wasActiveEditSlot, rackState.slots.empty());
     if (onActiveSlotContextChanged)
         onActiveSlotContextChanged(rackState.activeEditSlotIndex, getActiveEditSlot());
     if (onStateChanged) onStateChanged();

@@ -247,6 +247,7 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
       return;
     }
     samplerRackComponent.foldSampleMapIntoRack(sampleMapComponent.getState());
+    sampleMapComponent.clearSampleMapAndGui(false);
     syncSampleMapRackContext();
     saveStateToProcessor();
     headerBar.setViewMode(ViewMode::SamplerRack);
@@ -298,6 +299,40 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
   samplerRackComponent.onActiveSlotContextChanged = [this](int /*activeIdx*/, const SamplerRackSlotState* /*activeSlot*/) {
     syncSampleMapRackContext();
   };
+  samplerRackComponent.onSlotRemoved = [this](int /*removedIdx*/,
+                                              const SamplerRackSlotState& removedSlot,
+                                              bool wasActiveEditSlot,
+                                              bool rackNowEmpty) {
+    if (wasActiveEditSlot || rackNowEmpty
+        || sampleMapComponent.getActiveRackSlotId() == removedSlot.id
+        || samplerRackComponent.getActiveEditSlot() == nullptr) {
+      sampleMapComponent.clearSampleMapAndGui(false);
+    }
+
+    if (removedSlot.sampleMap.hasPresetRackEffects) {
+      bool otherSlotHasPresetFx = false;
+      for (const auto& sl : samplerRackComponent.getState().slots) {
+        if (sl.sampleMap.hasPresetRackEffects) {
+          otherSlotHasPresetFx = true;
+          break;
+        }
+      }
+      if (!otherSlotHasPresetFx) {
+        audioProcessor.getAudioEngine().getPerformanceRack().clearEffects();
+        performanceComponent.refreshRack();
+      }
+    }
+
+    multiOutMixerComponent.refreshFromSampleMap();
+  };
+  samplerRackComponent.onAllSlotsCleared = [this](bool anyHadPresetRackEffects) {
+    sampleMapComponent.clearSampleMapAndGui(false);
+    if (anyHadPresetRackEffects) {
+      audioProcessor.getAudioEngine().getPerformanceRack().clearEffects();
+      performanceComponent.refreshRack();
+    }
+    multiOutMixerComponent.refreshFromSampleMap();
+  };
   samplerRackComponent.onOpenMixerRequested = [this] {
     headerBar.setViewMode(ViewMode::Mixer);
   };
@@ -327,6 +362,8 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
         && updatedRack.activeEditSlotIndex < static_cast<int>(updatedRack.slots.size())) {
       sampleMapComponent.setState(
           updatedRack.slots[static_cast<size_t>(updatedRack.activeEditSlotIndex)].sampleMap);
+    } else {
+      sampleMapComponent.clearSampleMapAndGui(false);
     }
     saveStateToProcessor();
   };
@@ -1678,7 +1715,7 @@ void OpenWavAudioProcessorEditor::restoreStateFromProcessor() {
   } else if (s.samplerRack.slots.empty()) {
     sampleMapComponent.setState(s.sampleMap);
   } else {
-    sampleMapComponent.setState({});
+    sampleMapComponent.clearSampleMapAndGui(false);
   }
   performanceComponent.setState(s.performance);
   multiOutMixerComponent.setState(s.mixer);

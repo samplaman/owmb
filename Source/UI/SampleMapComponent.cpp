@@ -717,6 +717,9 @@ SampleMapComponent::SampleMapComponent(AudioEngine& engine)
     instrumentView.onOpenFxRackRequested = [this] {
         if (onOpenFxRackRequested) onOpenFxRackRequested();
     };
+    instrumentView.onBundledPresetSelected = [this](int presetIdx, const juce::File& presetFile) {
+        switchBundledPreset(presetIdx, presetFile);
+    };
     instrumentView.onSamplerParamMacroChanged = [this](const juce::String& paramId, float normVal) {
         if (paramId == "attackMs")
         {
@@ -2164,16 +2167,99 @@ void SampleMapComponent::deleteSelectedZones()
     if (onStateChanged) onStateChanged();
 }
 
-void SampleMapComponent::clearAllZones()
+void SampleMapComponent::clearSampleMapAndGui(bool notifyStateChanged)
 {
+    audioEngine.stopAllZoneVoices(true);
+
+    const juce::File currentEngineFile = audioEngine.getCurrentFile();
+    bool loadedFromThisMap = audioEngine.isCurrentSampleInSampler();
+    if (!loadedFromThisMap && currentEngineFile != juce::File())
+    {
+        for (const auto& z : zones)
+        {
+            if (z.filePath.isNotEmpty() && juce::File(z.filePath) == currentEngineFile)
+            {
+                loadedFromThisMap = true;
+                break;
+            }
+        }
+    }
+    if (loadedFromThisMap)
+        audioEngine.clearMasterSample();
+
     zones.clear();
     selectedZoneIndex = -1;
     selectedZoneIndices.clear();
-    audioEngine.clearMasterSample();
+    activeMidiNotes.fill(false);
+    activeNoteVelocities.fill(-1);
+    recentHitDots.clear();
+    rrCounters.fill(0);
+    lastRandomRrGroup.fill(0);
+
+    currentHasPresetRackEffects = false;
+    currentPresetRackEffects.clear();
+
+    globalAttackMs = 5.0f;
+    globalDecayMs = 100.0f;
+    globalSustainLevel = 1.0f;
+    globalReleaseMs = 200.0f;
+    audioEngine.setSamplerReverbAmount(0.0f);
+
+    pitchTrackingSetting = true;
+    oneShotSetting = false;
+    loopingSetting = false;
+    randomLoopSetting = false;
+    triggerOnNoteOffSetting = false;
+
+    if (activeRackSlotIndex < 0)
+    {
+        audioEngine.setPitchTrackingEnabled(true);
+        audioEngine.setOneShotEnabled(false);
+        audioEngine.setLooping(false);
+        audioEngine.setRandomLoopPositionEnabled(false);
+    }
+
+    pitchTrackButton.setToggleState(true, juce::dontSendNotification);
+    pitchTrackButton.setButtonText("Pitch Track: ON");
+    oneShotButton.setToggleState(false, juce::dontSendNotification);
+    oneShotButton.setButtonText("One Shot: OFF");
+    loopButton.setToggleState(false, juce::dontSendNotification);
+    loopButton.setButtonText("Loop: OFF");
+    randomLoopButton.setToggleState(false, juce::dontSendNotification);
+    randomLoopButton.setButtonText("Rand Loop: OFF");
+    noteOffTriggerButton.setToggleState(false, juce::dontSendNotification);
+
+    roundRobinMode = 0;
+    roundRobinButton.setButtonText("RR: Cycle");
+    roundRobinButton.setTooltip("Round Robin Mode: RR: Cycle (click to cycle)");
+
+    midiChannelSetting = 0;
+    updateMidiChannelButtonText();
+    instrumentOutputBus = 0;
+    updateOutputBusButtonText();
+
+    globalVelocitySensitivity = 1.0f;
+    globalVelocityCurve = 0.0f;
+    globalVelocityCurveMode = 0;
+    globalVelocityMinFloor = 0;
+    updateVelocityCurveUI();
+
+    instrumentModeActive = false;
+    instrumentModeButton.setToggleState(false, juce::dontSendNotification);
+    instrumentView.setVisible(false);
+    instrumentView.clearGui();
+
     rebuildZoneFilterOptions();
     resized();
     repaint();
-    if (onStateChanged) onStateChanged();
+
+    if (notifyStateChanged && onStateChanged)
+        onStateChanged();
+}
+
+void SampleMapComponent::clearAllZones()
+{
+    clearSampleMapAndGui(true);
 }
 
 void SampleMapComponent::autoMapByPitch()
@@ -3016,6 +3102,7 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
                                         .getChildFile("OpenWav")
                                         .getChildFile("ImportedMaps")
                                         .getChildFile(file.getFileNameWithoutExtension());
+        importBaseDir.deleteRecursively();
         importBaseDir.createDirectory();
 
         juce::ZipFile zip(file);
@@ -3028,27 +3115,117 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
         for (int i = 0; i < zip.getNumEntries(); ++i)
             zip.uncompressEntry(i, importBaseDir, true);
 
-        juce::Array<juce::File> xmlFiles;
-        importBaseDir.findChildFiles(xmlFiles, juce::File::findFiles, true, "*.owmap;*.samplemap;*.dspreset;*.xml;*.sfz");
-        if (xmlFiles.isEmpty())
+        // If the .zip wraps one or more .dslibrary archives, unpack them into importBaseDir so all .dspresets are available
+        juce::Array<juce::File> nestedLibs;
+        importBaseDir.findChildFiles(nestedLibs, juce::File::findFiles, true, "*.dslibrary");
+        for (const auto& lib : nestedLibs)
+        {
+            if (lib.getFileName().startsWith("._") || lib.getFullPathName().contains("__MACOSX"))
+                continue;
+            juce::ZipFile innerZip(lib);
+            for (int i = 0; i < innerZip.getNumEntries(); ++i)
+                innerZip.uncompressEntry(i, importBaseDir, true);
+        }
+
+        auto isJunkEntry = [](const juce::File& f) {
+            const auto fn = f.getFileName();
+            return fn.startsWith("._") || fn.startsWith(".") || f.getFullPathName().contains("__MACOSX");
+        };
+
+        // 1. Check for all DecentSampler .dspreset files in the bundle (supports multi-preset DS ZIPs)
+        const auto dsPresets = DecentSamplerFormat::discoverBundlePresets({}, importBaseDir);
+        if (!dsPresets.isEmpty())
+        {
+            juce::File chosenDs = dsPresets.getFirst();
+            for (const auto& dp : dsPresets)
+            {
+                if (dp.getFileNameWithoutExtension().equalsIgnoreCase(file.getFileNameWithoutExtension()))
+                {
+                    chosenDs = dp;
+                    break;
+                }
+            }
+            if (!DecentSamplerFormat::parseFile(chosenDs, outState, outError))
+                return false;
+
+            if (dsPresets.size() > 1)
+            {
+                outState.instrument.bundledPresetPaths.clear();
+                outState.instrument.activeBundledPresetIndex = 0;
+                for (int i = 0; i < dsPresets.size(); ++i)
+                {
+                    outState.instrument.bundledPresetPaths.add(dsPresets[i].getFullPathName());
+                    if (dsPresets[i] == chosenDs)
+                        outState.instrument.activeBundledPresetIndex = i;
+                }
+            }
+            return true;
+        }
+
+        // 2. Check .owmap / .samplemap / .sfz / valid SampleMap XML (ignoring DSInfo.xml & macOS resource forks)
+        juce::Array<juce::File> candidateFiles;
+        importBaseDir.findChildFiles(candidateFiles, juce::File::findFiles, true, "*.owmap;*.samplemap;*.sfz;*.xml");
+        juce::Array<juce::File> sfzPresets;
+        juce::File chosenFile;
+
+        for (const auto& cf : candidateFiles)
+        {
+            if (isJunkEntry(cf) || cf.getFileName().equalsIgnoreCase("DSInfo.xml"))
+                continue;
+
+            if (cf.hasFileExtension("sfz"))
+                sfzPresets.add(cf);
+
+            if (cf.hasFileExtension("owmap") || cf.hasFileExtension("samplemap") || cf.getFileName().equalsIgnoreCase("SampleMap.xml"))
+            {
+                chosenFile = cf;
+                break;
+            }
+        }
+
+        std::sort(sfzPresets.begin(), sfzPresets.end(), [](const juce::File& a, const juce::File& b) {
+            return a.getFileNameWithoutExtension().compareNatural(b.getFileNameWithoutExtension()) < 0;
+        });
+
+        if (chosenFile == juce::File() && !sfzPresets.isEmpty())
+            chosenFile = sfzPresets.getFirst();
+
+        if (chosenFile == juce::File())
+        {
+            for (const auto& cf : candidateFiles)
+            {
+                if (isJunkEntry(cf) || cf.getFileName().equalsIgnoreCase("DSInfo.xml"))
+                    continue;
+                const auto content = cf.loadFileAsString();
+                if (content.containsIgnoreCase("<SampleMap") || content.containsIgnoreCase("<DecentSampler"))
+                {
+                    chosenFile = cf;
+                    break;
+                }
+            }
+        }
+
+        if (chosenFile == juce::File())
         {
             outError = "No SampleMap, DecentSampler preset, or SFZ found in ZIP archive.";
             return false;
         }
 
-        juce::File chosenXml = xmlFiles.getFirst();
-        for (const auto& xf : xmlFiles)
+        if (!parseSampleMapFromFile(chosenFile, outState, outError))
+            return false;
+
+        if (chosenFile.hasFileExtension("sfz") && sfzPresets.size() > 1)
         {
-            if (xf.getFileName().equalsIgnoreCase("SampleMap.xml") ||
-                xf.hasFileExtension("owmap") ||
-                xf.hasFileExtension("samplemap") ||
-                xf.getFileNameWithoutExtension().equalsIgnoreCase(file.getFileNameWithoutExtension()))
+            outState.instrument.bundledPresetPaths.clear();
+            outState.instrument.activeBundledPresetIndex = 0;
+            for (int i = 0; i < sfzPresets.size(); ++i)
             {
-                chosenXml = xf;
-                break;
+                outState.instrument.bundledPresetPaths.add(sfzPresets[i].getFullPathName());
+                if (sfzPresets[i] == chosenFile)
+                    outState.instrument.activeBundledPresetIndex = i;
             }
         }
-        return parseSampleMapFromFile(chosenXml, outState, outError);
+        return true;
     }
 
     if (auto probeXml = juce::XmlDocument::parse(file))
@@ -3150,6 +3327,49 @@ void SampleMapComponent::applyPresetRackEffectsToEngine(const SampleMapState& st
         for (size_t i = 0; i < pInfos.size() && i < es.parameters.size(); ++i)
             fx->setParameter(pInfos[i].id, es.parameters[i]);
     }
+}
+
+bool SampleMapComponent::switchBundledPreset(int presetIndex, const juce::File& presetFile)
+{
+    if (!presetFile.existsAsFile())
+        return false;
+
+    const juce::StringArray existingPaths = instrumentView.getState().bundledPresetPaths;
+    const int savedMidiCh = midiChannelSetting;
+    const int savedOutBus = instrumentOutputBus;
+    const bool savedNoteOff = triggerOnNoteOffSetting;
+
+    SampleMapState parsedState;
+    juce::String parseErr;
+    if (!parseSampleMapFromFile(presetFile, parsedState, parseErr))
+    {
+        ToastOverlay::show(parseErr.isNotEmpty() ? parseErr : "Failed to load preset: " + presetFile.getFileName(), true);
+        return false;
+    }
+
+    parsedState.midiChannel = savedMidiCh;
+    parsedState.outputBus = savedOutBus;
+    parsedState.triggerOnNoteOff = savedNoteOff;
+
+    if (existingPaths.size() > 1)
+    {
+        parsedState.instrument.bundledPresetPaths = existingPaths;
+        parsedState.instrument.activeBundledPresetIndex = juce::jlimit(0, existingPaths.size() - 1, presetIndex);
+    }
+
+    audioEngine.stopAllZoneVoices(true);
+    if (parsedState.hasPresetRackEffects)
+        applyPresetRackEffectsToEngine(parsedState, audioEngine);
+
+    setState(parsedState);
+
+    if (parsedState.hasPresetRackEffects && onPresetRackEffectsApplied)
+        onPresetRackEffectsApplied();
+    if (onStateChanged)
+        onStateChanged();
+
+    ToastOverlay::show("Preset: " + presetFile.getFileNameWithoutExtension());
+    return true;
 }
 
 bool SampleMapComponent::loadSampleMapFile(const juce::File& file)
@@ -5312,15 +5532,39 @@ void SampleMapComponent::applyResynthesizedZones(const std::vector<Resynthesized
 void SampleMapComponent::showInstrumentPresetMenu()
 {
     juce::PopupMenu menu;
+    const auto bundled = instrumentView.getState().bundledPresetPaths;
+    const int activeBundledIdx = instrumentView.getState().activeBundledPresetIndex;
+    if (bundled.size() > 1)
+    {
+        menu.addSectionHeader("Bundled Instrument Presets (" + juce::String(bundled.size()) + ")");
+        for (int i = 0; i < bundled.size(); ++i)
+        {
+            juce::File pf(bundled[i]);
+            menu.addItem(1000 + i,
+                         juce::String(i + 1) + ". " + pf.getFileNameWithoutExtension(),
+                         pf.existsAsFile(),
+                         i == activeBundledIdx);
+        }
+        menu.addSeparator();
+        menu.addSectionHeader("OWMB Envelope & Velocity Profiles");
+    }
+
     menu.addItem(1, "Piano (Pitch Track, Soft Vel, 350ms Release, 18% Reverb)");
     menu.addItem(2, "Drum Kit (One-Shot, No Pitch Track, Punchy 5% Reverb)");
     menu.addItem(3, "Synth Lead / Bass (Pitch Track, Snappy 160ms Release)");
     menu.addItem(4, "Lush Pad / Strings (Pitch Track, 180ms Attack, 900ms Release, 30% Reverb)");
 
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&instrumentPresetButton),
-        [this](int id)
+        [this, bundled](int id)
         {
             if (id <= 0) return;
+
+            if (id >= 1000 && (id - 1000) < bundled.size())
+            {
+                const int chosenIdx = id - 1000;
+                switchBundledPreset(chosenIdx, juce::File(bundled[chosenIdx]));
+                return;
+            }
 
             bool pitchTrack = true;
             bool oneShot = false;
