@@ -33,6 +33,7 @@ public:
     void setSelected(bool sel);
     void setState(const InstrumentKnobState& newState);
     void setLabelBandHeight(float hPx) { labelBandHeightPx = hPx; }
+    void setLabelFontSize(float fontPx) { labelFontSizePx = fontPx; }
     const InstrumentKnobState& getState() const { return knobState; }
     InstrumentKnobState& getMutableState() { return knobState; }
     bool isInteracting() const { return draggingValue || draggingMove || draggingResizeHandle; }
@@ -57,6 +58,7 @@ private:
     bool draggingMove { false };
     bool draggingValue { false };
     float labelBandHeightPx { 20.0f };
+    float labelFontSizePx { 11.5f };
     float dragStartValue { 0.5f };
     int dragStartSize { 84 };
     juce::Point<int> dragStartScreenPos;

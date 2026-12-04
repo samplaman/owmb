@@ -301,7 +301,7 @@ void InstrumentKnobWidget::paint(juce::Graphics& g)
         {
             auto labelArea = bounds.withTop(bounds.getBottom() - labelHeight);
             g.setColour(txtCol.withAlpha(knobState.showLabel ? 0.94f : 0.65f));
-            g.setFont(OpenWavLookAndFeel::getBodyFont(11.5f, true));
+            g.setFont(OpenWavLookAndFeel::getBodyFont(juce::jlimit(8.0f, 36.0f, labelFontSizePx), true));
             juce::String caption = knobState.label;
             if ((!editMode && (hovering || draggingValue)) || (editMode && draggingValue))
                 caption = juce::String(juce::roundToInt(val * 100.0f)) + "%";
@@ -738,6 +738,17 @@ InstrumentViewComponent::InstrumentViewComponent(AudioEngine& engine)
                 auto& k = panelState.knobs[static_cast<size_t>(selectedKnobIndex)];
                 if (isX) k.xNorm = static_cast<float>(s.getValue() / 100.0);
                 else     k.yNorm = static_cast<float>(s.getValue() / 100.0);
+                if (k.hasDsCoords && panelState.dsCanvasWidth >= 200 && panelState.dsCanvasHeight >= 120)
+                {
+                    const float dsW = static_cast<float>(panelState.dsCanvasWidth);
+                    const float dsH = static_cast<float>(panelState.dsCanvasHeight);
+                    const int kw = (k.widthPx > 0) ? k.widthPx : k.sizePx;
+                    const int kh = (k.heightPx > 0) ? k.heightPx : k.sizePx;
+                    if (isX)
+                        k.dsX = juce::jlimit(0.0f, std::max(0.0f, dsW - kw), k.xNorm * dsW - kw * 0.5f);
+                    else
+                        k.dsY = juce::jlimit(0.0f, std::max(0.0f, dsH - 40.0f - kh), k.yNorm * dsH - 40.0f - kh * 0.5f);
+                }
                 panelState.initialized = true;
                 knobWidgets[selectedKnobIndex]->setState(k);
                 layoutKnobs();
@@ -1080,7 +1091,7 @@ void InstrumentViewComponent::paint(juce::Graphics& g)
 
         const bool hasDsCanvas = (panelState.dsCanvasWidth >= 200 && panelState.dsCanvasHeight >= 120);
         const float dsHeaderH = hasDsCanvas
-            ? (panelRect.getHeight() * (32.0f / static_cast<float>(panelState.dsCanvasHeight)))
+            ? (panelRect.getHeight() * (40.0f / static_cast<float>(panelState.dsCanvasHeight)))
             : 0.0f;
         const auto destFaceplateRect = panelRect.withTrimmedTop(dsHeaderH);
 
@@ -1093,37 +1104,80 @@ void InstrumentViewComponent::paint(juce::Graphics& g)
         if (bgImage.isValid())
         {
             g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
-            if (hasDsCanvas && destFaceplateRect.getWidth() > 1.0f && destFaceplateRect.getHeight() > 1.0f)
+            if (hasDsCanvas && panelRect.getWidth() > 1.0f && panelRect.getHeight() > 1.0f)
             {
-                // Draw bgImage starting at (0, 32) on the DS canvas (directly below dsHeaderBar!)
-                // at true 1:1 DS pixel scale (pxPerDsUnit = bgImage.width / dsCanvasWidth) so painted
-                // dial shadows/labels on bgImage never stretch or drift vertically relative to controls!
-                const double faceplateDsH = std::max(1.0, static_cast<double>(panelState.dsCanvasHeight) - 32.0);
+                // Draw bgImage starting at (0, 0) of panelRect (BEHIND the translucent 40px DS header bar)
+                // matching real DecentSampler Player's bgMode behavior:
+                //   - "stretch": fill dsCanvasWidth x dsCanvasHeight
+                //   - "top_left" / "center": 1:1 DS pixels (or exact 2x/3x/4x Retina multiple)
+                const double dsW = static_cast<double>(panelState.dsCanvasWidth);
+                const double dsH = static_cast<double>(panelState.dsCanvasHeight);
                 const double fullUiDsH = (panelState.dsSourceFullHeight > 0)
                     ? static_cast<double>(panelState.dsSourceFullHeight)
-                    : faceplateDsH;
-                const double pxPerDsUnit = static_cast<double>(bgImage.getWidth()) / std::max(1, panelState.dsCanvasWidth);
+                    : dsH;
 
-                int srcY = 0;
-                if (panelState.dsBgMode == "center")
+                const int imgW = bgImage.getWidth();
+                const int imgH = bgImage.getHeight();
+                const double dsToPx = panelRect.getWidth() / std::max(1.0, dsW);
+
+                if (panelState.dsBgMode == "stretch")
                 {
-                    const double expectedFullImgH = fullUiDsH * pxPerDsUnit;
-                    if (static_cast<double>(bgImage.getHeight()) > expectedFullImgH + 2.0)
-                        srcY = juce::roundToInt((static_cast<double>(bgImage.getHeight()) - expectedFullImgH) * 0.5);
+                    const int srcH = juce::jlimit(1, imgH,
+                                                  juce::roundToInt(static_cast<double>(imgH) * std::min(1.0, dsH / std::max(1.0, fullUiDsH))));
+                    g.drawImage(bgImage,
+                                juce::roundToInt(panelRect.getX()),
+                                juce::roundToInt(panelRect.getY()),
+                                std::max(1, juce::roundToInt(panelRect.getWidth())),
+                                std::max(1, juce::roundToInt(panelRect.getHeight())),
+                                0, 0, imgW, srcH, false);
                 }
+                else
+                {
+                    // Detect exact integer Retina backgrounds (e.g. 1624x750 for 812x375 -> 2x)
+                    double pxPerDsUnit = 1.0;
+                    for (int mult = 2; mult <= 4; ++mult)
+                    {
+                        if (std::abs(imgW - static_cast<int>(std::round(dsW * mult))) <= 2
+                            && std::abs(imgH - static_cast<int>(std::round(fullUiDsH * mult))) <= 2)
+                        {
+                            pxPerDsUnit = static_cast<double>(mult);
+                            break;
+                        }
+                    }
 
-                const int availImgH = std::max(1, bgImage.getHeight() - srcY);
-                const double desiredFaceplateImgH = std::max(1.0, faceplateDsH * pxPerDsUnit);
-                const int srcH = std::min(availImgH, std::max(1, juce::roundToInt(desiredFaceplateImgH)));
-                const double heightFillRatio = juce::jlimit(0.05, 1.0, static_cast<double>(srcH) / desiredFaceplateImgH);
-                const int destH = std::max(1, juce::roundToInt(destFaceplateRect.getHeight() * heightFillRatio));
+                    int srcX = 0;
+                    int srcY = 0;
+                    double destOffsetX = 0.0;
+                    double destOffsetY = 0.0;
+                    const double imgDsW = static_cast<double>(imgW) / pxPerDsUnit;
+                    const double imgDsH = static_cast<double>(imgH) / pxPerDsUnit;
 
-                g.drawImage(bgImage,
-                            juce::roundToInt(destFaceplateRect.getX()),
-                            juce::roundToInt(destFaceplateRect.getY()),
-                            std::max(1, juce::roundToInt(destFaceplateRect.getWidth())),
-                            destH,
-                            0, srcY, bgImage.getWidth(), srcH, false);
+                    if (panelState.dsBgMode == "center")
+                    {
+                        if (imgDsW > dsW)
+                            srcX = juce::roundToInt((imgDsW - dsW) * 0.5 * pxPerDsUnit);
+                        else
+                            destOffsetX = (dsW - imgDsW) * 0.5 * dsToPx;
+
+                        if (imgDsH > fullUiDsH)
+                            srcY = juce::roundToInt((imgDsH - fullUiDsH) * 0.5 * pxPerDsUnit);
+                        else
+                            destOffsetY = (fullUiDsH - imgDsH) * 0.5 * dsToPx;
+                    }
+
+                    const double visibleDsW = std::min(dsW, imgDsW);
+                    const double visibleDsH = std::max(1.0, std::min(dsH, imgDsH - (static_cast<double>(srcY) / pxPerDsUnit)));
+                    const int srcW = juce::jlimit(1, imgW - srcX, juce::roundToInt(visibleDsW * pxPerDsUnit));
+                    const int srcH = juce::jlimit(1, imgH - srcY, juce::roundToInt(visibleDsH * pxPerDsUnit));
+                    const int destW = std::max(1, juce::roundToInt(visibleDsW * dsToPx));
+                    const int destH = std::max(1, juce::roundToInt(visibleDsH * dsToPx));
+
+                    g.drawImage(bgImage,
+                                juce::roundToInt(panelRect.getX() + destOffsetX),
+                                juce::roundToInt(panelRect.getY() + destOffsetY),
+                                destW, destH,
+                                srcX, srcY, srcW, srcH, false);
+                }
             }
             else
             {
@@ -1152,18 +1206,18 @@ void InstrumentViewComponent::paint(juce::Graphics& g)
             g.fillRoundedRectangle(canvas.toFloat(), 10.0f);
         }
 
-        // Render DecentSampler header bar across y = 0..32 of the DS canvas
+        // Render translucent DecentSampler header bar across y = 0..40 of the DS canvas (on top of bgImage)
         if (hasDsCanvas)
         {
             juce::Rectangle<float> dsHeaderBar(panelRect.getX(), panelRect.getY(), panelRect.getWidth(), dsHeaderH);
-            g.setColour(juce::Colour(0xE60D1117));
+            g.setColour(juce::Colour(0x880D1117));
             g.fillRect(dsHeaderBar);
-            g.setColour(juce::Colours::white.withAlpha(0.10f));
+            g.setColour(juce::Colours::white.withAlpha(0.12f));
             g.drawHorizontalLine(juce::roundToInt(dsHeaderBar.getBottom()) - 1,
                                  dsHeaderBar.getX(), dsHeaderBar.getRight());
             if (!editMode)
             {
-                g.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.75f));
+                g.setColour(OpenWavLookAndFeel::textPrimary.withAlpha(0.85f));
                 g.setFont(OpenWavLookAndFeel::getMonoFont(10.0f));
                 g.drawText("DS INSTRUMENT  |  " + panelState.instrumentName,
                            dsHeaderBar.reduced(12.0f, 0.0f).toNearestInt(),
@@ -1172,6 +1226,9 @@ void InstrumentViewComponent::paint(juce::Graphics& g)
         }
 
         // Render imported DecentSampler decorative <image> overlays
+        const float dsScale = hasDsCanvas
+            ? (panelRect.getWidth() / static_cast<float>(panelState.dsCanvasWidth))
+            : 1.0f;
         for (const auto& di : panelState.decorImages)
         {
             if (di.imagePath.isEmpty())
@@ -1179,10 +1236,15 @@ void InstrumentViewComponent::paint(juce::Graphics& g)
             juce::Image overlay = juce::ImageCache::getFromFile(juce::File(di.imagePath));
             if (!overlay.isValid())
                 continue;
-            juce::Rectangle<float> r(panelRect.getX() + di.xNorm * panelRect.getWidth(),
-                                     panelRect.getY() + di.yNorm * panelRect.getHeight(),
-                                     di.wNorm * panelRect.getWidth(),
-                                     di.hNorm * panelRect.getHeight());
+            juce::Rectangle<float> r = (di.hasDsCoords && hasDsCanvas)
+                ? juce::Rectangle<float>(destFaceplateRect.getX() + di.dsX * dsScale,
+                                         destFaceplateRect.getY() + di.dsY * dsScale,
+                                         di.dsW * dsScale,
+                                         di.dsH * dsScale)
+                : juce::Rectangle<float>(panelRect.getX() + di.xNorm * panelRect.getWidth(),
+                                         panelRect.getY() + di.yNorm * panelRect.getHeight(),
+                                         di.wNorm * panelRect.getWidth(),
+                                         di.hNorm * panelRect.getHeight());
             g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
             g.drawImage(overlay, r, di.maintainAspect ? juce::RectanglePlacement::centred : juce::RectanglePlacement::stretchToFit);
         }
@@ -1195,15 +1257,22 @@ void InstrumentViewComponent::paint(juce::Graphics& g)
         {
             if (dl.text.isEmpty())
                 continue;
-            juce::Rectangle<float> r(panelRect.getX() + dl.xNorm * panelRect.getWidth(),
-                                     panelRect.getY() + dl.yNorm * panelRect.getHeight(),
-                                     dl.wNorm * panelRect.getWidth(),
-                                     dl.hNorm * panelRect.getHeight());
+            juce::Rectangle<float> r = (dl.hasDsCoords && hasDsCanvas)
+                ? juce::Rectangle<float>(destFaceplateRect.getX() + dl.dsX * dsScale,
+                                         destFaceplateRect.getY() + dl.dsY * dsScale,
+                                         dl.dsW * dsScale,
+                                         dl.dsH * dsScale)
+                : juce::Rectangle<float>(panelRect.getX() + dl.xNorm * panelRect.getWidth(),
+                                         panelRect.getY() + dl.yNorm * panelRect.getHeight(),
+                                         dl.wNorm * panelRect.getWidth(),
+                                         dl.hNorm * panelRect.getHeight());
             g.setColour(parseHexColour(dl.colourHex, juce::Colours::white));
-            g.setFont(OpenWavLookAndFeel::getBodyFont(juce::jlimit(8.5f, 40.0f, dl.fontSize * fontScale), true));
-            const auto just = (dl.hAlign == 0) ? juce::Justification::centredLeft
-                            : ((dl.hAlign == 2) ? juce::Justification::centredRight : juce::Justification::centred);
-            g.drawFittedText(dl.text, r.toNearestInt(), just, 2);
+            g.setFont(OpenWavLookAndFeel::getBodyFont(juce::jlimit(8.0f, 48.0f, dl.fontSize * fontScale), true));
+            const int hFlag = (dl.hAlign == 0) ? juce::Justification::left
+                            : ((dl.hAlign == 2) ? juce::Justification::right : juce::Justification::horizontallyCentred);
+            const int vFlag = (dl.vAlign == 0) ? juce::Justification::top
+                            : ((dl.vAlign == 2) ? juce::Justification::bottom : juce::Justification::verticallyCentred);
+            g.drawFittedText(dl.text, r.toNearestInt(), juce::Justification(hFlag | vFlag), 2);
         }
     }
 
@@ -1212,7 +1281,7 @@ void InstrumentViewComponent::paint(juce::Graphics& g)
         // Show DecentSampler Top Header Overlay Safe-Zone Guide on the DS canvas
         const bool hasDsCanvas = (panelState.dsCanvasWidth >= 200 && panelState.dsCanvasHeight >= 120);
         const int topBarGuideH = hasDsCanvas
-            ? std::max(20, juce::roundToInt(panelRect.getHeight() * (32.0f / static_cast<float>(panelState.dsCanvasHeight))))
+            ? std::max(20, juce::roundToInt(panelRect.getHeight() * (40.0f / static_cast<float>(panelState.dsCanvasHeight))))
             : std::max(24, juce::roundToInt(panelRect.getHeight() * 0.14f));
         auto dsTopBarRect = juce::Rectangle<int>(juce::roundToInt(panelRect.getX()),
                                                  juce::roundToInt(panelRect.getY()),
@@ -1312,7 +1381,7 @@ void InstrumentViewComponent::resized()
     if (placePresetsOnDsHeader)
     {
         auto panelRect = getActivePanelBounds();
-        const float dsHeaderH = std::max(22.0f, panelRect.getHeight() * (32.0f / static_cast<float>(panelState.dsCanvasHeight)));
+        const float dsHeaderH = std::max(22.0f, panelRect.getHeight() * (40.0f / static_cast<float>(panelState.dsCanvasHeight)));
         auto hdr = juce::Rectangle<int>(juce::roundToInt(panelRect.getX()),
                                         juce::roundToInt(panelRect.getY()),
                                         juce::roundToInt(panelRect.getWidth()),
@@ -1506,13 +1575,32 @@ void InstrumentViewComponent::rebuildKnobsFromState()
                 return;
 
             auto& k = panelState.knobs[static_cast<size_t>(idx)];
-            k.xNorm = juce::jlimit(0.04f, 0.96f, k.xNorm + static_cast<float>(delta.x) / panel.getWidth());
-            // Keep knobs below the ~16% DecentSampler top overlay menu bar safe line
-            k.yNorm = juce::jlimit(0.18f, 0.92f, k.yNorm + static_cast<float>(delta.y) / panel.getHeight());
-            if (snapToGrid)
+            const bool hasDsScale = (panelState.dsCanvasWidth >= 200 && panelState.dsCanvasHeight >= 120);
+            if (k.hasDsCoords && hasDsScale)
             {
-                k.xNorm = std::round(k.xNorm * 20.0f) / 20.0f;
-                k.yNorm = std::round(k.yNorm * 20.0f) / 20.0f;
+                const float scale = panel.getWidth() / static_cast<float>(panelState.dsCanvasWidth);
+                const float maxDsX = std::max(0.0f, static_cast<float>(panelState.dsCanvasWidth - std::max(14, k.widthPx)));
+                const float maxDsY = std::max(0.0f, static_cast<float>(panelState.dsCanvasHeight) - 40.0f - static_cast<float>(std::max(14, k.heightPx)));
+                k.dsX = juce::jlimit(0.0f, maxDsX, k.dsX + static_cast<float>(delta.x) / scale);
+                k.dsY = juce::jlimit(0.0f, maxDsY, k.dsY + static_cast<float>(delta.y) / scale);
+                if (snapToGrid)
+                {
+                    k.dsX = std::round(k.dsX / 4.0f) * 4.0f;
+                    k.dsY = std::round(k.dsY / 4.0f) * 4.0f;
+                }
+                k.xNorm = juce::jlimit(0.0f, 1.0f, (k.dsX + k.widthPx * 0.5f) / static_cast<float>(panelState.dsCanvasWidth));
+                k.yNorm = juce::jlimit(0.0f, 1.0f, (40.0f + k.dsY + k.heightPx * 0.5f) / static_cast<float>(panelState.dsCanvasHeight));
+            }
+            else
+            {
+                k.xNorm = juce::jlimit(0.04f, 0.96f, k.xNorm + static_cast<float>(delta.x) / panel.getWidth());
+                // Keep knobs below the ~16% DecentSampler top overlay menu bar safe line
+                k.yNorm = juce::jlimit(0.18f, 0.92f, k.yNorm + static_cast<float>(delta.y) / panel.getHeight());
+                if (snapToGrid)
+                {
+                    k.xNorm = std::round(k.xNorm * 20.0f) / 20.0f;
+                    k.yNorm = std::round(k.yNorm * 20.0f) / 20.0f;
+                }
             }
             panelState.initialized = true;
             w->setState(k);
@@ -1559,33 +1647,49 @@ void InstrumentViewComponent::layoutKnobs()
     const bool hasDsScale = (panelState.dsCanvasWidth >= 200 && panelState.dsCanvasHeight >= 120);
     const float scale = hasDsScale ? (panel.getWidth() / static_cast<float>(panelState.dsCanvasWidth)) : 1.0f;
     const float dsHeaderOffsetPx = hasDsScale
-        ? (panel.getHeight() * (32.0f / static_cast<float>(panelState.dsCanvasHeight)))
+        ? (panel.getHeight() * (40.0f / static_cast<float>(panelState.dsCanvasHeight)))
         : 0.0f;
     const int minTopWithHeader = juce::roundToInt(panel.getY() + dsHeaderOffsetPx);
 
     for (int i = 0; i < knobWidgets.size() && i < static_cast<int>(panelState.knobs.size()); ++i)
     {
         const auto& k = panelState.knobs[static_cast<size_t>(i)];
-        const float scaledLabelBand = k.showLabel ? (20.0f * scale) : 20.0f;
+        const float dsLabelBand = std::max(14.0f, k.textSize * 1.45f);
+        const float scaledLabelBand = k.showLabel ? (dsLabelBand * scale) : 20.0f;
         const int w = (k.widthPx > 0)
-            ? std::max(18, juce::roundToInt(static_cast<float>(k.widthPx) * scale))
-            : juce::jlimit(28, 180, juce::roundToInt(static_cast<float>(k.sizePx) * scale));
+            ? std::max(14, juce::roundToInt(static_cast<float>(k.widthPx) * scale))
+            : juce::jlimit(24, 240, juce::roundToInt(static_cast<float>(k.sizePx) * scale));
         const int baseH = (k.heightPx > 0)
-            ? std::max(18, juce::roundToInt(static_cast<float>(k.heightPx) * scale))
+            ? std::max(14, juce::roundToInt(static_cast<float>(k.heightPx) * scale))
             : (w + (k.showLabel ? juce::roundToInt(scaledLabelBand) : 0));
         const int extraEditCaptionH = (editMode && !k.showLabel) ? 20 : 0;
         const int h = baseH + extraEditCaptionH;
 
         knobWidgets[i]->setLabelBandHeight(scaledLabelBand);
+        knobWidgets[i]->setLabelFontSize((hasDsScale ? k.textSize : 11.5f) * scale);
 
-        const int cx = juce::roundToInt(panel.getX() + k.xNorm * panel.getWidth());
-        const int cy = juce::roundToInt(panel.getY() + k.yNorm * panel.getHeight());
-        const int x = juce::jlimit(juce::roundToInt(panel.getX()),
-                                   std::max(juce::roundToInt(panel.getX()), juce::roundToInt(panel.getRight()) - w),
-                                   cx - w / 2);
-        const int y = juce::jlimit(minTopWithHeader,
-                                   std::max(minTopWithHeader, juce::roundToInt(panel.getBottom()) - baseH),
-                                   cy - baseH / 2);
+        int x = 0;
+        int y = 0;
+        if (k.hasDsCoords && hasDsScale)
+        {
+            x = juce::jlimit(juce::roundToInt(panel.getX()),
+                             std::max(juce::roundToInt(panel.getX()), juce::roundToInt(panel.getRight()) - w),
+                             juce::roundToInt(panel.getX() + k.dsX * scale));
+            y = juce::jlimit(minTopWithHeader,
+                             std::max(minTopWithHeader, juce::roundToInt(panel.getBottom()) - baseH),
+                             juce::roundToInt(panel.getY() + dsHeaderOffsetPx + k.dsY * scale));
+        }
+        else
+        {
+            const int cx = juce::roundToInt(panel.getX() + k.xNorm * panel.getWidth());
+            const int cy = juce::roundToInt(panel.getY() + k.yNorm * panel.getHeight());
+            x = juce::jlimit(juce::roundToInt(panel.getX()),
+                             std::max(juce::roundToInt(panel.getX()), juce::roundToInt(panel.getRight()) - w),
+                             cx - w / 2);
+            y = juce::jlimit(minTopWithHeader,
+                             std::max(minTopWithHeader, juce::roundToInt(panel.getBottom()) - baseH),
+                             cy - baseH / 2);
+        }
         knobWidgets[i]->setBounds(x, y, w, h);
     }
 }
@@ -1629,8 +1733,20 @@ void InstrumentViewComponent::duplicateSelectedKnob()
     InstrumentKnobState copy = panelState.knobs[static_cast<size_t>(selectedKnobIndex)];
     copy.id = juce::Uuid().toString();
     copy.label += " 2";
-    copy.xNorm = juce::jlimit(0.08f, 0.92f, copy.xNorm + 0.08f);
-    copy.yNorm = juce::jlimit(0.12f, 0.88f, copy.yNorm + 0.04f);
+    if (copy.hasDsCoords && panelState.dsCanvasWidth >= 200 && panelState.dsCanvasHeight >= 120)
+    {
+        const int kw = (copy.widthPx > 0) ? copy.widthPx : copy.sizePx;
+        const int kh = (copy.heightPx > 0) ? copy.heightPx : copy.sizePx;
+        copy.dsX = juce::jlimit(0.0f, std::max(0.0f, static_cast<float>(panelState.dsCanvasWidth - kw)), copy.dsX + 24.0f);
+        copy.dsY = juce::jlimit(0.0f, std::max(0.0f, static_cast<float>(panelState.dsCanvasHeight) - 40.0f - kh), copy.dsY + 16.0f);
+        copy.xNorm = (copy.dsX + kw * 0.5f) / static_cast<float>(panelState.dsCanvasWidth);
+        copy.yNorm = (40.0f + copy.dsY + kh * 0.5f) / static_cast<float>(panelState.dsCanvasHeight);
+    }
+    else
+    {
+        copy.xNorm = juce::jlimit(0.08f, 0.92f, copy.xNorm + 0.08f);
+        copy.yNorm = juce::jlimit(0.12f, 0.88f, copy.yNorm + 0.04f);
+    }
 
     panelState.initialized = true;
     panelState.knobs.push_back(std::move(copy));

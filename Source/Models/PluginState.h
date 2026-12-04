@@ -467,6 +467,12 @@ struct InstrumentDecorLabelState
     float fontSize { 14.0f };
     juce::String colourHex { "FFE4E8F0" };
     int hAlign { 0 }; // 0 = left, 1 = center, 2 = right
+    int vAlign { 1 }; // 0 = top, 1 = center, 2 = bottom
+    bool hasDsCoords { false };
+    float dsX { 0.0f };
+    float dsY { 0.0f };
+    float dsW { 0.0f };
+    float dsH { 0.0f };
 
     juce::var toVar() const
     {
@@ -479,6 +485,12 @@ struct InstrumentDecorLabelState
         obj->setProperty("fontSize", fontSize);
         obj->setProperty("colourHex", colourHex);
         obj->setProperty("hAlign", hAlign);
+        obj->setProperty("vAlign", vAlign);
+        obj->setProperty("hasDsCoords", hasDsCoords);
+        obj->setProperty("dsX", dsX);
+        obj->setProperty("dsY", dsY);
+        obj->setProperty("dsW", dsW);
+        obj->setProperty("dsH", dsH);
         return juce::var(obj);
     }
 
@@ -496,6 +508,12 @@ struct InstrumentDecorLabelState
         if (o->hasProperty("fontSize")) d.fontSize = static_cast<float>(o->getProperty("fontSize"));
         if (o->hasProperty("colourHex")) d.colourHex = o->getProperty("colourHex").toString();
         if (o->hasProperty("hAlign")) d.hAlign = static_cast<int>(o->getProperty("hAlign"));
+        if (o->hasProperty("vAlign")) d.vAlign = static_cast<int>(o->getProperty("vAlign"));
+        if (o->hasProperty("hasDsCoords")) d.hasDsCoords = static_cast<bool>(o->getProperty("hasDsCoords"));
+        if (o->hasProperty("dsX")) d.dsX = static_cast<float>(o->getProperty("dsX"));
+        if (o->hasProperty("dsY")) d.dsY = static_cast<float>(o->getProperty("dsY"));
+        if (o->hasProperty("dsW")) d.dsW = static_cast<float>(o->getProperty("dsW"));
+        if (o->hasProperty("dsH")) d.dsH = static_cast<float>(o->getProperty("dsH"));
         return d;
     }
 
@@ -510,6 +528,15 @@ struct InstrumentDecorLabelState
         xml->setAttribute("fontSize", static_cast<double>(fontSize));
         xml->setAttribute("colourHex", colourHex);
         xml->setAttribute("hAlign", hAlign);
+        xml->setAttribute("vAlign", vAlign);
+        if (hasDsCoords)
+        {
+            xml->setAttribute("hasDsCoords", 1);
+            xml->setAttribute("dsX", static_cast<double>(dsX));
+            xml->setAttribute("dsY", static_cast<double>(dsY));
+            xml->setAttribute("dsW", static_cast<double>(dsW));
+            xml->setAttribute("dsH", static_cast<double>(dsH));
+        }
         return xml;
     }
 
@@ -524,6 +551,12 @@ struct InstrumentDecorLabelState
         d.fontSize = static_cast<float>(xml.getDoubleAttribute("fontSize", 14.0));
         d.colourHex = xml.getStringAttribute("colourHex", "FFE4E8F0");
         d.hAlign = xml.getIntAttribute("hAlign", 0);
+        d.vAlign = xml.getIntAttribute("vAlign", 1);
+        d.hasDsCoords = xml.getBoolAttribute("hasDsCoords", false);
+        d.dsX = static_cast<float>(xml.getDoubleAttribute("dsX", 0.0));
+        d.dsY = static_cast<float>(xml.getDoubleAttribute("dsY", 0.0));
+        d.dsW = static_cast<float>(xml.getDoubleAttribute("dsW", 0.0));
+        d.dsH = static_cast<float>(xml.getDoubleAttribute("dsH", 0.0));
         return d;
     }
 };
@@ -536,6 +569,11 @@ struct InstrumentDecorImageState
     float wNorm { 0.2f };
     float hNorm { 0.2f };
     bool maintainAspect { true };
+    bool hasDsCoords { false };
+    float dsX { 0.0f };
+    float dsY { 0.0f };
+    float dsW { 0.0f };
+    float dsH { 0.0f };
 
     juce::var toVar() const
     {
@@ -546,6 +584,11 @@ struct InstrumentDecorImageState
         obj->setProperty("wNorm", wNorm);
         obj->setProperty("hNorm", hNorm);
         obj->setProperty("maintainAspect", maintainAspect);
+        obj->setProperty("hasDsCoords", hasDsCoords);
+        obj->setProperty("dsX", dsX);
+        obj->setProperty("dsY", dsY);
+        obj->setProperty("dsW", dsW);
+        obj->setProperty("dsH", dsH);
         return juce::var(obj);
     }
 
@@ -561,6 +604,11 @@ struct InstrumentDecorImageState
         if (o->hasProperty("wNorm")) d.wNorm = static_cast<float>(o->getProperty("wNorm"));
         if (o->hasProperty("hNorm")) d.hNorm = static_cast<float>(o->getProperty("hNorm"));
         if (o->hasProperty("maintainAspect")) d.maintainAspect = static_cast<bool>(o->getProperty("maintainAspect"));
+        if (o->hasProperty("hasDsCoords")) d.hasDsCoords = static_cast<bool>(o->getProperty("hasDsCoords"));
+        if (o->hasProperty("dsX")) d.dsX = static_cast<float>(o->getProperty("dsX"));
+        if (o->hasProperty("dsY")) d.dsY = static_cast<float>(o->getProperty("dsY"));
+        if (o->hasProperty("dsW")) d.dsW = static_cast<float>(o->getProperty("dsW"));
+        if (o->hasProperty("dsH")) d.dsH = static_cast<float>(o->getProperty("dsH"));
         return d;
     }
 
@@ -573,6 +621,14 @@ struct InstrumentDecorImageState
         xml->setAttribute("wNorm", static_cast<double>(wNorm));
         xml->setAttribute("hNorm", static_cast<double>(hNorm));
         xml->setAttribute("maintainAspect", maintainAspect ? 1 : 0);
+        if (hasDsCoords)
+        {
+            xml->setAttribute("hasDsCoords", 1);
+            xml->setAttribute("dsX", static_cast<double>(dsX));
+            xml->setAttribute("dsY", static_cast<double>(dsY));
+            xml->setAttribute("dsW", static_cast<double>(dsW));
+            xml->setAttribute("dsH", static_cast<double>(dsH));
+        }
         return xml;
     }
 
@@ -585,6 +641,11 @@ struct InstrumentDecorImageState
         d.wNorm = static_cast<float>(xml.getDoubleAttribute("wNorm", 0.2));
         d.hNorm = static_cast<float>(xml.getDoubleAttribute("hNorm", 0.2));
         d.maintainAspect = xml.getBoolAttribute("maintainAspect", true);
+        d.hasDsCoords = xml.getBoolAttribute("hasDsCoords", false);
+        d.dsX = static_cast<float>(xml.getDoubleAttribute("dsX", 0.0));
+        d.dsY = static_cast<float>(xml.getDoubleAttribute("dsY", 0.0));
+        d.dsW = static_cast<float>(xml.getDoubleAttribute("dsW", 0.0));
+        d.dsH = static_cast<float>(xml.getDoubleAttribute("dsH", 0.0));
         return d;
     }
 };
@@ -600,7 +661,11 @@ struct InstrumentKnobState
     int sizePx { 84 };
     int widthPx { 0 };       // Optional explicit control width (0 = use sizePx)
     int heightPx { 0 };      // Optional explicit control height (0 = auto)
+    bool hasDsCoords { false };
+    float dsX { 0.0f };
+    float dsY { 0.0f };
     bool showLabel { true };
+    float textSize { 12.0f };
     int style { 0 };         // 0 = Modern Arc, 1 = Vintage Bakelite, 2 = Studio Minimal, 3 = Neon Ring, 4 = Custom Filmstrip
     int controlType { 0 };   // 0 = Rotary, 1 = Filmstrip, 2 = LinearVertical, 3 = LinearHorizontal, 4 = ToggleButton
     juce::String colourHex { "FF00D4FF" };
@@ -623,7 +688,11 @@ struct InstrumentKnobState
         obj->setProperty("sizePx", sizePx);
         obj->setProperty("widthPx", widthPx);
         obj->setProperty("heightPx", heightPx);
+        obj->setProperty("hasDsCoords", hasDsCoords);
+        obj->setProperty("dsX", dsX);
+        obj->setProperty("dsY", dsY);
         obj->setProperty("showLabel", showLabel);
+        obj->setProperty("textSize", textSize);
         obj->setProperty("style", style);
         obj->setProperty("controlType", controlType);
         obj->setProperty("colourHex", colourHex);
@@ -656,7 +725,11 @@ struct InstrumentKnobState
         if (obj->hasProperty("sizePx")) k.sizePx = static_cast<int>(obj->getProperty("sizePx"));
         if (obj->hasProperty("widthPx")) k.widthPx = static_cast<int>(obj->getProperty("widthPx"));
         if (obj->hasProperty("heightPx")) k.heightPx = static_cast<int>(obj->getProperty("heightPx"));
+        if (obj->hasProperty("hasDsCoords")) k.hasDsCoords = static_cast<bool>(obj->getProperty("hasDsCoords"));
+        if (obj->hasProperty("dsX")) k.dsX = static_cast<float>(obj->getProperty("dsX"));
+        if (obj->hasProperty("dsY")) k.dsY = static_cast<float>(obj->getProperty("dsY"));
         if (obj->hasProperty("showLabel")) k.showLabel = static_cast<bool>(obj->getProperty("showLabel"));
+        if (obj->hasProperty("textSize")) k.textSize = static_cast<float>(obj->getProperty("textSize"));
         if (obj->hasProperty("style")) k.style = static_cast<int>(obj->getProperty("style"));
         if (obj->hasProperty("controlType")) k.controlType = static_cast<int>(obj->getProperty("controlType"));
         if (obj->hasProperty("colourHex")) k.colourHex = obj->getProperty("colourHex").toString();
@@ -685,7 +758,14 @@ struct InstrumentKnobState
         xml->setAttribute("sizePx", sizePx);
         xml->setAttribute("widthPx", widthPx);
         xml->setAttribute("heightPx", heightPx);
+        if (hasDsCoords)
+        {
+            xml->setAttribute("hasDsCoords", 1);
+            xml->setAttribute("dsX", static_cast<double>(dsX));
+            xml->setAttribute("dsY", static_cast<double>(dsY));
+        }
         xml->setAttribute("showLabel", showLabel ? 1 : 0);
+        xml->setAttribute("textSize", static_cast<double>(textSize));
         xml->setAttribute("style", style);
         xml->setAttribute("controlType", controlType);
         xml->setAttribute("colourHex", colourHex);
@@ -712,7 +792,11 @@ struct InstrumentKnobState
         k.sizePx = xml.getIntAttribute("sizePx", 84);
         k.widthPx = xml.getIntAttribute("widthPx", 0);
         k.heightPx = xml.getIntAttribute("heightPx", 0);
+        k.hasDsCoords = xml.getBoolAttribute("hasDsCoords", false);
+        k.dsX = static_cast<float>(xml.getDoubleAttribute("dsX", 0.0));
+        k.dsY = static_cast<float>(xml.getDoubleAttribute("dsY", 0.0));
         k.showLabel = xml.getBoolAttribute("showLabel", true);
+        k.textSize = static_cast<float>(xml.getDoubleAttribute("textSize", 12.0));
         k.style = xml.getIntAttribute("style", 0);
         k.controlType = xml.getIntAttribute("controlType", 0);
         k.colourHex = xml.getStringAttribute("colourHex", "FF00D4FF");
