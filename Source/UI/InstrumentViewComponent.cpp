@@ -1657,10 +1657,10 @@ void InstrumentViewComponent::layoutKnobs()
         const float dsLabelBand = std::max(14.0f, k.textSize * 1.45f);
         const float scaledLabelBand = k.showLabel ? (dsLabelBand * scale) : 20.0f;
         const int w = (k.widthPx > 0)
-            ? std::max(14, juce::roundToInt(static_cast<float>(k.widthPx) * scale))
+            ? std::max(4, juce::roundToInt(static_cast<float>(k.widthPx) * scale))
             : juce::jlimit(24, 240, juce::roundToInt(static_cast<float>(k.sizePx) * scale));
         const int baseH = (k.heightPx > 0)
-            ? std::max(14, juce::roundToInt(static_cast<float>(k.heightPx) * scale))
+            ? std::max(4, juce::roundToInt(static_cast<float>(k.heightPx) * scale))
             : (w + (k.showLabel ? juce::roundToInt(scaledLabelBand) : 0));
         const int extraEditCaptionH = (editMode && !k.showLabel) ? 20 : 0;
         const int h = baseH + extraEditCaptionH;

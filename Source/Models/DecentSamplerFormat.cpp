@@ -1802,8 +1802,19 @@ bool DecentSamplerFormat::parseFile(
 
             const double ix = el.getDoubleAttribute("x", 0.0);
             const double iy = el.getDoubleAttribute("y", 0.0);
-            const double iw = el.getDoubleAttribute("width", uiW);
-            const double ih = el.getDoubleAttribute("height", uiH);
+            double iw = el.getDoubleAttribute("width", 0.0);
+            double ih = el.getDoubleAttribute("height", 0.0);
+            if (!el.hasAttribute("width") || !el.hasAttribute("height"))
+            {
+                juce::Image imgAsset = juce::ImageCache::getFromFile(imgFile);
+                if (imgAsset.isValid())
+                {
+                    if (!el.hasAttribute("width"))  iw = static_cast<double>(imgAsset.getWidth());
+                    if (!el.hasAttribute("height")) ih = static_cast<double>(imgAsset.getHeight());
+                }
+            }
+            if (iw <= 0.0) iw = uiW;
+            if (ih <= 0.0) ih = uiH;
 
             // If preset uses a full-canvas <image x="0" y="0" width="uiW" height="uiH"> instead of <ui bgImage="...">,
             // promote it to backgroundImagePath so it gets exact 1:1 DS pixel-scale cropping & header offset.
@@ -1913,17 +1924,17 @@ bool DecentSamplerFormat::parseFile(
 
             k.textSize = static_cast<float>(juce::jlimit(8.0, 36.0, kn.getDoubleAttribute("textSize", 12.0)));
             const int defaultW = (filmstripFrameW > 0) ? filmstripFrameW : (isButtonTag ? 84 : 80);
-            const int wPx = juce::jlimit(14, 480, kn.getIntAttribute("width", defaultW));
+            const int wPx = juce::jlimit(4, 2048, kn.getIntAttribute("width", defaultW));
             const int defaultLabeledH = wPx + juce::jlimit(16, 40, juce::roundToInt(k.textSize * 1.45f));
             const int defaultControlH = (filmstripFrameH > 0) ? filmstripFrameH : (isButtonTag ? 32 : wPx);
             const int hPx = kn.hasAttribute("height")
-                ? juce::jlimit(14, 480, kn.getIntAttribute("height", defaultControlH))
+                ? juce::jlimit(4, 2048, kn.getIntAttribute("height", defaultControlH))
                 : (isLabeledKnobTag ? defaultLabeledH : defaultControlH);
 
             const double xPx = kn.getDoubleAttribute("x", uiW * 0.5 - wPx * 0.5);
             const double yPx = kn.getDoubleAttribute("y", uiH * 0.35 - hPx * 0.5);
 
-            k.sizePx = juce::jlimit(20, 240, std::min(wPx, hPx));
+            k.sizePx = juce::jlimit(4, 2048, std::min(wPx, hPx));
             k.widthPx = wPx;
             k.heightPx = hPx;
             rawKnobRects.push_back({ xPx, yPx, static_cast<double>(wPx), static_cast<double>(hPx) });
