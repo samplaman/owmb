@@ -456,6 +456,34 @@ RackUnitComponent::RackUnitComponent(std::shared_ptr<RackEffectBase> fx,
         addChildComponent(btnEditScript);
     }
 
+    if (effect && effect->getType() == PerformanceEffectType::MidiLFO)
+    {
+        btnMapLfo.setColour(juce::TextButton::buttonColourId, juce::Colour(168, 85, 247).withAlpha(0.26f));
+        btnMapLfo.setColour(juce::TextButton::textColourOffId, juce::Colour(216, 180, 254));
+        btnMapLfo.setTooltip("Map this MIDI LFO to any Effect Rack parameter or MIDI CC / Pitch Bend");
+        btnMapLfo.addListener(this);
+        addAndMakeVisible(btnMapLfo);
+        updateLfoMapButtonText();
+    }
+    else
+    {
+        addChildComponent(btnMapLfo);
+    }
+
+    if (effect && effect->getType() == PerformanceEffectType::ConvolutionReverb)
+    {
+        btnLoadIr.setColour(juce::TextButton::buttonColourId, juce::Colour(45, 212, 191).withAlpha(0.24f));
+        btnLoadIr.setColour(juce::TextButton::textColourOffId, juce::Colour(94, 234, 212));
+        btnLoadIr.setTooltip("Load an Impulse Response (.wav, .aif, .flac) file for Convolution Reverb");
+        btnLoadIr.addListener(this);
+        addAndMakeVisible(btnLoadIr);
+        updateIrButtonText();
+    }
+    else
+    {
+        addChildComponent(btnLoadIr);
+    }
+
     rebuildParameterControls();
 }
 
@@ -698,14 +726,24 @@ void RackUnitComponent::resized()
     btnMoveUp.setBounds(headerArea.removeFromRight(26).reduced(0, 3));
     headerArea.removeFromRight(12);
 
-    // Center preset combo (+ optional Edit Code button for WaveScript DSP)
-    const int editBtnSpace = btnEditScript.isVisible() ? 106 : 0;
-    int presetWidth = juce::jlimit(120, 210, headerArea.getWidth() - editBtnSpace - 16);
+    // Center preset combo (+ optional Edit Code, Map LFO, or Load IR button)
+    const int extraBtnSpace = btnEditScript.isVisible() ? 106 : ((btnMapLfo.isVisible() || btnLoadIr.isVisible()) ? 172 : 0);
+    int presetWidth = juce::jlimit(110, 210, headerArea.getWidth() - extraBtnSpace - 16);
     presetCombo.setBounds(headerArea.removeFromLeft(presetWidth).reduced(0, 3));
     if (btnEditScript.isVisible())
     {
         headerArea.removeFromLeft(8);
         btnEditScript.setBounds(headerArea.removeFromLeft(98).reduced(0, 3));
+    }
+    else if (btnMapLfo.isVisible())
+    {
+        headerArea.removeFromLeft(8);
+        btnMapLfo.setBounds(headerArea.removeFromLeft(164).reduced(0, 3));
+    }
+    else if (btnLoadIr.isVisible())
+    {
+        headerArea.removeFromLeft(8);
+        btnLoadIr.setBounds(headerArea.removeFromLeft(164).reduced(0, 3));
     }
 
     // Parameter Knobs Row
@@ -768,6 +806,57 @@ void RackUnitComponent::buttonClicked(juce::Button* button)
             });
         }
     }
+    else if (button == &btnMapLfo)
+    {
+        if (auto lfoFx = std::dynamic_pointer_cast<RackMidiLFO>(effect))
+        {
+            if (mapLfoCallback)
+                mapLfoCallback(this, lfoFx);
+        }
+    }
+    else if (button == &btnLoadIr)
+    {
+        if (auto convFx = std::dynamic_pointer_cast<RackConvolutionReverb>(effect))
+        {
+            irFileChooser = std::make_unique<juce::FileChooser>(
+                "Select Impulse Response (.wav, .aif, .flac)",
+                juce::File(),
+                "*.wav;*.aiff;*.aif;*.flac");
+
+            juce::Component::SafePointer<RackUnitComponent> safeUnit(this);
+            irFileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                [safeUnit, convFx](const juce::FileChooser& chooser) {
+                    const auto file = chooser.getResult();
+                    if (file.existsAsFile() && convFx->loadIrFromFile(file))
+                    {
+                        if (safeUnit != nullptr)
+                        {
+                            safeUnit->updateIrButtonText();
+                            if (safeUnit->paramsChangedCallback)
+                                safeUnit->paramsChangedCallback();
+                        }
+                    }
+                });
+        }
+    }
+}
+
+void RackUnitComponent::updateIrButtonText()
+{
+    if (auto convFx = std::dynamic_pointer_cast<RackConvolutionReverb>(effect))
+    {
+        const juce::String irName = convFx->getIrDisplayName();
+        btnLoadIr.setButtonText("IR: " + (irName.isNotEmpty() ? irName : "Load WAV..."));
+    }
+}
+
+void RackUnitComponent::updateLfoMapButtonText()
+{
+    if (auto lfoFx = std::dynamic_pointer_cast<RackMidiLFO>(effect))
+    {
+        const juce::String lbl = lfoFx->getTargetDisplayLabel();
+        btnMapLfo.setButtonText("Map: " + (lbl.isNotEmpty() ? lbl : "Unmapped"));
+    }
 }
 
 void RackUnitComponent::comboBoxChanged(juce::ComboBox* comboBox)
@@ -787,6 +876,8 @@ void RackUnitComponent::comboBoxChanged(juce::ComboBox* comboBox)
             else
             {
                 syncKnobValues();
+                if (effect->getType() == PerformanceEffectType::ConvolutionReverb)
+                    updateIrButtonText();
             }
             if (paramsChangedCallback)
                 paramsChangedCallback();
@@ -814,6 +905,16 @@ void RackUnitComponent::updateTelemetry()
         {
             telemetryValue = t;
             repaint();
+        }
+        if (effect->getType() == PerformanceEffectType::ConvolutionReverb)
+        {
+            if (auto convFx = std::dynamic_pointer_cast<RackConvolutionReverb>(effect))
+            {
+                const juce::String irName = convFx->getIrDisplayName();
+                const juce::String expected = "IR: " + (irName.isNotEmpty() ? irName : "Load WAV...");
+                if (btnLoadIr.getButtonText() != expected)
+                    btnLoadIr.setButtonText(expected);
+            }
         }
     }
 }
@@ -988,6 +1089,7 @@ void PerformanceComponent::showAddEffectMenu()
     juce::PopupMenu spatialMenu;
     spatialMenu.addItem(1, "Studio Reverb");
     spatialMenu.addItem(19, "Shimmer Reverb");
+    spatialMenu.addItem(25, "IR Convolution Reverb");
     spatialMenu.addItem(2, "Stereo Delay");
     spatialMenu.addItem(11, "Tape & BBD Flanger");
     spatialMenu.addItem(12, "Stereo Width & Imager");
@@ -1017,6 +1119,12 @@ void PerformanceComponent::showAddEffectMenu()
     lofiMenu.addItem(20, "Tape Wow & Flutter");
     lofiMenu.addItem(10, "Vintage Bitcrusher");
     m.addSubMenu("Lo-Fi & Creative", lofiMenu);
+
+    juce::PopupMenu midiMenu;
+    midiMenu.addItem(23, "MIDI Chord Progression");
+    midiMenu.addItem(26, "MIDI Arpeggiator");
+    midiMenu.addItem(24, "MIDI LFO (Mappable)");
+    m.addSubMenu("MIDI Effects", midiMenu);
 
     m.addSeparator();
     m.addItem(22, "WaveScript DSP (User Code Module)");
@@ -1080,6 +1188,10 @@ void PerformanceComponent::showAddEffectMenu()
             case 20: type = PerformanceEffectType::TapeFlutter; break;
             case 21: type = PerformanceEffectType::TransientShaper; break;
             case 22: type = PerformanceEffectType::ScriptDSP; break;
+            case 23: type = PerformanceEffectType::MidiChordProgression; break;
+            case 24: type = PerformanceEffectType::MidiLFO; break;
+            case 25: type = PerformanceEffectType::ConvolutionReverb; break;
+            case 26: type = PerformanceEffectType::MidiArpeggiator; break;
             default: return;
         }
 
@@ -1171,6 +1283,83 @@ void PerformanceComponent::refreshRack()
                     });
             }
         );
+
+        unit->setMapLfoCallback([this](RackUnitComponent* senderUnit, std::shared_ptr<RackMidiLFO> lfoFx) {
+            if (!lfoFx || !senderUnit)
+                return;
+
+            struct MapChoice
+            {
+                juce::String effectId;
+                juce::String paramId;
+                float minVal { 0.0f };
+                float maxVal { 1.0f };
+                bool isInt { false };
+                juce::String label;
+            };
+
+            std::vector<MapChoice> choices;
+            juce::PopupMenu m;
+            m.addItem(1, "Unmap (Clear Target)");
+
+            juce::PopupMenu midiOutMenu;
+            choices.push_back({ "__midi__", "cc", 0.0f, 127.0f, true, "MIDI CC #" + juce::String(lfoFx->getMidiCcNumber()) });
+            midiOutMenu.addItem(100 + static_cast<int>(choices.size()) - 1, "MIDI CC (CC# knob)");
+            choices.push_back({ "__midi__", "pitch", 0.0f, 16383.0f, true, "MIDI Pitch Bend" });
+            midiOutMenu.addItem(100 + static_cast<int>(choices.size()) - 1, "MIDI Pitch Bend");
+            m.addSubMenu("MIDI Output", midiOutMenu);
+
+            auto rackFx = audioEngine.getPerformanceRack().getEffectsSnapshot();
+            bool addedRackSection = false;
+            for (size_t fxIdx = 0; fxIdx < rackFx.size(); ++fxIdx)
+            {
+                const auto& targetFx = rackFx[fxIdx];
+                if (!targetFx || targetFx.get() == lfoFx.get())
+                    continue;
+                if (targetFx->getType() == PerformanceEffectType::MidiLFO)
+                    continue;
+
+                auto pInfos = targetFx->getParameterInfos();
+                if (pInfos.empty())
+                    continue;
+
+                if (!addedRackSection)
+                {
+                    m.addSeparator();
+                    addedRackSection = true;
+                }
+
+                juce::PopupMenu fxSub;
+                for (const auto& p : pInfos)
+                {
+                    const int itemId = 100 + static_cast<int>(choices.size());
+                    choices.push_back({ targetFx->getId(), p.id, p.minValue, p.maxValue, p.isInt,
+                                        targetFx->getName() + " > " + p.name });
+                    fxSub.addItem(itemId, p.name);
+                }
+                m.addSubMenu("Slot " + juce::String(static_cast<int>(fxIdx) + 1) + ": " + targetFx->getName(), fxSub);
+            }
+
+            juce::Component::SafePointer<RackUnitComponent> safeUnit(senderUnit);
+            m.showMenuAsync(juce::PopupMenu::Options().withMousePosition(),
+                            [lfoFx, choices = std::move(choices), safeUnit](int res) {
+                                if (res == 1)
+                                {
+                                    lfoFx->clearMappingTarget();
+                                }
+                                else if (res >= 100)
+                                {
+                                    const size_t idx = static_cast<size_t>(res - 100);
+                                    if (idx < choices.size())
+                                    {
+                                        const auto& c = choices[idx];
+                                        lfoFx->setMappingTarget(c.effectId, c.paramId, c.minVal, c.maxVal, c.isInt, c.label);
+                                    }
+                                }
+                                if (safeUnit != nullptr)
+                                    safeUnit->updateLfoMapButtonText();
+                            });
+        });
         rackUnits.add(unit);
         rackBay.addAndMakeVisible(unit);
     }
@@ -1206,6 +1395,17 @@ PerformanceRackState PerformanceComponent::getState() const
         res.enabled = !fx->getBypassed();
         if (auto scriptFx = std::dynamic_pointer_cast<RackScriptDSP>(fx))
             res.scriptCode = scriptFx->getScriptSourceCode();
+        if (auto lfoFx = std::dynamic_pointer_cast<RackMidiLFO>(fx))
+        {
+            res.lfoTargetEffectId = lfoFx->getTargetEffectId();
+            res.lfoTargetParamId = lfoFx->getTargetParamId();
+            res.lfoTargetLabel = lfoFx->getTargetDisplayLabel();
+            res.lfoTargetMin = lfoFx->getTargetMinVal();
+            res.lfoTargetMax = lfoFx->getTargetMaxVal();
+            res.lfoTargetIsInt = lfoFx->getTargetIsInt();
+        }
+        if (auto convFx = std::dynamic_pointer_cast<RackConvolutionReverb>(fx))
+            res.irFilePath = convFx->getIrFilePath();
         for (const auto& p : fx->getParameterInfos())
         {
             float val = fx->getParameter(p.id);
@@ -1237,6 +1437,20 @@ void PerformanceComponent::setState(const PerformanceRackState& state)
             {
                 if (es.scriptCode.isNotEmpty())
                     scriptFx->compileAndSetScript(es.scriptCode, es.parameters.empty());
+            }
+            if (auto lfoFx = std::dynamic_pointer_cast<RackMidiLFO>(fx))
+            {
+                if (es.lfoTargetEffectId.isNotEmpty() && es.lfoTargetParamId.isNotEmpty())
+                {
+                    lfoFx->setMappingTarget(es.lfoTargetEffectId, es.lfoTargetParamId,
+                                            es.lfoTargetMin, es.lfoTargetMax,
+                                            es.lfoTargetIsInt, es.lfoTargetLabel);
+                }
+            }
+            if (auto convFx = std::dynamic_pointer_cast<RackConvolutionReverb>(fx))
+            {
+                if (es.irFilePath.isNotEmpty())
+                    convFx->loadIrFromFile(juce::File(es.irFilePath));
             }
             auto pInfos = fx->getParameterInfos();
             for (size_t i = 0; i < pInfos.size() && i < es.parameters.size(); ++i)

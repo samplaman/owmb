@@ -270,7 +270,19 @@ void OpenWavAudioProcessor::setFullPluginState(const PluginFullState& s, bool pr
 
 void OpenWavAudioProcessor::handleNoteOn(juce::MidiKeyboardState*, int midiChannel, int midiNoteNumber, float velocity)
 {
-    triggerNoteOnInternal(midiChannel, midiNoteNumber, velocity, false);
+    juce::MidiBuffer kbMidi;
+    const int effCh = juce::jlimit(1, 16, midiChannel);
+    kbMidi.addEvent(juce::MidiMessage::noteOn(effCh, midiNoteNumber, velocity), 0);
+    audioEngine.getPerformanceRack().processMidiBlock(kbMidi, 0, 120.0, false);
+
+    for (const auto metadata : kbMidi)
+    {
+        const auto msg = metadata.getMessage();
+        if (msg.isNoteOn())
+            triggerNoteOnInternal(msg.getChannel(), msg.getNoteNumber(), msg.getFloatVelocity(), false);
+        else if (msg.isNoteOff())
+            triggerNoteOffInternal(msg.getChannel(), msg.getNoteNumber(), msg.getFloatVelocity(), false);
+    }
 }
 
 bool OpenWavAudioProcessor::triggerSingleRackSlotNoteOn(int slotIndex, const SamplerRackSlotState& slot, int midiNoteNumber, float velocity, bool isInternalMidiFile)
@@ -876,7 +888,17 @@ void OpenWavAudioProcessor::triggerNoteOnInternal(int midiChannel, int midiNoteN
 
 void OpenWavAudioProcessor::handleNoteOff(juce::MidiKeyboardState*, int midiChannel, int midiNoteNumber, float velocity)
 {
-    triggerNoteOffInternal(midiChannel, midiNoteNumber, velocity, false);
+    juce::MidiBuffer kbMidi;
+    const int effCh = juce::jlimit(1, 16, midiChannel);
+    kbMidi.addEvent(juce::MidiMessage::noteOff(effCh, midiNoteNumber, velocity), 0);
+    audioEngine.getPerformanceRack().processMidiBlock(kbMidi, 0, 120.0, false);
+
+    for (const auto metadata : kbMidi)
+    {
+        const auto msg = metadata.getMessage();
+        if (msg.isNoteOff())
+            triggerNoteOffInternal(msg.getChannel(), msg.getNoteNumber(), msg.getFloatVelocity(), false);
+    }
 }
 
 void OpenWavAudioProcessor::triggerNoteOffInternal(int midiChannel, int midiNoteNumber, float /*velocity*/, bool isInternalMidiFile)
@@ -1064,6 +1086,9 @@ void OpenWavAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     // Drain any pending UI Stop / Load commands BEFORE advancing the internal MIDI sequencer
     // so a Stop command queued right before loadAndPlayMidiFile never kills t = 0.0 Note-On events!
     audioEngine.drainPendingCommandsNow();
+
+    // Run Performance Rack MIDI Effects (Chord Progression + Mappable MIDI LFO)
+    audioEngine.getPerformanceRack().processMidiBlock(midiMessages, buffer.getNumSamples(), hostBpm, hostPlaying);
 
     // Process all incoming MIDI events cleanly (Note On/Off, Sustain CC 64, All Notes/Sound Off)
     for (const auto metadata : midiMessages)

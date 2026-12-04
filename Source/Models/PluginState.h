@@ -385,6 +385,13 @@ struct RackEffectState
     float wetDry { 0.5f };
     std::vector<float> parameters;
     juce::String scriptCode;
+    juce::String lfoTargetEffectId;
+    juce::String lfoTargetParamId;
+    juce::String lfoTargetLabel;
+    float lfoTargetMin { 0.0f };
+    float lfoTargetMax { 1.0f };
+    bool lfoTargetIsInt { false };
+    juce::String irFilePath;
 
     juce::var toVar() const
     {
@@ -400,6 +407,17 @@ struct RackEffectState
         obj->setProperty("parameters", pArray);
         if (scriptCode.isNotEmpty())
             obj->setProperty("scriptCode", scriptCode);
+        if (lfoTargetEffectId.isNotEmpty())
+        {
+            obj->setProperty("lfoTargetEffectId", lfoTargetEffectId);
+            obj->setProperty("lfoTargetParamId", lfoTargetParamId);
+            obj->setProperty("lfoTargetLabel", lfoTargetLabel);
+            obj->setProperty("lfoTargetMin", lfoTargetMin);
+            obj->setProperty("lfoTargetMax", lfoTargetMax);
+            obj->setProperty("lfoTargetIsInt", lfoTargetIsInt);
+        }
+        if (irFilePath.isNotEmpty())
+            obj->setProperty("irFilePath", irFilePath);
         return juce::var(obj);
     }
 
@@ -420,6 +438,13 @@ struct RackEffectState
         }
         if (obj->hasProperty("scriptCode"))
             s.scriptCode = obj->getProperty("scriptCode").toString();
+        if (obj->hasProperty("lfoTargetEffectId")) s.lfoTargetEffectId = obj->getProperty("lfoTargetEffectId").toString();
+        if (obj->hasProperty("lfoTargetParamId")) s.lfoTargetParamId = obj->getProperty("lfoTargetParamId").toString();
+        if (obj->hasProperty("lfoTargetLabel")) s.lfoTargetLabel = obj->getProperty("lfoTargetLabel").toString();
+        if (obj->hasProperty("lfoTargetMin")) s.lfoTargetMin = static_cast<float>(static_cast<double>(obj->getProperty("lfoTargetMin")));
+        if (obj->hasProperty("lfoTargetMax")) s.lfoTargetMax = static_cast<float>(static_cast<double>(obj->getProperty("lfoTargetMax")));
+        if (obj->hasProperty("lfoTargetIsInt")) s.lfoTargetIsInt = static_cast<bool>(obj->getProperty("lfoTargetIsInt"));
+        if (obj->hasProperty("irFilePath")) s.irFilePath = obj->getProperty("irFilePath").toString();
         return s;
     }
 
@@ -437,6 +462,17 @@ struct RackEffectState
         xml->setAttribute("parameters", paramStrs.joinIntoString(","));
         if (scriptCode.isNotEmpty())
             xml->setAttribute("scriptCode", scriptCode);
+        if (lfoTargetEffectId.isNotEmpty())
+        {
+            xml->setAttribute("lfoTargetEffectId", lfoTargetEffectId);
+            xml->setAttribute("lfoTargetParamId", lfoTargetParamId);
+            xml->setAttribute("lfoTargetLabel", lfoTargetLabel);
+            xml->setAttribute("lfoTargetMin", static_cast<double>(lfoTargetMin));
+            xml->setAttribute("lfoTargetMax", static_cast<double>(lfoTargetMax));
+            xml->setAttribute("lfoTargetIsInt", lfoTargetIsInt ? 1 : 0);
+        }
+        if (irFilePath.isNotEmpty())
+            xml->setAttribute("irFilePath", irFilePath);
         return xml;
     }
 
@@ -453,6 +489,13 @@ struct RackEffectState
         for (const auto& ps : paramStrs)
             s.parameters.push_back(ps.getFloatValue());
         s.scriptCode = xml.getStringAttribute("scriptCode");
+        s.lfoTargetEffectId = xml.getStringAttribute("lfoTargetEffectId");
+        s.lfoTargetParamId = xml.getStringAttribute("lfoTargetParamId");
+        s.lfoTargetLabel = xml.getStringAttribute("lfoTargetLabel");
+        s.lfoTargetMin = static_cast<float>(xml.getDoubleAttribute("lfoTargetMin", 0.0));
+        s.lfoTargetMax = static_cast<float>(xml.getDoubleAttribute("lfoTargetMax", 1.0));
+        s.lfoTargetIsInt = xml.getBoolAttribute("lfoTargetIsInt", false);
+        s.irFilePath = xml.getStringAttribute("irFilePath");
         return s;
     }
 };
@@ -667,13 +710,17 @@ struct InstrumentKnobState
     bool showLabel { true };
     float textSize { 12.0f };
     int style { 0 };         // 0 = Modern Arc, 1 = Vintage Bakelite, 2 = Studio Minimal, 3 = Neon Ring, 4 = Custom Filmstrip
-    int controlType { 0 };   // 0 = Rotary, 1 = Filmstrip, 2 = LinearVertical, 3 = LinearHorizontal, 4 = ToggleButton
+    int controlType { 0 };   // 0 = Rotary, 1 = Filmstrip, 2 = LinearVertical, 3 = LinearHorizontal, 4 = ToggleButton, 5 = Menu, 6 = XYPad, 7 = Drawbars
     juce::String colourHex { "FF00D4FF" };
     juce::String trackBgColourHex { "FF2A303C" };
     juce::String textColourHex { "FFE4E8F0" };
     juce::String filmstripImagePath;
     int filmstripNumFrames { 0 };      // 0 = auto-detect from aspect ratio
     bool filmstripHorizontal { false }; // false = vertical strip (DS default), true = horizontal strip
+    juce::StringArray optionNames;      // For <menu><option name="..."/> or multi-state <button>
+    juce::StringArray optionIrPaths;    // Resolved .wav/.aif/.flac IR paths per <menu><option>
+    juce::String irTargetEffectId;      // Target ConvolutionReverb instanceId for IR switching
+    float secondaryValue { 0.5f };      // For <xyPad> Y axis
     std::vector<InstrumentMacroTarget> targets;
 
     juce::var toVar() const
@@ -702,6 +749,23 @@ struct InstrumentKnobState
             obj->setProperty("filmstripImagePath", filmstripImagePath);
         obj->setProperty("filmstripNumFrames", filmstripNumFrames);
         obj->setProperty("filmstripHorizontal", filmstripHorizontal);
+        obj->setProperty("secondaryValue", secondaryValue);
+        if (!optionNames.isEmpty())
+        {
+            juce::Array<juce::var> optArr;
+            for (const auto& on : optionNames)
+                optArr.add(on);
+            obj->setProperty("optionNames", optArr);
+        }
+        if (!optionIrPaths.isEmpty())
+        {
+            juce::Array<juce::var> irArr;
+            for (const auto& ip : optionIrPaths)
+                irArr.add(ip);
+            obj->setProperty("optionIrPaths", irArr);
+        }
+        if (irTargetEffectId.isNotEmpty())
+            obj->setProperty("irTargetEffectId", irTargetEffectId);
         juce::Array<juce::var> targetArr;
         for (const auto& t : targets)
             targetArr.add(t.toVar());
@@ -738,6 +802,19 @@ struct InstrumentKnobState
         if (obj->hasProperty("filmstripImagePath")) k.filmstripImagePath = obj->getProperty("filmstripImagePath").toString();
         if (obj->hasProperty("filmstripNumFrames")) k.filmstripNumFrames = static_cast<int>(obj->getProperty("filmstripNumFrames"));
         if (obj->hasProperty("filmstripHorizontal")) k.filmstripHorizontal = static_cast<bool>(obj->getProperty("filmstripHorizontal"));
+        if (obj->hasProperty("secondaryValue")) k.secondaryValue = static_cast<float>(obj->getProperty("secondaryValue"));
+        if (obj->hasProperty("optionNames") && obj->getProperty("optionNames").isArray())
+        {
+            for (const auto& ov : *obj->getProperty("optionNames").getArray())
+                k.optionNames.add(ov.toString());
+        }
+        if (obj->hasProperty("optionIrPaths") && obj->getProperty("optionIrPaths").isArray())
+        {
+            for (const auto& iv : *obj->getProperty("optionIrPaths").getArray())
+                k.optionIrPaths.add(iv.toString());
+        }
+        if (obj->hasProperty("irTargetEffectId"))
+            k.irTargetEffectId = obj->getProperty("irTargetEffectId").toString();
         if (obj->hasProperty("targets") && obj->getProperty("targets").isArray())
         {
             for (const auto& tv : *obj->getProperty("targets").getArray())
@@ -775,6 +852,13 @@ struct InstrumentKnobState
             xml->setAttribute("filmstripImagePath", filmstripImagePath);
         xml->setAttribute("filmstripNumFrames", filmstripNumFrames);
         xml->setAttribute("filmstripHorizontal", filmstripHorizontal ? 1 : 0);
+        xml->setAttribute("secondaryValue", static_cast<double>(secondaryValue));
+        if (!optionNames.isEmpty())
+            xml->setAttribute("optionNames", optionNames.joinIntoString("|"));
+        if (!optionIrPaths.isEmpty())
+            xml->setAttribute("optionIrPaths", optionIrPaths.joinIntoString("|"));
+        if (irTargetEffectId.isNotEmpty())
+            xml->setAttribute("irTargetEffectId", irTargetEffectId);
         for (const auto& t : targets)
             xml->addChildElement(t.toXml().release());
         return xml;
@@ -805,6 +889,12 @@ struct InstrumentKnobState
         k.filmstripImagePath = xml.getStringAttribute("filmstripImagePath");
         k.filmstripNumFrames = xml.getIntAttribute("filmstripNumFrames", 0);
         k.filmstripHorizontal = xml.getBoolAttribute("filmstripHorizontal", false);
+        k.secondaryValue = static_cast<float>(xml.getDoubleAttribute("secondaryValue", 0.5));
+        if (xml.hasAttribute("optionNames"))
+            k.optionNames.addTokens(xml.getStringAttribute("optionNames"), "|", "");
+        if (xml.hasAttribute("optionIrPaths"))
+            k.optionIrPaths.addTokens(xml.getStringAttribute("optionIrPaths"), "|", "");
+        k.irTargetEffectId = xml.getStringAttribute("irTargetEffectId");
         for (auto* child : xml.getChildIterator())
         {
             if (child->hasTagName("MacroTarget"))

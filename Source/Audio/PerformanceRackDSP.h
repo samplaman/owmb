@@ -44,7 +44,11 @@ enum class PerformanceEffectType : int
     ShimmerReverb,
     TapeFlutter,
     TransientShaper,
-    ScriptDSP
+    ScriptDSP,
+    MidiChordProgression,
+    MidiLFO,
+    ConvolutionReverb,
+    MidiArpeggiator
 };
 
 struct EffectParamInfo
@@ -937,6 +941,252 @@ private:
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
+//  23. MIDI Chord Progression Generator / Harmonizer (Real-Time MIDI FX)
+// ─────────────────────────────────────────────────────────────────────────────
+class RackMidiChordProgression : public RackEffectBase
+{
+public:
+    RackMidiChordProgression();
+    void prepare(double sampleRate, int maxBlockSize) override;
+    void reset() override;
+    void process(juce::AudioBuffer<float>&) override {}
+    void processMidiBlock(juce::MidiBuffer& midiMessages, int numSamples, double sampleRate, double hostBpm, bool hostPlaying);
+
+    PerformanceEffectType getType() const override { return PerformanceEffectType::MidiChordProgression; }
+    juce::String getName() const override { return "MIDI Chord Progression"; }
+    juce::Colour getAccentColour() const override { return juce::Colour(56, 189, 248); }
+
+    std::vector<EffectParamInfo> getParameterInfos() const override;
+    void setParameter(const juce::String& paramId, float value) override;
+    float getParameter(const juce::String& paramId) const override;
+
+    juce::StringArray getPresetNames() const override;
+    void loadPreset(int presetIndex) override;
+
+    float getTelemetryMeter() const override { return currentTelemetryMeter.load(std::memory_order_relaxed); }
+
+private:
+    static constexpr int kMaxChordNotes = 8;
+    struct ActiveChordNote
+    {
+        std::array<int8_t, kMaxChordNotes> notes {};
+        uint8_t count { 0 };
+    };
+
+    int buildChordForNote(int inputNote, std::array<int8_t, kMaxChordNotes>& outNotes) const;
+    int quantizeNoteToScale(int note, int rootNote, int scaleMode) const;
+
+    std::array<std::array<ActiveChordNote, 128>, 16> activeInputNotes {};
+    double currentSr { 44100.0 };
+    double stepSampleAccum { 0.0 };
+    std::atomic<int> currentStep { 0 };
+    std::atomic<float> currentTelemetryMeter { 0.0f };
+
+    // Parameters
+    std::atomic<float> progressionIdx { 1.0f }; // 0=Static, 1=Pop I-V-vi-IV, ...
+    std::atomic<float> chordTypeIdx { 0.0f };   // 0=Maj, 1=Min, ...
+    std::atomic<float> rootKeyIdx { 0.0f };     // 0=C .. 11=B
+    std::atomic<float> scaleModeIdx { 1.0f };   // 0=Off, 1=Major, 2=Minor, 3=Dorian, 4=Pentatonic
+    std::atomic<float> inversionVal { 0.0f };   // -2 .. +2
+    std::atomic<float> stepModeIdx { 0.0f };    // 0=Per Note, 1=1 Bar, 2=2 Beats
+    std::atomic<float> velScalePct { 85.0f };   // 25% .. 125%
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  24. Mappable MIDI & Rack Parameter LFO (Real-Time Modulation Source)
+// ─────────────────────────────────────────────────────────────────────────────
+class RackMidiLFO : public RackEffectBase
+{
+public:
+    RackMidiLFO();
+    void prepare(double sampleRate, int maxBlockSize) override;
+    void reset() override;
+    void process(juce::AudioBuffer<float>&) override {}
+
+    PerformanceEffectType getType() const override { return PerformanceEffectType::MidiLFO; }
+    juce::String getName() const override { return "MIDI LFO (Mappable)"; }
+    juce::Colour getAccentColour() const override { return juce::Colour(168, 85, 247); }
+
+    std::vector<EffectParamInfo> getParameterInfos() const override;
+    void setParameter(const juce::String& paramId, float value) override;
+    float getParameter(const juce::String& paramId) const override;
+
+    juce::StringArray getPresetNames() const override;
+    void loadPreset(int presetIndex) override;
+
+    float getTelemetryMeter() const override { return currentTelemetryMeter.load(std::memory_order_relaxed); }
+
+    // Target mapping API (UI thread sets; audio thread reads lock-free via hashes/atomics)
+    void setMappingTarget(const juce::String& effectId,
+                          const juce::String& paramId,
+                          float minVal,
+                          float maxVal,
+                          bool isInt,
+                          const juce::String& displayLabel);
+    void clearMappingTarget();
+
+    juce::String getTargetEffectId() const;
+    juce::String getTargetParamId() const;
+    juce::String getTargetDisplayLabel() const;
+    float getTargetMinVal() const { return targetMinVal.load(std::memory_order_relaxed); }
+    float getTargetMaxVal() const { return targetMaxVal.load(std::memory_order_relaxed); }
+    bool getTargetIsInt() const { return targetIsInt.load(std::memory_order_relaxed); }
+
+    // Audio-thread LFO advancement (returns normalized 0..1 modulated value)
+    float advanceBlock(int numSamples, double sampleRate, const juce::MidiBuffer& midiMessages);
+    uint64_t getTargetEffectHash() const { return targetEffectHash.load(std::memory_order_relaxed); }
+    void getTargetParamForAudio(juce::String& outParamId, float& outMin, float& outMax, bool& outIsInt) const;
+    int getMidiCcNumber() const { return juce::jlimit(1, 127, static_cast<int>(midiCcNum.load(std::memory_order_relaxed) + 0.5f)); }
+
+    static uint64_t fnv1a64(const juce::String& s);
+
+private:
+    double currentSr { 44100.0 };
+    double phase { 0.0 };
+    float shValue { 0.0f };
+    bool shTriggered { false };
+    uint32_t rngState { 0x12345678u };
+    int lastSentCcValue { -1 };
+    int lastSentPitchValue { -1 };
+
+    std::atomic<float> currentTelemetryMeter { 0.0f };
+
+    // Parameters
+    std::atomic<float> rateHz { 1.5f };       // 0.05 .. 20.0 Hz
+    std::atomic<float> waveformIdx { 0.0f };  // 0=Sine, 1=Tri, 2=SawUp, 3=SawDn, 4=Square, 5=S&H
+    std::atomic<float> depthPct { 50.0f };    // 0 .. 100 %
+    std::atomic<float> centerPct { 50.0f };   // 0 .. 100 %
+    std::atomic<float> polarityIdx { 0.0f };  // 0=Bipolar, 1=Unipolar+, 2=Unipolar-
+    std::atomic<float> retriggerIdx { 0.0f }; // 0=Free, 1=Note On
+    std::atomic<float> midiCcNum { 1.0f };    // 1 .. 127
+
+    mutable juce::SpinLock mappingLock;
+    juce::String targetEffectId;
+    juce::String targetParamId;
+    juce::String targetLabel { "Unmapped" };
+    std::atomic<uint64_t> targetEffectHash { 0 };
+    std::atomic<float> targetMinVal { 0.0f };
+    std::atomic<float> targetMaxVal { 1.0f };
+    std::atomic<bool> targetIsInt { false };
+
+    friend class PerformanceRackDSP;
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  25. IR Convolution Reverb (WAV / AIFF / FLAC + Built-In Procedural IRs)
+// ─────────────────────────────────────────────────────────────────────────────
+class RackConvolutionReverb : public RackEffectBase
+{
+public:
+    RackConvolutionReverb();
+    void prepare(double sampleRate, int maxBlockSize) override;
+    void reset() override;
+    void process(juce::AudioBuffer<float>& buffer) override;
+
+    PerformanceEffectType getType() const override { return PerformanceEffectType::ConvolutionReverb; }
+    juce::String getName() const override { return "IR Convolution Reverb"; }
+    juce::Colour getAccentColour() const override { return juce::Colour(45, 212, 191); }
+
+    std::vector<EffectParamInfo> getParameterInfos() const override;
+    void setParameter(const juce::String& paramId, float value) override;
+    float getParameter(const juce::String& paramId) const override;
+
+    juce::StringArray getPresetNames() const override;
+    void loadPreset(int presetIndex) override;
+
+    float getTelemetryMeter() const override { return currentTelemetryMeter.load(std::memory_order_relaxed); }
+
+    bool loadIrFromFile(const juce::File& file);
+    juce::String getIrFilePath() const;
+    juce::String getIrDisplayName() const;
+
+private:
+    void loadBuiltInIr(int presetIndex);
+
+    juce::dsp::Convolution convolution;
+    juce::AudioBuffer<float> dryBuffer;
+    juce::AudioBuffer<float> preDelayBuffer;
+    int preDelayWritePos { 0 };
+    double currentSr { 44100.0 };
+    int currentMaxBlock { 512 };
+    bool isPrepared { false };
+
+    float lpStateL { 0.0f }, lpStateR { 0.0f };
+    float hpStateL { 0.0f }, hpStateR { 0.0f };
+    float hpPrevInL { 0.0f }, hpPrevInR { 0.0f };
+
+    std::atomic<float> predelayMs { 12.0f };
+    std::atomic<float> lowCutHz { 80.0f };
+    std::atomic<float> highCutHz { 14000.0f };
+    std::atomic<float> widthPct { 100.0f };
+    std::atomic<float> gainDb { 0.0f };
+    std::atomic<float> mixPercent { 35.0f };
+    std::atomic<float> currentTelemetryMeter { 0.0f };
+
+    mutable juce::SpinLock irMetaLock;
+    juce::String irFilePath;
+    juce::String irDisplayName { "Studio Plate" };
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  26. MIDI Arpeggiator (Tempo-Synced Real-Time Pattern Sequencer)
+// ─────────────────────────────────────────────────────────────────────────────
+class RackMidiArpeggiator : public RackEffectBase
+{
+public:
+    RackMidiArpeggiator();
+    void prepare(double sampleRate, int maxBlockSize) override;
+    void reset() override;
+    void process(juce::AudioBuffer<float>&) override {}
+    void processMidiBlock(juce::MidiBuffer& midiMessages, int numSamples, double sampleRate, double hostBpm, bool hostPlaying);
+
+    PerformanceEffectType getType() const override { return PerformanceEffectType::MidiArpeggiator; }
+    juce::String getName() const override { return "MIDI Arpeggiator"; }
+    juce::Colour getAccentColour() const override { return juce::Colour(244, 114, 182); }
+
+    std::vector<EffectParamInfo> getParameterInfos() const override;
+    void setParameter(const juce::String& paramId, float value) override;
+    float getParameter(const juce::String& paramId) const override;
+
+    juce::StringArray getPresetNames() const override;
+    void loadPreset(int presetIndex) override;
+
+    float getTelemetryMeter() const override { return currentTelemetryMeter.load(std::memory_order_relaxed); }
+
+private:
+    static constexpr int kMaxPoolNotes = 32;
+    void addHeldNote(int note, uint8_t vel, int channel);
+    void removeHeldNote(int note);
+    void emitActiveNoteOffs(juce::MidiBuffer& out, int samplePos);
+    int buildSequence(std::array<int8_t, 128>& outNotes) const;
+
+    std::array<uint8_t, 128> heldVelocities {};
+    std::array<int8_t, kMaxPoolNotes> asPlayedNotes {};
+    int asPlayedCount { 0 };
+    int heldChannel { 1 };
+    bool latchResetOnNextNote { false };
+
+    std::array<int8_t, kMaxPoolNotes> activePlayingNotes {};
+    int activePlayingCount { 0 };
+    int activePlayingChannel { 1 };
+
+    double currentSr { 44100.0 };
+    double stepSampleAccum { 0.0 };
+    double gateRemainingSamples { 0.0 };
+    int arpStepIndex { 0 };
+    uint32_t rngState { 0xCAFEBABEu };
+    std::atomic<float> currentTelemetryMeter { 0.0f };
+
+    std::atomic<float> rateIdx { 6.0f };      // 0..8 (6 = 1/16)
+    std::atomic<float> patternIdx { 0.0f };   // 0=Up,1=Down,2=Up/Down,3=Down/Up,4=Random,5=AsPlayed,6=Chord
+    std::atomic<float> octavesVal { 2.0f };   // 1..4
+    std::atomic<float> gatePct { 65.0f };     // 10..100%
+    std::atomic<float> swingPct { 0.0f };     // 0..65%
+    std::atomic<float> latchMode { 0.0f };    // 0=Off, 1=On
+    std::atomic<float> velModeIdx { 0.0f };   // 0=Input, 1=Fixed 100, 2=Accent 1-4
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
 //  PerformanceRackDSP: Lock-Free Multi-Effect Signal Chain Manager
 // ─────────────────────────────────────────────────────────────────────────────
 class PerformanceRackDSP
@@ -948,6 +1198,7 @@ public:
     void prepare(double sampleRate, int maxBlockSize);
     void reset();
     void process(juce::AudioBuffer<float>& buffer);
+    void processMidiBlock(juce::MidiBuffer& midiMessages, int numSamples, double hostBpm, bool hostPlaying);
 
     // Rack Chain Operations (Called from UI thread, synchronized for audio thread)
     std::shared_ptr<RackEffectBase> addEffect(PerformanceEffectType type);

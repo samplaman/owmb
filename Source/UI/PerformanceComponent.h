@@ -97,6 +97,9 @@ public:
     void updateTelemetry();
     void syncKnobValues();
     void rebuildParameterControls();
+    void updateLfoMapButtonText();
+    void updateIrButtonText();
+    void setMapLfoCallback(std::function<void(RackUnitComponent*, std::shared_ptr<RackMidiLFO>)> cb) { mapLfoCallback = std::move(cb); }
 
 private:
     void drawRackOverlay(juce::Graphics& g, const juce::Rectangle<float>& bounds);
@@ -111,6 +114,7 @@ private:
     std::function<void(int)> deleteCallback;
     std::function<void()> paramsChangedCallback;
     std::function<void(int, const EffectParamInfo&)> knobRightClickCallback;
+    std::function<void(RackUnitComponent*, std::shared_ptr<RackMidiLFO>)> mapLfoCallback;
 
     // Header Controls
     juce::Label slotLabel;
@@ -118,6 +122,9 @@ private:
     juce::Label titleBadge;
     juce::ComboBox presetCombo;
     juce::TextButton btnEditScript { "Edit Code" };
+    juce::TextButton btnMapLfo { "Map: Unmapped" };
+    juce::TextButton btnLoadIr { "Load IR..." };
+    std::unique_ptr<juce::FileChooser> irFileChooser;
     juce::TextButton btnMoveUp { "Move Up" };
     juce::TextButton btnMoveDown { "Move Down" };
     juce::TextButton btnDelete { "X" };

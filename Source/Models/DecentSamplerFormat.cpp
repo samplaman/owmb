@@ -1536,7 +1536,30 @@ bool DecentSamplerFormat::parseFile(
         slot.dsType = tName;
         slot.instanceId = "ds_fx_" + juce::String(slotIdx);
 
-        if (tName == "reverb")
+        if (tName == "convolution" || tName == "convolution_reverb" || tName == "ir")
+        {
+            slot.owmbType = PerformanceEffectType::ConvolutionReverb;
+            slot.proto = PerformanceRackDSP::createEffect(slot.owmbType);
+            if (auto conv = std::dynamic_pointer_cast<RackConvolutionReverb>(slot.proto))
+            {
+                if (eff != nullptr)
+                {
+                    const juce::String irRel = eff->getStringAttribute("irFile",
+                                                eff->getStringAttribute("ir_file",
+                                                eff->getStringAttribute("file",
+                                                eff->getStringAttribute("path"))));
+                    if (irRel.isNotEmpty())
+                    {
+                        const juce::File irFile = resolveDsRelativeFile(baseDir, irRel);
+                        if (irFile.existsAsFile())
+                            conv->loadIrFromFile(irFile);
+                    }
+                    const double rawMix = eff->getDoubleAttribute("mix", eff->getDoubleAttribute("wetLevel", 0.35));
+                    conv->setParameter("mix", static_cast<float>(juce::jlimit(0.0, 100.0, rawMix <= 1.5 ? rawMix * 100.0 : rawMix)));
+                }
+            }
+        }
+        else if (tName == "reverb")
         {
             slot.owmbType = PerformanceEffectType::Reverb;
             slot.proto = PerformanceRackDSP::createEffect(slot.owmbType);
@@ -1839,11 +1862,14 @@ bool DecentSamplerFormat::parseFile(
         {
             const bool isLabeledKnobTag = kn.hasTagName("labeled-knob");
             const bool isButtonTag = kn.hasTagName("button");
+            const bool isMenuTag = kn.hasTagName("menu");
+            const bool isXyPadTag = kn.hasTagName("xyPad");
+            const bool isDrawbarsTag = kn.hasTagName("drawbars");
             const bool isControlTag = kn.hasTagName("control") || kn.hasTagName("slider");
             const juce::String styleStr = kn.getStringAttribute("style", isLabeledKnobTag ? "rotary" : "rotary_vertical_drag").toLowerCase();
 
-            // Skip non-interactive / menu-only elements
-            if (!isLabeledKnobTag && !isButtonTag && !isControlTag)
+            // Skip non-interactive / unknown elements
+            if (!isLabeledKnobTag && !isButtonTag && !isMenuTag && !isXyPadTag && !isDrawbarsTag && !isControlTag)
                 return;
 
             InstrumentKnobState k;
@@ -1857,25 +1883,61 @@ bool DecentSamplerFormat::parseFile(
                 k.showLabel = isLabeledKnobTag && k.label.isNotEmpty();
 
             if (k.label.isEmpty())
-                k.label = "Control " + juce::String(parsed.instrument.knobs.size() + 1);
+            {
+                if (isXyPadTag) k.label = "XY Pad";
+                else if (isDrawbarsTag) k.label = "Drawbars";
+                else if (isMenuTag) k.label = "Menu";
+                else k.label = "Control " + juce::String(parsed.instrument.knobs.size() + 1);
+            }
 
             // Custom Filmstrip Image (customSkinImage / custom_skin_vertical_drag / custom_skin_horizontal_drag)
             juce::String skinRel = kn.getStringAttribute("customSkinImage",
                                    kn.getStringAttribute("image", kn.getStringAttribute("mainImage")));
 
-            // Handle DecentSampler multi-state <button><state name="..." mainImage="..."> elements
+            // Handle DecentSampler multi-state <button><state name="..." mainImage="..."> & <menu><option name="...">
             int numStates = 0;
             const juce::XmlElement* activeStateXml = nullptr;
+            int irTargetEffPos = -1;
             for (auto* st : kn.getChildIterator())
             {
-                if (st->hasTagName("state"))
+                if (st->hasTagName("state") || st->hasTagName("option"))
                 {
+                    const juce::String optName = st->getStringAttribute("name", "Option " + juce::String(numStates + 1));
+                    k.optionNames.add(optName);
+
+                    juce::String resolvedOptIr;
+                    for (auto* ob : st->getChildIterator())
+                    {
+                        if (!ob->hasTagName("binding"))
+                            continue;
+                        const juce::String bParam = ob->getStringAttribute("parameter").trim().toUpperCase();
+                        const juce::String bVal = ob->getStringAttribute("translationValue",
+                                                  ob->getStringAttribute("value"));
+                        const bool looksLikeIrPath = bVal.endsWithIgnoreCase(".wav")
+                            || bVal.endsWithIgnoreCase(".aif")
+                            || bVal.endsWithIgnoreCase(".aiff")
+                            || bVal.endsWithIgnoreCase(".flac");
+                        if (bVal.isNotEmpty() && (bParam.contains("IR") || bParam.contains("FILE") || looksLikeIrPath))
+                        {
+                            const juce::File irF = resolveDsRelativeFile(baseDir, bVal);
+                            if (irF.existsAsFile())
+                            {
+                                resolvedOptIr = irF.getFullPathName();
+                                if (irTargetEffPos < 0)
+                                    irTargetEffPos = ob->hasAttribute("effectIndex")
+                                        ? ob->getIntAttribute("effectIndex", 0)
+                                        : ob->getIntAttribute("position", 0);
+                            }
+                        }
+                    }
+                    k.optionIrPaths.add(resolvedOptIr);
+
                     if (numStates == kn.getIntAttribute("value", 0))
                         activeStateXml = st;
                     ++numStates;
                 }
             }
-            if (isButtonTag && activeStateXml != nullptr)
+            if ((isButtonTag || isMenuTag) && activeStateXml != nullptr)
             {
                 if (skinRel.isEmpty())
                     skinRel = activeStateXml->getStringAttribute("mainImage", activeStateXml->getStringAttribute("image"));
@@ -1923,10 +1985,12 @@ bool DecentSamplerFormat::parseFile(
             }
 
             k.textSize = static_cast<float>(juce::jlimit(8.0, 36.0, kn.getDoubleAttribute("textSize", 12.0)));
-            const int defaultW = (filmstripFrameW > 0) ? filmstripFrameW : (isButtonTag ? 84 : 80);
+            const int defaultW = (filmstripFrameW > 0) ? filmstripFrameW
+                : (isXyPadTag ? 150 : (isDrawbarsTag ? 180 : (isMenuTag ? 120 : (isButtonTag ? 84 : 80))));
             const int wPx = juce::jlimit(4, 2048, kn.getIntAttribute("width", defaultW));
             const int defaultLabeledH = wPx + juce::jlimit(16, 40, juce::roundToInt(k.textSize * 1.45f));
-            const int defaultControlH = (filmstripFrameH > 0) ? filmstripFrameH : (isButtonTag ? 32 : wPx);
+            const int defaultControlH = (filmstripFrameH > 0) ? filmstripFrameH
+                : (isXyPadTag ? 120 : (isDrawbarsTag ? 110 : ((isButtonTag || isMenuTag) ? 30 : wPx)));
             const int hPx = kn.hasAttribute("height")
                 ? juce::jlimit(4, 2048, kn.getIntAttribute("height", defaultControlH))
                 : (isLabeledKnobTag ? defaultLabeledH : defaultControlH);
@@ -1941,9 +2005,15 @@ bool DecentSamplerFormat::parseFile(
 
             if (k.controlType != 1)
             {
-                if (isButtonTag)
-                    k.controlType = 4;
-                else if (styleStr.contains("linear") && styleStr.contains("vert"))
+                if (isMenuTag)
+                    k.controlType = 5; // Menu
+                else if (isXyPadTag)
+                    k.controlType = 6; // XYPad
+                else if (isDrawbarsTag)
+                    k.controlType = 7; // Drawbars
+                else if (isButtonTag)
+                    k.controlType = 4; // ToggleButton
+                else if (styleStr.contains("linear") && (styleStr.contains("vert") || hPx > wPx * 1.3))
                     k.controlType = 2; // LinearVertical
                 else if (styleStr.contains("linear"))
                     k.controlType = 3; // LinearHorizontal
@@ -1955,7 +2025,7 @@ bool DecentSamplerFormat::parseFile(
             double maxV = kn.getDoubleAttribute("maxValue", 1.0);
             double rawV = kn.getDoubleAttribute("value", kn.getDoubleAttribute("defaultValue", 0.5 * (minV + maxV)));
 
-            if (isButtonTag && numStates >= 2)
+            if ((isButtonTag || isMenuTag) && numStates >= 2)
             {
                 minV = 0.0;
                 maxV = static_cast<double>(numStates - 1);
@@ -1965,6 +2035,28 @@ bool DecentSamplerFormat::parseFile(
             const double normV = (std::abs(maxV - minV) > 1e-6) ? ((rawV - minV) / (maxV - minV)) : 0.5;
             k.value = juce::jlimit(0.0f, 1.0f, static_cast<float>(normV));
             k.defaultValue = k.value;
+
+            // If this <menu> selects an IR file for Convolution Reverb, ensure the Convolution Reverb rack exists
+            // and auto-load the currently selected dropdown IR into it!
+            bool hasAnyIrOption = false;
+            for (const auto& ip : k.optionIrPaths)
+            {
+                if (ip.isNotEmpty()) { hasAnyIrOption = true; break; }
+            }
+            if (hasAnyIrOption)
+            {
+                auto& convSlot = resolveOrEnsureEffectSlot(irTargetEffPos, PerformanceEffectType::ConvolutionReverb, "convolution");
+                k.irTargetEffectId = convSlot.instanceId;
+                const int selIdx = (k.optionIrPaths.size() >= 2)
+                    ? juce::jlimit(0, k.optionIrPaths.size() - 1, juce::roundToInt(k.value * static_cast<float>(k.optionIrPaths.size() - 1)))
+                    : 0;
+                const juce::String selIrPath = (selIdx >= 0 && selIdx < k.optionIrPaths.size()) ? k.optionIrPaths[selIdx] : juce::String();
+                if (selIrPath.isNotEmpty())
+                {
+                    if (auto conv = std::dynamic_pointer_cast<RackConvolutionReverb>(convSlot.proto))
+                        conv->loadIrFromFile(juce::File(selIrPath));
+                }
+            }
 
             const juce::String fgHex = kn.getStringAttribute("trackForegroundColor");
             if (fgHex.isNotEmpty()) k.colourHex = fgHex;
@@ -2048,6 +2140,42 @@ bool DecentSamplerFormat::parseFile(
                     assignSamplerRange(t,
                         mapDsValueToOwmbParamNorm(slot.proto.get(), t.paramId, param, outAtZero),
                         mapDsValueToOwmbParamNorm(slot.proto.get(), t.paramId, param, outAtOne));
+                }
+                else if (effPos >= 0 && effPos < static_cast<int>(importedSlots.size())
+                         && importedSlots[static_cast<size_t>(effPos)].owmbType == PerformanceEffectType::ConvolutionReverb
+                         && (param.contains("MIX") || param.contains("WET") || param.contains("WIDTH")
+                             || param.contains("DELAY") || param.contains("CUT") || param.contains("REVERB")))
+                {
+                    auto& slot = importedSlots[static_cast<size_t>(effPos)];
+                    t.targetKind = 1;
+                    t.effectId = slot.instanceId;
+                    t.effectType = static_cast<int>(PerformanceEffectType::ConvolutionReverb);
+                    if (param.contains("WIDTH"))           { t.paramId = "width";    t.displayName = "IR Convolution Reverb: Width"; }
+                    else if (param.contains("DELAY"))      { t.paramId = "predelay"; t.displayName = "IR Convolution Reverb: Pre-Delay"; }
+                    else if (param.contains("LOW"))        { t.paramId = "lowCut";   t.displayName = "IR Convolution Reverb: Low Cut"; }
+                    else if (param.contains("HIGH"))       { t.paramId = "highCut";  t.displayName = "IR Convolution Reverb: High Cut"; }
+                    else                                   { t.paramId = "mix";      t.displayName = "IR Convolution Reverb: Mix"; }
+                    double norm0 = outAtZero;
+                    double norm1 = outAtOne;
+                    if (t.paramId == "mix" || t.paramId == "width")
+                    {
+                        if (outAtZero <= 1.5 && outAtOne <= 1.5)
+                        {
+                            norm0 = outAtZero;
+                            norm1 = outAtOne;
+                        }
+                        else
+                        {
+                            norm0 = mapDsValueToOwmbParamNorm(slot.proto.get(), t.paramId, param, outAtZero);
+                            norm1 = mapDsValueToOwmbParamNorm(slot.proto.get(), t.paramId, param, outAtOne);
+                        }
+                    }
+                    else
+                    {
+                        norm0 = mapDsValueToOwmbParamNorm(slot.proto.get(), t.paramId, param, outAtZero);
+                        norm1 = mapDsValueToOwmbParamNorm(slot.proto.get(), t.paramId, param, outAtOne);
+                    }
+                    assignSamplerRange(t, norm0, norm1);
                 }
                 else if (param.contains("REVERB"))
                 {
@@ -2176,6 +2304,14 @@ bool DecentSamplerFormat::parseFile(
             {
                 if (b->hasTagName("binding"))
                     parseBindingXml(*b);
+                else if (b->hasTagName("state") || b->hasTagName("option") || b->hasTagName("x") || b->hasTagName("y"))
+                {
+                    for (auto* subB : b->getChildIterator())
+                    {
+                        if (subB->hasTagName("binding"))
+                            parseBindingXml(*subB);
+                    }
+                }
             }
 
             parsed.instrument.knobs.push_back(std::move(k));
@@ -2186,12 +2322,17 @@ bool DecentSamplerFormat::parseFile(
         {
             for (auto* el : container.getChildIterator())
             {
-                if (el->hasTagName("image"))
+                if (el->hasTagName("image") || el->hasTagName("multiFrameImage"))
                     parseImageElement(*el);
                 else if (el->hasTagName("label"))
                     parseLabelElement(*el);
-                else if (el->hasTagName("labeled-knob") || el->hasTagName("control") || el->hasTagName("button"))
+                else if (el->hasTagName("labeled-knob") || el->hasTagName("control")
+                         || el->hasTagName("slider") || el->hasTagName("button")
+                         || el->hasTagName("menu") || el->hasTagName("xyPad")
+                         || el->hasTagName("drawbars"))
+                {
                     parseControlElement(*el);
+                }
             }
         };
 
@@ -2319,6 +2460,8 @@ bool DecentSamplerFormat::parseFile(
                 if (p.id == "mix")
                     res.wetDry = val;
             }
+            if (auto convFx = std::dynamic_pointer_cast<RackConvolutionReverb>(sl.proto))
+                res.irFilePath = convFx->getIrFilePath();
             parsed.presetRackEffects.push_back(std::move(res));
         }
     }

@@ -3520,8 +3520,12 @@ std::shared_ptr<RackEffectBase> PerformanceRackDSP::createEffect(PerformanceEffe
         case PerformanceEffectType::Granulator:      return std::make_shared<RackGranulator>();
         case PerformanceEffectType::ShimmerReverb:   return std::make_shared<RackShimmerReverb>();
         case PerformanceEffectType::TapeFlutter:     return std::make_shared<RackTapeFlutter>();
-        case PerformanceEffectType::TransientShaper: return std::make_shared<RackTransientShaper>();
-        case PerformanceEffectType::ScriptDSP:       return std::make_shared<RackScriptDSP>();
+        case PerformanceEffectType::TransientShaper:      return std::make_shared<RackTransientShaper>();
+        case PerformanceEffectType::ScriptDSP:            return std::make_shared<RackScriptDSP>();
+        case PerformanceEffectType::MidiChordProgression: return std::make_shared<RackMidiChordProgression>();
+        case PerformanceEffectType::MidiLFO:              return std::make_shared<RackMidiLFO>();
+        case PerformanceEffectType::ConvolutionReverb:    return std::make_shared<RackConvolutionReverb>();
+        case PerformanceEffectType::MidiArpeggiator:      return std::make_shared<RackMidiArpeggiator>();
         default: break;
     }
     return nullptr;
@@ -3531,6 +3535,9 @@ std::shared_ptr<RackEffectBase> PerformanceRackDSP::addEffect(PerformanceEffectT
 {
     auto newFx = createEffect(type);
     if (!newFx) return nullptr;
+
+    if (newFx->getId().isEmpty())
+        newFx->setId(juce::Uuid().toString());
 
     newFx->prepare(currentSampleRate, currentBlockSize);
 
@@ -3889,6 +3896,1334 @@ void PerformanceRackDSP::loadRackTemplate(int templateIndex)
         default:
             break;
     }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  23. MIDI Chord Progression Generator / Harmonizer
+// ─────────────────────────────────────────────────────────────────────────────
+RackMidiChordProgression::RackMidiChordProgression()
+{
+    reset();
+}
+
+void RackMidiChordProgression::prepare(double sampleRate, int /*maxBlockSize*/)
+{
+    currentSr = sampleRate > 0.0 ? sampleRate : 44100.0;
+    reset();
+}
+
+void RackMidiChordProgression::reset()
+{
+    for (auto& chArr : activeInputNotes)
+    {
+        for (auto& slot : chArr)
+            slot.count = 0;
+    }
+    stepSampleAccum = 0.0;
+    currentStep.store(0, std::memory_order_relaxed);
+    currentTelemetryMeter.store(0.0f, std::memory_order_relaxed);
+}
+
+std::vector<EffectParamInfo> RackMidiChordProgression::getParameterInfos() const
+{
+    return {
+        { "progression", "Progression", 0.0f, 7.0f, 1.0f, "", true,
+          { "Static Chord", "Pop I-V-vi-IV", "Neo-Soul ii-V-I-vi", "Jazz ii-V-I-VI7",
+            "Epic i-VI-III-VII", "House i-iv-VII-III", "Lofi i-VI-iv-V", "Ambient Sus2-4" } },
+        { "chordType", "Voicing", 0.0f, 10.0f, 0.0f, "", true,
+          { "Major Triad", "Minor Triad", "Power (1-5-8)", "Sus2", "Sus4",
+            "Major 7th", "Minor 7th", "Dominant 7th", "Major 9th", "Minor 9th", "Octave Stack" } },
+        { "rootKey", "Key Root", 0.0f, 11.0f, 0.0f, "", true,
+          { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" } },
+        { "scaleMode", "Scale Lock", 0.0f, 4.0f, 1.0f, "", true,
+          { "Off", "Major", "Natural Minor", "Dorian", "Pentatonic" } },
+        { "inversion", "Inversion", -2.0f, 2.0f, 0.0f, "", true, {} },
+        { "stepMode", "Step Advance", 0.0f, 2.0f, 0.0f, "", true,
+          { "Per Note", "1 Bar", "2 Beats" } },
+        { "velScale", "Chord Vel", 25.0f, 125.0f, 85.0f, "%", false, {} }
+    };
+}
+
+void RackMidiChordProgression::setParameter(const juce::String& paramId, float value)
+{
+    if (paramId == "progression") progressionIdx.store(juce::jlimit(0.0f, 7.0f, value), std::memory_order_relaxed);
+    else if (paramId == "chordType") chordTypeIdx.store(juce::jlimit(0.0f, 10.0f, value), std::memory_order_relaxed);
+    else if (paramId == "rootKey") rootKeyIdx.store(juce::jlimit(0.0f, 11.0f, value), std::memory_order_relaxed);
+    else if (paramId == "scaleMode") scaleModeIdx.store(juce::jlimit(0.0f, 4.0f, value), std::memory_order_relaxed);
+    else if (paramId == "inversion") inversionVal.store(juce::jlimit(-2.0f, 2.0f, value), std::memory_order_relaxed);
+    else if (paramId == "stepMode") stepModeIdx.store(juce::jlimit(0.0f, 2.0f, value), std::memory_order_relaxed);
+    else if (paramId == "velScale") velScalePct.store(juce::jlimit(25.0f, 125.0f, value), std::memory_order_relaxed);
+}
+
+float RackMidiChordProgression::getParameter(const juce::String& paramId) const
+{
+    if (paramId == "progression") return progressionIdx.load(std::memory_order_relaxed);
+    if (paramId == "chordType") return chordTypeIdx.load(std::memory_order_relaxed);
+    if (paramId == "rootKey") return rootKeyIdx.load(std::memory_order_relaxed);
+    if (paramId == "scaleMode") return scaleModeIdx.load(std::memory_order_relaxed);
+    if (paramId == "inversion") return inversionVal.load(std::memory_order_relaxed);
+    if (paramId == "stepMode") return stepModeIdx.load(std::memory_order_relaxed);
+    if (paramId == "velScale") return velScalePct.load(std::memory_order_relaxed);
+    return 0.0f;
+}
+
+juce::StringArray RackMidiChordProgression::getPresetNames() const
+{
+    return {
+        "Pop Anthem (I-V-vi-IV)",
+        "Neo-Soul 7ths (ii-V-I-vi)",
+        "Jazz Lounge 9ths",
+        "Deep House Chords",
+        "Lofi Chill Chords",
+        "Ambient Suspended",
+        "Epic Minor",
+        "Power Fifths Stack"
+    };
+}
+
+void RackMidiChordProgression::loadPreset(int presetIndex)
+{
+    switch (presetIndex)
+    {
+        case 0: setParameter("progression", 1.0f); setParameter("chordType", 0.0f); setParameter("scaleMode", 1.0f); setParameter("inversion", 0.0f); setParameter("stepMode", 0.0f); setParameter("velScale", 85.0f); break;
+        case 1: setParameter("progression", 2.0f); setParameter("chordType", 6.0f); setParameter("scaleMode", 1.0f); setParameter("inversion", 1.0f); setParameter("stepMode", 0.0f); setParameter("velScale", 82.0f); break;
+        case 2: setParameter("progression", 3.0f); setParameter("chordType", 8.0f); setParameter("scaleMode", 1.0f); setParameter("inversion", 1.0f); setParameter("stepMode", 0.0f); setParameter("velScale", 78.0f); break;
+        case 3: setParameter("progression", 5.0f); setParameter("chordType", 6.0f); setParameter("scaleMode", 2.0f); setParameter("inversion", 0.0f); setParameter("stepMode", 0.0f); setParameter("velScale", 88.0f); break;
+        case 4: setParameter("progression", 6.0f); setParameter("chordType", 9.0f); setParameter("scaleMode", 2.0f); setParameter("inversion", -1.0f); setParameter("stepMode", 0.0f); setParameter("velScale", 75.0f); break;
+        case 5: setParameter("progression", 7.0f); setParameter("chordType", 3.0f); setParameter("scaleMode", 1.0f); setParameter("inversion", 1.0f); setParameter("stepMode", 0.0f); setParameter("velScale", 75.0f); break;
+        case 6: setParameter("progression", 4.0f); setParameter("chordType", 1.0f); setParameter("scaleMode", 2.0f); setParameter("inversion", 0.0f); setParameter("stepMode", 0.0f); setParameter("velScale", 90.0f); break;
+        case 7: setParameter("progression", 0.0f); setParameter("chordType", 2.0f); setParameter("scaleMode", 0.0f); setParameter("inversion", 0.0f); setParameter("stepMode", 0.0f); setParameter("velScale", 95.0f); break;
+        default: break;
+    }
+}
+
+int RackMidiChordProgression::quantizeNoteToScale(int note, int rootNote, int scaleMode) const
+{
+    if (scaleMode <= 0)
+        return juce::jlimit(0, 127, note);
+
+    static constexpr int kMajor[7]      = { 0, 2, 4, 5, 7, 9, 11 };
+    static constexpr int kMinor[7]      = { 0, 2, 3, 5, 7, 8, 10 };
+    static constexpr int kDorian[7]     = { 0, 2, 3, 5, 7, 9, 10 };
+    static constexpr int kPentatonic[5] = { 0, 2, 4, 7, 9 };
+
+    const int* scale = kMajor;
+    int scaleLen = 7;
+    if (scaleMode == 2)      scale = kMinor;
+    else if (scaleMode == 3) scale = kDorian;
+    else if (scaleMode == 4) { scale = kPentatonic; scaleLen = 5; }
+
+    const int rel = ((note - rootNote) % 12 + 12) % 12;
+    const int octBase = note - rel;
+
+    int bestOffset = scale[0];
+    int bestDist = 99;
+    for (int i = 0; i < scaleLen; ++i)
+    {
+        int d = std::abs(rel - scale[i]);
+        if (d < bestDist)
+        {
+            bestDist = d;
+            bestOffset = scale[i];
+        }
+    }
+    return juce::jlimit(0, 127, octBase + bestOffset);
+}
+
+int RackMidiChordProgression::buildChordForNote(int inputNote, std::array<int8_t, kMaxChordNotes>& outNotes) const
+{
+    const int prog = juce::jlimit(0, 7, static_cast<int>(progressionIdx.load(std::memory_order_relaxed) + 0.5f));
+    const int cType = juce::jlimit(0, 10, static_cast<int>(chordTypeIdx.load(std::memory_order_relaxed) + 0.5f));
+    const int root = juce::jlimit(0, 11, static_cast<int>(rootKeyIdx.load(std::memory_order_relaxed) + 0.5f));
+    const int scale = juce::jlimit(0, 4, static_cast<int>(scaleModeIdx.load(std::memory_order_relaxed) + 0.5f));
+    const int inv = juce::jlimit(-2, 2, static_cast<int>(std::round(inversionVal.load(std::memory_order_relaxed))));
+    const int step = currentStep.load(std::memory_order_relaxed) & 3;
+
+    // 4-step progressions: { rootOffsetSemitones, chordTypeOverride }
+    struct StepChord { int8_t offset; int8_t chordType; };
+    static constexpr StepChord kProgressions[8][4] = {
+        { { 0, -1 }, { 0, -1 }, { 0, -1 }, { 0, -1 } }, // 0: Static (uses chordType param)
+        { { 0,  0 }, { 7,  0 }, { 9,  1 }, { 5,  0 } }, // 1: Pop I-V-vi-IV
+        { { 2,  6 }, { 7,  7 }, { 0,  5 }, { 9,  6 } }, // 2: Neo-Soul ii7-V7-Imaj7-vi7
+        { { 2,  9 }, { 7,  7 }, { 0,  8 }, { 9,  7 } }, // 3: Jazz ii9-V7-Imaj9-VI7
+        { { 0,  1 }, { 8,  0 }, { 3,  0 }, { 10, 0 } }, // 4: Epic i-VI-III-VII
+        { { 0,  6 }, { 5,  6 }, { 10, 5 }, { 3,  5 } }, // 5: House i7-iv7-VIImaj7-IIImaj7
+        { { 0,  9 }, { 8,  5 }, { 5,  6 }, { 7,  7 } }, // 6: Lofi i9-VImaj7-iv7-V7
+        { { 0,  3 }, { 5,  4 }, { 7,  8 }, { 2,  3 } }  // 7: Ambient Sus2-Sus4
+    };
+
+    int baseNote = quantizeNoteToScale(inputNote, root, scale);
+    int activeChordType = cType;
+    if (prog > 0)
+    {
+        const auto& sc = kProgressions[prog][step];
+        baseNote = juce::jlimit(0, 127, baseNote + sc.offset);
+        if (sc.chordType >= 0)
+            activeChordType = sc.chordType;
+    }
+
+    // Interval templates (up to 5 notes)
+    static constexpr int8_t kChordIntervals[11][5] = {
+        { 0, 4, 7, -1, -1 },     // 0: Major Triad
+        { 0, 3, 7, -1, -1 },     // 1: Minor Triad
+        { 0, 7, 12, -1, -1 },    // 2: Power (1-5-8)
+        { 0, 2, 7, -1, -1 },     // 3: Sus2
+        { 0, 5, 7, -1, -1 },     // 4: Sus4
+        { 0, 4, 7, 11, -1 },     // 5: Major 7th
+        { 0, 3, 7, 10, -1 },     // 6: Minor 7th
+        { 0, 4, 7, 10, -1 },     // 7: Dominant 7th
+        { 0, 4, 7, 11, 14 },     // 8: Major 9th
+        { 0, 3, 7, 10, 14 },     // 9: Minor 9th
+        { -12, 0, 12, -1, -1 }   // 10: Octave Stack
+    };
+
+    int count = 0;
+    for (int i = 0; i < 5 && count < kMaxChordNotes; ++i)
+    {
+        const int8_t iv = kChordIntervals[activeChordType][i];
+        if (iv == -1 && i > 0)
+            break;
+        outNotes[static_cast<size_t>(count++)] = static_cast<int8_t>(juce::jlimit(0, 127, baseNote + iv));
+    }
+
+    // Apply inversions cleanly without changing note count
+    if (count > 1 && inv != 0)
+    {
+        if (inv > 0)
+        {
+            for (int k = 0; k < inv; ++k)
+            {
+                int idx = k % count;
+                outNotes[static_cast<size_t>(idx)] = static_cast<int8_t>(juce::jlimit(0, 127, outNotes[static_cast<size_t>(idx)] + 12));
+            }
+        }
+        else
+        {
+            for (int k = 0; k < -inv; ++k)
+            {
+                int idx = count - 1 - (k % count);
+                outNotes[static_cast<size_t>(idx)] = static_cast<int8_t>(juce::jlimit(0, 127, outNotes[static_cast<size_t>(idx)] - 12));
+            }
+        }
+    }
+
+    return count;
+}
+
+void RackMidiChordProgression::processMidiBlock(juce::MidiBuffer& midiMessages,
+                                                int numSamples,
+                                                double sampleRate,
+                                                double hostBpm,
+                                                bool /*hostPlaying*/)
+{
+    const double sr = sampleRate > 0.0 ? sampleRate : (currentSr > 0.0 ? currentSr : 44100.0);
+    const int stepMode = juce::jlimit(0, 2, static_cast<int>(stepModeIdx.load(std::memory_order_relaxed) + 0.5f));
+    const double bpm = hostBpm > 20.0 ? hostBpm : 120.0;
+
+    if (!getBypassed() && stepMode > 0 && numSamples > 0)
+    {
+        const double beatsPerStep = (stepMode == 1) ? 4.0 : 2.0;
+        const double samplesPerStep = (60.0 / bpm) * beatsPerStep * sr;
+        stepSampleAccum += static_cast<double>(numSamples);
+        if (stepSampleAccum >= samplesPerStep && samplesPerStep > 1.0)
+        {
+            stepSampleAccum = std::fmod(stepSampleAccum, samplesPerStep);
+            currentStep.store((currentStep.load(std::memory_order_relaxed) + 1) & 3, std::memory_order_relaxed);
+        }
+    }
+
+    if (midiMessages.isEmpty())
+    {
+        float meter = currentTelemetryMeter.load(std::memory_order_relaxed);
+        currentTelemetryMeter.store(meter * 0.90f, std::memory_order_relaxed);
+        return;
+    }
+
+    const float vScale = juce::jlimit(0.25f, 1.25f, velScalePct.load(std::memory_order_relaxed) * 0.01f);
+    const bool bypassed = getBypassed();
+    juce::MidiBuffer output;
+
+    for (const auto metadata : midiMessages)
+    {
+        const auto msg = metadata.getMessage();
+        const int pos = metadata.samplePosition;
+
+        if (msg.isAllNotesOff() || msg.isAllSoundOff())
+        {
+            for (auto& chArr : activeInputNotes)
+                for (auto& slot : chArr)
+                    slot.count = 0;
+            output.addEvent(msg, pos);
+            continue;
+        }
+
+        const int ch = juce::jlimit(1, 16, msg.getChannel());
+        const size_t chIdx = static_cast<size_t>(ch - 1);
+
+        if (msg.isNoteOn())
+        {
+            const int inNote = juce::jlimit(0, 127, msg.getNoteNumber());
+            auto& slot = activeInputNotes[chIdx][static_cast<size_t>(inNote)];
+
+            // Release any previously active chord notes for this input note
+            for (uint8_t i = 0; i < slot.count; ++i)
+                output.addEvent(juce::MidiMessage::noteOff(ch, slot.notes[i]), pos);
+            slot.count = 0;
+
+            if (bypassed)
+            {
+                output.addEvent(msg, pos);
+                continue;
+            }
+
+            std::array<int8_t, kMaxChordNotes> chordNotes {};
+            const int numNotes = buildChordForNote(inNote, chordNotes);
+            const float inVel = msg.getFloatVelocity();
+            const float chordVel = juce::jlimit(0.05f, 1.0f, inVel * vScale);
+
+            for (int i = 0; i < numNotes; ++i)
+            {
+                const int outN = chordNotes[static_cast<size_t>(i)];
+                slot.notes[static_cast<size_t>(i)] = static_cast<int8_t>(outN);
+                const float vel = (i == 0) ? inVel : chordVel;
+                output.addEvent(juce::MidiMessage::noteOn(ch, outN, vel), pos);
+            }
+            slot.count = static_cast<uint8_t>(numNotes);
+
+            if (stepMode == 0)
+                currentStep.store((currentStep.load(std::memory_order_relaxed) + 1) & 3, std::memory_order_relaxed);
+
+            currentTelemetryMeter.store(1.0f, std::memory_order_relaxed);
+        }
+        else if (msg.isNoteOff())
+        {
+            const int inNote = juce::jlimit(0, 127, msg.getNoteNumber());
+            auto& slot = activeInputNotes[chIdx][static_cast<size_t>(inNote)];
+            if (slot.count > 0)
+            {
+                for (uint8_t i = 0; i < slot.count; ++i)
+                    output.addEvent(juce::MidiMessage::noteOff(ch, slot.notes[i], msg.getFloatVelocity()), pos);
+                slot.count = 0;
+            }
+            else
+            {
+                output.addEvent(msg, pos);
+            }
+        }
+        else
+        {
+            output.addEvent(msg, pos);
+        }
+    }
+
+    midiMessages.swapWith(output);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  24. Mappable MIDI & Rack Parameter LFO
+// ─────────────────────────────────────────────────────────────────────────────
+RackMidiLFO::RackMidiLFO()
+{
+    reset();
+}
+
+void RackMidiLFO::prepare(double sampleRate, int /*maxBlockSize*/)
+{
+    currentSr = sampleRate > 0.0 ? sampleRate : 44100.0;
+    reset();
+}
+
+void RackMidiLFO::reset()
+{
+    phase = 0.0;
+    shValue = 0.0f;
+    shTriggered = false;
+    lastSentCcValue = -1;
+    lastSentPitchValue = -1;
+    currentTelemetryMeter.store(0.0f, std::memory_order_relaxed);
+}
+
+uint64_t RackMidiLFO::fnv1a64(const juce::String& s)
+{
+    if (s.isEmpty())
+        return 0;
+    const char* ptr = s.toRawUTF8();
+    uint64_t h = 14695981039346656037ULL;
+    while (*ptr != '\0')
+    {
+        h ^= static_cast<uint8_t>(*ptr++);
+        h *= 1099511628211ULL;
+    }
+    return h == 0 ? 1 : h;
+}
+
+std::vector<EffectParamInfo> RackMidiLFO::getParameterInfos() const
+{
+    return {
+        { "rate", "Rate", 0.05f, 20.0f, 1.5f, " Hz", false, {} },
+        { "waveform", "Waveform", 0.0f, 5.0f, 0.0f, "", true,
+          { "Sine", "Triangle", "Saw Up", "Saw Down", "Square", "S&H Random" } },
+        { "depth", "Depth", 0.0f, 100.0f, 50.0f, "%", false, {} },
+        { "center", "Center", 0.0f, 100.0f, 50.0f, "%", false, {} },
+        { "polarity", "Polarity", 0.0f, 2.0f, 0.0f, "", true,
+          { "Bipolar", "Unipolar +", "Unipolar -" } },
+        { "retrigger", "Retrigger", 0.0f, 1.0f, 0.0f, "", true,
+          { "Free Run", "Note On" } },
+        { "midiCc", "MIDI CC#", 1.0f, 127.0f, 1.0f, "", true, {} }
+    };
+}
+
+void RackMidiLFO::setParameter(const juce::String& paramId, float value)
+{
+    if (paramId == "rate") rateHz.store(juce::jlimit(0.05f, 20.0f, value), std::memory_order_relaxed);
+    else if (paramId == "waveform") waveformIdx.store(juce::jlimit(0.0f, 5.0f, value), std::memory_order_relaxed);
+    else if (paramId == "depth") depthPct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+    else if (paramId == "center") centerPct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+    else if (paramId == "polarity") polarityIdx.store(juce::jlimit(0.0f, 2.0f, value), std::memory_order_relaxed);
+    else if (paramId == "retrigger") retriggerIdx.store(juce::jlimit(0.0f, 1.0f, value), std::memory_order_relaxed);
+    else if (paramId == "midiCc") midiCcNum.store(juce::jlimit(1.0f, 127.0f, value), std::memory_order_relaxed);
+}
+
+float RackMidiLFO::getParameter(const juce::String& paramId) const
+{
+    if (paramId == "rate") return rateHz.load(std::memory_order_relaxed);
+    if (paramId == "waveform") return waveformIdx.load(std::memory_order_relaxed);
+    if (paramId == "depth") return depthPct.load(std::memory_order_relaxed);
+    if (paramId == "center") return centerPct.load(std::memory_order_relaxed);
+    if (paramId == "polarity") return polarityIdx.load(std::memory_order_relaxed);
+    if (paramId == "retrigger") return retriggerIdx.load(std::memory_order_relaxed);
+    if (paramId == "midiCc") return midiCcNum.load(std::memory_order_relaxed);
+    return 0.0f;
+}
+
+juce::StringArray RackMidiLFO::getPresetNames() const
+{
+    return {
+        "Slow Filter Sweep",
+        "Wobble Bass (Saw Down)",
+        "Stepped S&H Glitch",
+        "Gentle Vibrato / Pitch",
+        "Gate Square Pulse",
+        "Fast Tremolo Mod"
+    };
+}
+
+void RackMidiLFO::loadPreset(int presetIndex)
+{
+    switch (presetIndex)
+    {
+        case 0: setParameter("rate", 0.35f); setParameter("waveform", 0.0f); setParameter("depth", 65.0f); setParameter("center", 50.0f); setParameter("polarity", 0.0f); setParameter("retrigger", 0.0f); break;
+        case 1: setParameter("rate", 3.5f);  setParameter("waveform", 3.0f); setParameter("depth", 80.0f); setParameter("center", 45.0f); setParameter("polarity", 0.0f); setParameter("retrigger", 1.0f); break;
+        case 2: setParameter("rate", 6.0f);  setParameter("waveform", 5.0f); setParameter("depth", 75.0f); setParameter("center", 50.0f); setParameter("polarity", 0.0f); setParameter("retrigger", 0.0f); break;
+        case 3: setParameter("rate", 5.2f);  setParameter("waveform", 0.0f); setParameter("depth", 18.0f); setParameter("center", 50.0f); setParameter("polarity", 0.0f); setParameter("retrigger", 0.0f); break;
+        case 4: setParameter("rate", 4.0f);  setParameter("waveform", 4.0f); setParameter("depth", 100.0f); setParameter("center", 0.0f); setParameter("polarity", 1.0f); setParameter("retrigger", 1.0f); break;
+        case 5: setParameter("rate", 8.5f);  setParameter("waveform", 1.0f); setParameter("depth", 60.0f); setParameter("center", 50.0f); setParameter("polarity", 0.0f); setParameter("retrigger", 0.0f); break;
+        default: break;
+    }
+}
+
+void RackMidiLFO::setMappingTarget(const juce::String& effectId,
+                                   const juce::String& paramId,
+                                   float minVal,
+                                   float maxVal,
+                                   bool isInt,
+                                   const juce::String& displayLabel)
+{
+    {
+        const juce::SpinLock::ScopedLockType sl(mappingLock);
+        targetEffectId = effectId;
+        targetParamId = paramId;
+        targetLabel = displayLabel.isNotEmpty() ? displayLabel : "Unmapped";
+    }
+    targetMinVal.store(minVal, std::memory_order_relaxed);
+    targetMaxVal.store(maxVal, std::memory_order_relaxed);
+    targetIsInt.store(isInt, std::memory_order_relaxed);
+    targetEffectHash.store(fnv1a64(effectId), std::memory_order_release);
+}
+
+void RackMidiLFO::clearMappingTarget()
+{
+    setMappingTarget("", "", 0.0f, 1.0f, false, "Unmapped");
+}
+
+juce::String RackMidiLFO::getTargetEffectId() const
+{
+    const juce::SpinLock::ScopedLockType sl(mappingLock);
+    return targetEffectId;
+}
+
+juce::String RackMidiLFO::getTargetParamId() const
+{
+    const juce::SpinLock::ScopedLockType sl(mappingLock);
+    return targetParamId;
+}
+
+juce::String RackMidiLFO::getTargetDisplayLabel() const
+{
+    const juce::SpinLock::ScopedLockType sl(mappingLock);
+    return targetLabel;
+}
+
+void RackMidiLFO::getTargetParamForAudio(juce::String& outParamId, float& outMin, float& outMax, bool& outIsInt) const
+{
+    const juce::SpinLock::ScopedLockType sl(mappingLock);
+    outParamId = targetParamId;
+    outMin = targetMinVal.load(std::memory_order_relaxed);
+    outMax = targetMaxVal.load(std::memory_order_relaxed);
+    outIsInt = targetIsInt.load(std::memory_order_relaxed);
+}
+
+float RackMidiLFO::advanceBlock(int numSamples, double sampleRate, const juce::MidiBuffer& midiMessages)
+{
+    const double sr = sampleRate > 0.0 ? sampleRate : (currentSr > 0.0 ? currentSr : 44100.0);
+    const int retrig = static_cast<int>(retriggerIdx.load(std::memory_order_relaxed) + 0.5f);
+    if (retrig == 1)
+    {
+        for (const auto metadata : midiMessages)
+        {
+            if (metadata.getMessage().isNoteOn())
+            {
+                phase = 0.0;
+                shTriggered = false;
+                break;
+            }
+        }
+    }
+
+    const int wf = juce::jlimit(0, 5, static_cast<int>(waveformIdx.load(std::memory_order_relaxed) + 0.5f));
+    const double hz = static_cast<double>(juce::jlimit(0.05f, 20.0f, rateHz.load(std::memory_order_relaxed)));
+    const float depth = juce::jlimit(0.0f, 1.0f, depthPct.load(std::memory_order_relaxed) * 0.01f);
+    const float center = juce::jlimit(0.0f, 1.0f, centerPct.load(std::memory_order_relaxed) * 0.01f);
+    const int pol = juce::jlimit(0, 2, static_cast<int>(polarityIdx.load(std::memory_order_relaxed) + 0.5f));
+
+    double prevPhase = phase;
+    phase += (hz * static_cast<double>(std::max(1, numSamples))) / sr;
+    if (phase >= 1.0)
+    {
+        phase = std::fmod(phase, 1.0);
+        shTriggered = false;
+    }
+    if (wf == 5 && (!shTriggered || phase < prevPhase))
+    {
+        rngState = rngState * 1664525u + 1013904223u;
+        shValue = (static_cast<float>(rngState & 0xFFFFu) / 32767.5f) - 1.0f;
+        shTriggered = true;
+    }
+
+    float rawBipolar = 0.0f;
+    switch (wf)
+    {
+        case 0: rawBipolar = std::sin(static_cast<float>(phase * juce::MathConstants<double>::twoPi)); break;
+        case 1: rawBipolar = 1.0f - 4.0f * std::abs(static_cast<float>(phase) - 0.5f); break;
+        case 2: rawBipolar = static_cast<float>(phase) * 2.0f - 1.0f; break;
+        case 3: rawBipolar = 1.0f - static_cast<float>(phase) * 2.0f; break;
+        case 4: rawBipolar = (phase < 0.5) ? 1.0f : -1.0f; break;
+        case 5: rawBipolar = shValue; break;
+        default: break;
+    }
+
+    float modNorm = center;
+    if (pol == 0)      modNorm = center + rawBipolar * (depth * 0.5f);
+    else if (pol == 1) modNorm = center + ((rawBipolar * 0.5f + 0.5f) * depth);
+    else               modNorm = center - ((rawBipolar * 0.5f + 0.5f) * depth);
+
+    modNorm = juce::jlimit(0.0f, 1.0f, modNorm);
+    currentTelemetryMeter.store(modNorm, std::memory_order_relaxed);
+    return modNorm;
+}
+
+void PerformanceRackDSP::processMidiBlock(juce::MidiBuffer& midiMessages,
+                                          int numSamples,
+                                          double hostBpm,
+                                          bool hostPlaying)
+{
+    if (masterBypassed.load(std::memory_order_relaxed))
+        return;
+
+    const uint64_t midiTargetHash = RackMidiLFO::fnv1a64("__midi__");
+
+    if (chainLock.tryEnter())
+    {
+        for (auto& fx : activeChain)
+        {
+            if (!fx)
+                continue;
+
+            if (fx->getType() == PerformanceEffectType::MidiChordProgression)
+            {
+                if (auto* chordFx = dynamic_cast<RackMidiChordProgression*>(fx.get()))
+                    chordFx->processMidiBlock(midiMessages, numSamples, currentSampleRate, hostBpm, hostPlaying);
+            }
+            else if (fx->getType() == PerformanceEffectType::MidiArpeggiator)
+            {
+                if (auto* arpFx = dynamic_cast<RackMidiArpeggiator*>(fx.get()))
+                    arpFx->processMidiBlock(midiMessages, numSamples, currentSampleRate, hostBpm, hostPlaying);
+            }
+            else if (numSamples > 0 && fx->getType() == PerformanceEffectType::MidiLFO && !fx->getBypassed())
+            {
+                if (auto* lfoFx = dynamic_cast<RackMidiLFO*>(fx.get()))
+                {
+                    const float modNorm = lfoFx->advanceBlock(numSamples, currentSampleRate, midiMessages);
+                    const uint64_t targetHash = lfoFx->getTargetEffectHash();
+                    if (targetHash == 0)
+                        continue;
+
+                    juce::String paramId;
+                    float minV = 0.0f, maxV = 1.0f;
+                    bool isInt = false;
+                    lfoFx->getTargetParamForAudio(paramId, minV, maxV, isInt);
+
+                    if (targetHash == midiTargetHash)
+                    {
+                        if (paramId == "cc")
+                        {
+                            const int ccVal = juce::jlimit(0, 127, static_cast<int>(modNorm * 127.0f + 0.5f));
+                            if (ccVal != lfoFx->lastSentCcValue)
+                            {
+                                lfoFx->lastSentCcValue = ccVal;
+                                midiMessages.addEvent(juce::MidiMessage::controllerEvent(1, lfoFx->getMidiCcNumber(), ccVal), 0);
+                            }
+                        }
+                        else if (paramId == "pitch")
+                        {
+                            const int pwVal = juce::jlimit(0, 16383, static_cast<int>(modNorm * 16383.0f + 0.5f));
+                            if (pwVal != lfoFx->lastSentPitchValue)
+                            {
+                                lfoFx->lastSentPitchValue = pwVal;
+                                midiMessages.addEvent(juce::MidiMessage::pitchWheel(1, pwVal), 0);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (auto& targetFx : activeChain)
+                        {
+                            if (!targetFx || targetFx.get() == lfoFx)
+                                continue;
+                            if (RackMidiLFO::fnv1a64(targetFx->getId()) == targetHash)
+                            {
+                                float mapped = minV + modNorm * (maxV - minV);
+                                if (isInt)
+                                    mapped = std::round(mapped);
+                                targetFx->setParameter(paramId, mapped);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        chainLock.exit();
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  25. IR Convolution Reverb (WAV / AIFF / FLAC + Built-In Procedural IRs)
+// ─────────────────────────────────────────────────────────────────────────────
+RackConvolutionReverb::RackConvolutionReverb()
+{
+    loadBuiltInIr(0);
+}
+
+void RackConvolutionReverb::prepare(double sampleRate, int maxBlockSize)
+{
+    currentSr = sampleRate > 0.0 ? sampleRate : 44100.0;
+    currentMaxBlock = std::max(64, maxBlockSize);
+
+    juce::dsp::ProcessSpec spec;
+    spec.sampleRate = currentSr;
+    spec.maximumBlockSize = static_cast<juce::uint32>(currentMaxBlock);
+    spec.numChannels = 2;
+    convolution.prepare(spec);
+
+    dryBuffer.setSize(2, currentMaxBlock, false, true, true);
+    const int maxPreDelaySamples = static_cast<int>(currentSr * 0.30) + 16;
+    preDelayBuffer.setSize(2, maxPreDelaySamples, false, true, true);
+    preDelayBuffer.clear();
+    preDelayWritePos = 0;
+
+    isPrepared = true;
+    reset();
+}
+
+void RackConvolutionReverb::reset()
+{
+    convolution.reset();
+    if (preDelayBuffer.getNumSamples() > 0)
+        preDelayBuffer.clear();
+    preDelayWritePos = 0;
+    lpStateL = lpStateR = 0.0f;
+    hpStateL = hpStateR = 0.0f;
+    hpPrevInL = hpPrevInR = 0.0f;
+    currentTelemetryMeter.store(0.0f, std::memory_order_relaxed);
+}
+
+std::vector<EffectParamInfo> RackConvolutionReverb::getParameterInfos() const
+{
+    return {
+        { "predelay", "Pre-Delay", 0.0f, 250.0f, 12.0f, " ms", false, {} },
+        { "lowCut", "Low Cut", 20.0f, 1000.0f, 80.0f, " Hz", false, {} },
+        { "highCut", "High Cut", 1200.0f, 20000.0f, 14000.0f, " Hz", false, {} },
+        { "width", "Width", 0.0f, 200.0f, 100.0f, "%", false, {} },
+        { "gain", "Output", -18.0f, 12.0f, 0.0f, " dB", false, {} },
+        { "mix", "Mix", 0.0f, 100.0f, 35.0f, "%", false, {} }
+    };
+}
+
+void RackConvolutionReverb::setParameter(const juce::String& paramId, float value)
+{
+    if (paramId == "predelay") predelayMs.store(juce::jlimit(0.0f, 250.0f, value), std::memory_order_relaxed);
+    else if (paramId == "lowCut") lowCutHz.store(juce::jlimit(20.0f, 1000.0f, value), std::memory_order_relaxed);
+    else if (paramId == "highCut") highCutHz.store(juce::jlimit(1200.0f, 20000.0f, value), std::memory_order_relaxed);
+    else if (paramId == "width") widthPct.store(juce::jlimit(0.0f, 200.0f, value), std::memory_order_relaxed);
+    else if (paramId == "gain") gainDb.store(juce::jlimit(-18.0f, 12.0f, value), std::memory_order_relaxed);
+    else if (paramId == "mix") mixPercent.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+}
+
+float RackConvolutionReverb::getParameter(const juce::String& paramId) const
+{
+    if (paramId == "predelay") return predelayMs.load(std::memory_order_relaxed);
+    if (paramId == "lowCut") return lowCutHz.load(std::memory_order_relaxed);
+    if (paramId == "highCut") return highCutHz.load(std::memory_order_relaxed);
+    if (paramId == "width") return widthPct.load(std::memory_order_relaxed);
+    if (paramId == "gain") return gainDb.load(std::memory_order_relaxed);
+    if (paramId == "mix") return mixPercent.load(std::memory_order_relaxed);
+    return 0.0f;
+}
+
+juce::StringArray RackConvolutionReverb::getPresetNames() const
+{
+    return {
+        "Studio Plate",
+        "Cathedral Hall",
+        "Wooden Room",
+        "Spring Tank",
+        "Industrial Warehouse",
+        "Lush Ambient Space"
+    };
+}
+
+void RackConvolutionReverb::loadPreset(int presetIndex)
+{
+    loadBuiltInIr(presetIndex);
+    switch (presetIndex)
+    {
+        case 0: setParameter("predelay", 10.0f); setParameter("lowCut", 120.0f); setParameter("highCut", 12000.0f); setParameter("width", 110.0f); setParameter("mix", 32.0f); break;
+        case 1: setParameter("predelay", 28.0f); setParameter("lowCut", 90.0f);  setParameter("highCut", 8500.0f);  setParameter("width", 125.0f); setParameter("mix", 45.0f); break;
+        case 2: setParameter("predelay", 4.0f);  setParameter("lowCut", 140.0f); setParameter("highCut", 10500.0f); setParameter("width", 90.0f);  setParameter("mix", 25.0f); break;
+        case 3: setParameter("predelay", 0.0f);  setParameter("lowCut", 220.0f); setParameter("highCut", 6500.0f);  setParameter("width", 75.0f);  setParameter("mix", 38.0f); break;
+        case 4: setParameter("predelay", 35.0f); setParameter("lowCut", 75.0f);  setParameter("highCut", 11000.0f); setParameter("width", 130.0f); setParameter("mix", 40.0f); break;
+        case 5: setParameter("predelay", 42.0f); setParameter("lowCut", 100.0f); setParameter("highCut", 16000.0f); setParameter("width", 150.0f); setParameter("mix", 52.0f); break;
+        default: break;
+    }
+}
+
+void RackConvolutionReverb::loadBuiltInIr(int presetIndex)
+{
+    const double irSr = currentSr > 0.0 ? currentSr : 44100.0;
+    float durSec = 1.6f;
+    float damp = 0.25f;
+    int seedOffset = presetIndex * 997;
+
+    juce::String name = "Studio Plate";
+    switch (presetIndex)
+    {
+        case 0: durSec = 1.6f; damp = 0.20f; name = "Studio Plate"; break;
+        case 1: durSec = 3.4f; damp = 0.40f; name = "Cathedral Hall"; break;
+        case 2: durSec = 0.65f; damp = 0.35f; name = "Wooden Room"; break;
+        case 3: durSec = 1.3f; damp = 0.55f; name = "Spring Tank"; break;
+        case 4: durSec = 2.4f; damp = 0.28f; name = "Industrial Warehouse"; break;
+        case 5: durSec = 4.2f; damp = 0.15f; name = "Lush Ambient Space"; break;
+        default: break;
+    }
+
+    const int numIrSamples = std::max(512, static_cast<int>(irSr * durSec));
+    juce::AudioBuffer<float> irBuf(2, numIrSamples);
+
+    uint32_t rngL = 0x9E3779B9u + static_cast<uint32_t>(seedOffset);
+    uint32_t rngR = 0x85EBCA6Bu + static_cast<uint32_t>(seedOffset * 3);
+    float lpL = 0.0f, lpR = 0.0f;
+    const float lpAlpha = 1.0f - juce::jlimit(0.05f, 0.92f, damp);
+
+    for (int i = 0; i < numIrSamples; ++i)
+    {
+        const float tNorm = static_cast<float>(i) / static_cast<float>(numIrSamples);
+        const float env = std::pow(1.0f - tNorm, 2.2f) * std::exp(-4.5f * tNorm);
+        const float fadeIn = (i < 64) ? (static_cast<float>(i) / 64.0f) : 1.0f;
+
+        rngL = rngL * 1664525u + 1013904223u;
+        rngR = rngR * 1664525u + 1013904223u;
+        float nL = (static_cast<float>(rngL & 0xFFFFu) / 32767.5f) - 1.0f;
+        float nR = (static_cast<float>(rngR & 0xFFFFu) / 32767.5f) - 1.0f;
+
+        lpL += lpAlpha * (nL - lpL);
+        lpR += lpAlpha * (nR - lpR);
+
+        float sL = lpL * env * fadeIn;
+        float sR = lpR * env * fadeIn;
+
+        // Subtle early reflections
+        if (i == 420 || i == 980 || i == 1650 || i == 2410)
+            sL += 0.45f * env;
+        if (i == 530 || i == 1120 || i == 1890 || i == 2720)
+            sR += 0.45f * env;
+
+        irBuf.setSample(0, i, sL);
+        irBuf.setSample(1, i, sR);
+    }
+
+    convolution.loadImpulseResponse(std::move(irBuf),
+                                    irSr,
+                                    juce::dsp::Convolution::Stereo::yes,
+                                    juce::dsp::Convolution::Trim::yes,
+                                    juce::dsp::Convolution::Normalise::yes);
+
+    const juce::SpinLock::ScopedLockType sl(irMetaLock);
+    irFilePath.clear();
+    irDisplayName = name;
+}
+
+bool RackConvolutionReverb::loadIrFromFile(const juce::File& file)
+{
+    if (!file.existsAsFile())
+        return false;
+
+    convolution.loadImpulseResponse(file,
+                                    juce::dsp::Convolution::Stereo::yes,
+                                    juce::dsp::Convolution::Trim::yes,
+                                    0,
+                                    juce::dsp::Convolution::Normalise::yes);
+
+    const juce::SpinLock::ScopedLockType sl(irMetaLock);
+    irFilePath = file.getFullPathName();
+    irDisplayName = file.getFileNameWithoutExtension();
+    return true;
+}
+
+juce::String RackConvolutionReverb::getIrFilePath() const
+{
+    const juce::SpinLock::ScopedLockType sl(irMetaLock);
+    return irFilePath;
+}
+
+juce::String RackConvolutionReverb::getIrDisplayName() const
+{
+    const juce::SpinLock::ScopedLockType sl(irMetaLock);
+    return irDisplayName;
+}
+
+void RackConvolutionReverb::process(juce::AudioBuffer<float>& buffer)
+{
+    if (!isPrepared || buffer.getNumSamples() == 0 || buffer.getNumChannels() == 0)
+        return;
+
+    const int numSamples = buffer.getNumSamples();
+    const int numChannels = buffer.getNumChannels();
+    if (numSamples > dryBuffer.getNumSamples())
+        return;
+
+    // 1. Copy dry signal
+    for (int ch = 0; ch < std::min(2, numChannels); ++ch)
+        dryBuffer.copyFrom(ch, 0, buffer, ch, 0, numSamples);
+    if (numChannels == 1)
+        dryBuffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
+
+    // 2. Apply Pre-Delay into stereo buffer
+    const int preDelayBufLen = preDelayBuffer.getNumSamples();
+    const int delaySamples = juce::jlimit(0, std::max(0, preDelayBufLen - 2),
+                                          static_cast<int>(predelayMs.load(std::memory_order_relaxed) * 0.001f * static_cast<float>(currentSr)));
+    if (delaySamples > 0 && preDelayBufLen > 0)
+    {
+        auto* pL = preDelayBuffer.getWritePointer(0);
+        auto* pR = preDelayBuffer.getWritePointer(1);
+        auto* bL = buffer.getWritePointer(0);
+        auto* bR = numChannels > 1 ? buffer.getWritePointer(1) : nullptr;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float inL = bL[i];
+            const float inR = bR ? bR[i] : inL;
+            const int readPos = (preDelayWritePos - delaySamples + preDelayBufLen) % preDelayBufLen;
+            bL[i] = pL[readPos];
+            if (bR) bR[i] = pR[readPos];
+            pL[preDelayWritePos] = inL;
+            pR[preDelayWritePos] = inR;
+            if (++preDelayWritePos >= preDelayBufLen)
+                preDelayWritePos = 0;
+        }
+    }
+
+    // 3. Convolve stereo wet buffer
+    juce::dsp::AudioBlock<float> fullBlock(buffer);
+    auto stereoBlock = fullBlock.getSubsetChannelBlock(0, static_cast<size_t>(std::min(2, numChannels)));
+    juce::dsp::ProcessContextReplacing<float> ctx(stereoBlock);
+    convolution.process(ctx);
+
+    // 4. Wet Tone Shaping (Low-Cut HPF, High-Cut LPF), Stereo Width, Trim & Dry/Wet Mix
+    const float mix = juce::jlimit(0.0f, 1.0f, mixPercent.load(std::memory_order_relaxed) * 0.01f);
+    const float dryGain = 1.0f - mix;
+    const float wetTrim = juce::Decibels::decibelsToGain(gainDb.load(std::memory_order_relaxed)) * mix;
+    const float width = juce::jlimit(0.0f, 2.0f, widthPct.load(std::memory_order_relaxed) * 0.01f);
+
+    const float hpHz = juce::jlimit(20.0f, 1000.0f, lowCutHz.load(std::memory_order_relaxed));
+    const float lpHz = juce::jlimit(1200.0f, 20000.0f, highCutHz.load(std::memory_order_relaxed));
+    const float hpR = std::exp(-juce::MathConstants<float>::twoPi * hpHz / static_cast<float>(currentSr));
+    const float lpAlpha = 1.0f - std::exp(-juce::MathConstants<float>::twoPi * lpHz / static_cast<float>(currentSr));
+
+    auto* outL = buffer.getWritePointer(0);
+    auto* outR = numChannels > 1 ? buffer.getWritePointer(1) : nullptr;
+    const auto* dryL = dryBuffer.getReadPointer(0);
+    const auto* dryR = dryBuffer.getReadPointer(1);
+
+    float peakWet = 0.0f;
+    for (int i = 0; i < numSamples; ++i)
+    {
+        float wL = outL[i];
+        float wR = outR ? outR[i] : wL;
+
+        // 1-pole High-Pass (Low Cut)
+        float hpL = hpR * (hpStateL + wL - hpPrevInL);
+        hpPrevInL = wL;
+        hpStateL = hpL;
+
+        float hpR_out = hpR * (hpStateR + wR - hpPrevInR);
+        hpPrevInR = wR;
+        hpStateR = hpR_out;
+
+        // 1-pole Low-Pass (High Cut)
+        lpStateL += lpAlpha * (hpL - lpStateL);
+        lpStateR += lpAlpha * (hpR_out - lpStateR);
+
+        // Stereo Width (Mid / Side)
+        const float mid = 0.5f * (lpStateL + lpStateR);
+        const float side = 0.5f * (lpStateL - lpStateR) * width;
+        const float shapedL = mid + side;
+        const float shapedR = mid - side;
+
+        peakWet = std::max(peakWet, std::max(std::abs(shapedL), std::abs(shapedR)));
+
+        outL[i] = dryL[i] * dryGain + shapedL * wetTrim;
+        if (outR)
+            outR[i] = dryR[i] * dryGain + shapedR * wetTrim;
+    }
+
+    const float prevMeter = currentTelemetryMeter.load(std::memory_order_relaxed);
+    currentTelemetryMeter.store(std::max(peakWet * mix, prevMeter * 0.85f), std::memory_order_relaxed);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  26. MIDI Arpeggiator (Tempo-Synced Real-Time Pattern Sequencer)
+// ─────────────────────────────────────────────────────────────────────────────
+RackMidiArpeggiator::RackMidiArpeggiator()
+{
+    reset();
+}
+
+void RackMidiArpeggiator::prepare(double sampleRate, int /*maxBlockSize*/)
+{
+    currentSr = sampleRate > 0.0 ? sampleRate : 44100.0;
+    reset();
+}
+
+void RackMidiArpeggiator::reset()
+{
+    heldVelocities.fill(0);
+    asPlayedCount = 0;
+    activePlayingCount = 0;
+    latchResetOnNextNote = false;
+    stepSampleAccum = 0.0;
+    gateRemainingSamples = 0.0;
+    arpStepIndex = 0;
+    currentTelemetryMeter.store(0.0f, std::memory_order_relaxed);
+}
+
+std::vector<EffectParamInfo> RackMidiArpeggiator::getParameterInfos() const
+{
+    return {
+        { "rate", "Rate", 0.0f, 8.0f, 6.0f, "", true,
+          { "1/1", "1/2", "1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32" } },
+        { "pattern", "Pattern", 0.0f, 6.0f, 0.0f, "", true,
+          { "Up", "Down", "Up/Down", "Down/Up", "Random", "As Played", "Chord Pulse" } },
+        { "octaves", "Octaves", 1.0f, 4.0f, 2.0f, "", true, {} },
+        { "gate", "Gate", 10.0f, 100.0f, 65.0f, "%", false, {} },
+        { "swing", "Swing", 0.0f, 65.0f, 0.0f, "%", false, {} },
+        { "latch", "Latch", 0.0f, 1.0f, 0.0f, "", true, { "Off", "On" } },
+        { "velMode", "Velocity", 0.0f, 2.0f, 0.0f, "", true, { "Input Vel", "Fixed 100", "Accent 1-4" } }
+    };
+}
+
+void RackMidiArpeggiator::setParameter(const juce::String& paramId, float value)
+{
+    if (paramId == "rate") rateIdx.store(juce::jlimit(0.0f, 8.0f, value), std::memory_order_relaxed);
+    else if (paramId == "pattern") patternIdx.store(juce::jlimit(0.0f, 6.0f, value), std::memory_order_relaxed);
+    else if (paramId == "octaves") octavesVal.store(juce::jlimit(1.0f, 4.0f, value), std::memory_order_relaxed);
+    else if (paramId == "gate") gatePct.store(juce::jlimit(10.0f, 100.0f, value), std::memory_order_relaxed);
+    else if (paramId == "swing") swingPct.store(juce::jlimit(0.0f, 65.0f, value), std::memory_order_relaxed);
+    else if (paramId == "latch") latchMode.store(juce::jlimit(0.0f, 1.0f, value), std::memory_order_relaxed);
+    else if (paramId == "velMode") velModeIdx.store(juce::jlimit(0.0f, 2.0f, value), std::memory_order_relaxed);
+}
+
+float RackMidiArpeggiator::getParameter(const juce::String& paramId) const
+{
+    if (paramId == "rate") return rateIdx.load(std::memory_order_relaxed);
+    if (paramId == "pattern") return patternIdx.load(std::memory_order_relaxed);
+    if (paramId == "octaves") return octavesVal.load(std::memory_order_relaxed);
+    if (paramId == "gate") return gatePct.load(std::memory_order_relaxed);
+    if (paramId == "swing") return swingPct.load(std::memory_order_relaxed);
+    if (paramId == "latch") return latchMode.load(std::memory_order_relaxed);
+    if (paramId == "velMode") return velModeIdx.load(std::memory_order_relaxed);
+    return 0.0f;
+}
+
+juce::StringArray RackMidiArpeggiator::getPresetNames() const
+{
+    return {
+        "Classic Up 1/16",
+        "Trance Gate Up/Down",
+        "Synthwave 1/8 Bass",
+        "Ambient 3-Octave Drift",
+        "Latched Chord Pulse",
+        "Random Glitch 1/32"
+    };
+}
+
+void RackMidiArpeggiator::loadPreset(int presetIndex)
+{
+    switch (presetIndex)
+    {
+        case 0: setParameter("rate", 6.0f); setParameter("pattern", 0.0f); setParameter("octaves", 2.0f); setParameter("gate", 65.0f); setParameter("swing", 0.0f);  setParameter("latch", 0.0f); setParameter("velMode", 0.0f); break;
+        case 1: setParameter("rate", 6.0f); setParameter("pattern", 2.0f); setParameter("octaves", 2.0f); setParameter("gate", 45.0f); setParameter("swing", 0.0f);  setParameter("latch", 0.0f); setParameter("velMode", 2.0f); break;
+        case 2: setParameter("rate", 4.0f); setParameter("pattern", 0.0f); setParameter("octaves", 1.0f); setParameter("gate", 80.0f); setParameter("swing", 12.0f); setParameter("latch", 0.0f); setParameter("velMode", 2.0f); break;
+        case 3: setParameter("rate", 5.0f); setParameter("pattern", 3.0f); setParameter("octaves", 3.0f); setParameter("gate", 92.0f); setParameter("swing", 0.0f);  setParameter("latch", 1.0f); setParameter("velMode", 0.0f); break;
+        case 4: setParameter("rate", 6.0f); setParameter("pattern", 6.0f); setParameter("octaves", 1.0f); setParameter("gate", 55.0f); setParameter("swing", 18.0f); setParameter("latch", 1.0f); setParameter("velMode", 2.0f); break;
+        case 5: setParameter("rate", 8.0f); setParameter("pattern", 4.0f); setParameter("octaves", 4.0f); setParameter("gate", 40.0f); setParameter("swing", 0.0f);  setParameter("latch", 0.0f); setParameter("velMode", 1.0f); break;
+        default: break;
+    }
+}
+
+void RackMidiArpeggiator::addHeldNote(int note, uint8_t vel, int channel)
+{
+    if (note < 0 || note >= 128)
+        return;
+
+    const bool latch = latchMode.load(std::memory_order_relaxed) >= 0.5f;
+    if (latch && latchResetOnNextNote)
+    {
+        heldVelocities.fill(0);
+        asPlayedCount = 0;
+        latchResetOnNextNote = false;
+    }
+
+    heldChannel = juce::jlimit(1, 16, channel);
+    const bool alreadyHeld = heldVelocities[static_cast<size_t>(note)] > 0;
+    heldVelocities[static_cast<size_t>(note)] = std::max<uint8_t>(1, vel);
+
+    if (!alreadyHeld && asPlayedCount < kMaxPoolNotes)
+        asPlayedNotes[static_cast<size_t>(asPlayedCount++)] = static_cast<int8_t>(note);
+}
+
+void RackMidiArpeggiator::removeHeldNote(int note)
+{
+    if (note < 0 || note >= 128)
+        return;
+
+    const bool latch = latchMode.load(std::memory_order_relaxed) >= 0.5f;
+    if (latch)
+    {
+        // In Latch mode, keep notes sounding; mark to replace pool on next fresh key press
+        latchResetOnNextNote = true;
+        return;
+    }
+
+    heldVelocities[static_cast<size_t>(note)] = 0;
+    for (int i = 0; i < asPlayedCount; ++i)
+    {
+        if (asPlayedNotes[static_cast<size_t>(i)] == note)
+        {
+            for (int j = i; j < asPlayedCount - 1; ++j)
+                asPlayedNotes[static_cast<size_t>(j)] = asPlayedNotes[static_cast<size_t>(j + 1)];
+            --asPlayedCount;
+            break;
+        }
+    }
+}
+
+void RackMidiArpeggiator::emitActiveNoteOffs(juce::MidiBuffer& out, int samplePos)
+{
+    for (int i = 0; i < activePlayingCount; ++i)
+        out.addEvent(juce::MidiMessage::noteOff(activePlayingChannel, activePlayingNotes[static_cast<size_t>(i)]), samplePos);
+    activePlayingCount = 0;
+}
+
+int RackMidiArpeggiator::buildSequence(std::array<int8_t, 128>& outNotes) const
+{
+    const int pat = juce::jlimit(0, 6, static_cast<int>(patternIdx.load(std::memory_order_relaxed) + 0.5f));
+    const int octs = juce::jlimit(1, 4, static_cast<int>(octavesVal.load(std::memory_order_relaxed) + 0.5f));
+
+    std::array<int8_t, kMaxPoolNotes> baseNotes {};
+    int baseCount = 0;
+    if (pat == 5) // As Played
+    {
+        for (int i = 0; i < asPlayedCount && baseCount < kMaxPoolNotes; ++i)
+        {
+            const int n = asPlayedNotes[static_cast<size_t>(i)];
+            if (heldVelocities[static_cast<size_t>(n)] > 0)
+                baseNotes[static_cast<size_t>(baseCount++)] = static_cast<int8_t>(n);
+        }
+    }
+    else
+    {
+        for (int n = 0; n < 128 && baseCount < kMaxPoolNotes; ++n)
+        {
+            if (heldVelocities[static_cast<size_t>(n)] > 0)
+                baseNotes[static_cast<size_t>(baseCount++)] = static_cast<int8_t>(n);
+        }
+    }
+
+    if (baseCount == 0)
+        return 0;
+
+    int seqCount = 0;
+    auto pushNote = [&](int n) {
+        if (seqCount < 128)
+            outNotes[static_cast<size_t>(seqCount++)] = static_cast<int8_t>(juce::jlimit(0, 127, n));
+    };
+
+    if (pat == 0 || pat == 4 || pat == 5 || pat == 6) // Up, Random, AsPlayed, Chord
+    {
+        for (int o = 0; o < octs; ++o)
+            for (int i = 0; i < baseCount; ++i)
+                pushNote(baseNotes[static_cast<size_t>(i)] + o * 12);
+    }
+    else if (pat == 1) // Down
+    {
+        for (int o = octs - 1; o >= 0; --o)
+            for (int i = baseCount - 1; i >= 0; --i)
+                pushNote(baseNotes[static_cast<size_t>(i)] + o * 12);
+    }
+    else if (pat == 2) // Up/Down
+    {
+        for (int o = 0; o < octs; ++o)
+            for (int i = 0; i < baseCount; ++i)
+                pushNote(baseNotes[static_cast<size_t>(i)] + o * 12);
+        const int upLen = seqCount;
+        for (int i = upLen - 2; i >= 1; --i)
+            pushNote(outNotes[static_cast<size_t>(i)]);
+    }
+    else if (pat == 3) // Down/Up
+    {
+        for (int o = octs - 1; o >= 0; --o)
+            for (int i = baseCount - 1; i >= 0; --i)
+                pushNote(baseNotes[static_cast<size_t>(i)] + o * 12);
+        const int dnLen = seqCount;
+        for (int i = dnLen - 2; i >= 1; --i)
+            pushNote(outNotes[static_cast<size_t>(i)]);
+    }
+
+    return seqCount;
+}
+
+void RackMidiArpeggiator::processMidiBlock(juce::MidiBuffer& midiMessages,
+                                           int numSamples,
+                                           double sampleRate,
+                                           double hostBpm,
+                                           bool /*hostPlaying*/)
+{
+    const double sr = sampleRate > 0.0 ? sampleRate : (currentSr > 0.0 ? currentSr : 44100.0);
+    const bool bypassed = getBypassed();
+    const bool wasEmpty = (asPlayedCount == 0);
+
+    juce::MidiBuffer out;
+    for (const auto metadata : midiMessages)
+    {
+        const auto msg = metadata.getMessage();
+        const int pos = metadata.samplePosition;
+
+        if (msg.isAllNotesOff() || msg.isAllSoundOff())
+        {
+            heldVelocities.fill(0);
+            asPlayedCount = 0;
+            emitActiveNoteOffs(out, pos);
+            out.addEvent(msg, pos);
+            continue;
+        }
+
+        if (bypassed)
+        {
+            if (activePlayingCount > 0)
+                emitActiveNoteOffs(out, pos);
+            out.addEvent(msg, pos);
+            continue;
+        }
+
+        if (msg.isNoteOn())
+        {
+            const uint8_t v = static_cast<uint8_t>(juce::jlimit(1, 127, static_cast<int>(msg.getVelocity())));
+            addHeldNote(msg.getNoteNumber(), v, msg.getChannel());
+        }
+        else if (msg.isNoteOff())
+        {
+            removeHeldNote(msg.getNoteNumber());
+        }
+        else
+        {
+            out.addEvent(msg, pos);
+        }
+    }
+
+    if (bypassed)
+    {
+        midiMessages.swapWith(out);
+        currentTelemetryMeter.store(0.0f, std::memory_order_relaxed);
+        return;
+    }
+
+    std::array<int8_t, 128> seqNotes {};
+    const int seqLen = buildSequence(seqNotes);
+
+    if (seqLen == 0)
+    {
+        emitActiveNoteOffs(out, 0);
+        stepSampleAccum = 0.0;
+        gateRemainingSamples = 0.0;
+        arpStepIndex = 0;
+        midiMessages.swapWith(out);
+        float m = currentTelemetryMeter.load(std::memory_order_relaxed);
+        currentTelemetryMeter.store(m * 0.85f, std::memory_order_relaxed);
+        return;
+    }
+
+    if (numSamples <= 0)
+    {
+        // Triggered from UI keyboard click; processBlock will clock the arp immediately
+        if (wasEmpty)
+        {
+            stepSampleAccum = 1e9;
+            arpStepIndex = 0;
+        }
+        midiMessages.swapWith(out);
+        return;
+    }
+
+    static constexpr double kRateBeats[9] = {
+        4.0, 2.0, 1.0, 2.0 / 3.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125
+    };
+    const int rIdx = juce::jlimit(0, 8, static_cast<int>(rateIdx.load(std::memory_order_relaxed) + 0.5f));
+    const double bpm = hostBpm > 20.0 ? hostBpm : 120.0;
+    const double baseStepSamples = std::max(64.0, (60.0 / bpm) * kRateBeats[rIdx] * sr);
+    const double swingRatio = juce::jlimit(0.0, 0.65, static_cast<double>(swingPct.load(std::memory_order_relaxed)) * 0.01);
+    const double gateRatio = juce::jlimit(0.10, 1.0, static_cast<double>(gatePct.load(std::memory_order_relaxed)) * 0.01);
+    const int pat = juce::jlimit(0, 6, static_cast<int>(patternIdx.load(std::memory_order_relaxed) + 0.5f));
+    const int velMode = juce::jlimit(0, 2, static_cast<int>(velModeIdx.load(std::memory_order_relaxed) + 0.5f));
+
+    if (wasEmpty)
+    {
+        stepSampleAccum = baseStepSamples;
+        arpStepIndex = 0;
+    }
+
+    int cursor = 0;
+    while (cursor < numSamples)
+    {
+        // Handle Gate-Off if it lands inside this block
+        if (activePlayingCount > 0 && gateRemainingSamples > 0.0)
+        {
+            const int remBlock = numSamples - cursor;
+            if (gateRemainingSamples <= static_cast<double>(remBlock))
+            {
+                const int offPos = juce::jlimit(0, numSamples - 1, cursor + static_cast<int>(gateRemainingSamples));
+                emitActiveNoteOffs(out, offPos);
+                gateRemainingSamples = 0.0;
+            }
+        }
+
+        const bool isOddStep = (arpStepIndex & 1) != 0;
+        const double curStepDur = baseStepSamples * (isOddStep ? (1.0 - swingRatio * 0.5) : (1.0 + swingRatio * 0.5));
+        const double samplesToNextStep = curStepDur - stepSampleAccum;
+        const int remBlock = numSamples - cursor;
+
+        if (samplesToNextStep <= static_cast<double>(remBlock))
+        {
+            const int trigPos = juce::jlimit(0, numSamples - 1, cursor + std::max(0, static_cast<int>(samplesToNextStep)));
+            if (activePlayingCount > 0)
+            {
+                emitActiveNoteOffs(out, trigPos);
+                gateRemainingSamples = 0.0;
+            }
+
+            // Determine note(s) and velocity for this step
+            const int stepMod = arpStepIndex % seqLen;
+            int outVelInt = 100;
+            if (velMode == 0)
+            {
+                const int baseN = seqNotes[static_cast<size_t>(stepMod)] % 12;
+                uint8_t foundVel = 0;
+                for (int n = 0; n < 128; ++n)
+                {
+                    if (heldVelocities[static_cast<size_t>(n)] > 0 && (n % 12) == baseN)
+                    {
+                        foundVel = heldVelocities[static_cast<size_t>(n)];
+                        break;
+                    }
+                }
+                outVelInt = foundVel > 0 ? static_cast<int>(foundVel) : 96;
+            }
+            else if (velMode == 2)
+            {
+                outVelInt = ((arpStepIndex & 3) == 0) ? 120 : 82;
+            }
+
+            const float outVel = juce::jlimit(0.05f, 1.0f, static_cast<float>(outVelInt) / 127.0f);
+            activePlayingChannel = heldChannel;
+            activePlayingCount = 0;
+
+            if (pat == 6) // Chord Pulse: trigger all held notes at once
+            {
+                for (int n = 0; n < 128 && activePlayingCount < kMaxPoolNotes; ++n)
+                {
+                    if (heldVelocities[static_cast<size_t>(n)] > 0)
+                    {
+                        activePlayingNotes[static_cast<size_t>(activePlayingCount++)] = static_cast<int8_t>(n);
+                        out.addEvent(juce::MidiMessage::noteOn(activePlayingChannel, n, outVel), trigPos);
+                    }
+                }
+            }
+            else
+            {
+                int pickIdx = stepMod;
+                if (pat == 4) // Random
+                {
+                    rngState = rngState * 1664525u + 1013904223u;
+                    pickIdx = static_cast<int>((rngState >> 16) % static_cast<uint32_t>(seqLen));
+                }
+                const int chosenNote = seqNotes[static_cast<size_t>(pickIdx)];
+                activePlayingNotes[0] = static_cast<int8_t>(chosenNote);
+                activePlayingCount = 1;
+                out.addEvent(juce::MidiMessage::noteOn(activePlayingChannel, chosenNote, outVel), trigPos);
+            }
+
+            ++arpStepIndex;
+            stepSampleAccum = 0.0;
+            gateRemainingSamples = std::max(32.0, curStepDur * gateRatio);
+            currentTelemetryMeter.store(1.0f, std::memory_order_relaxed);
+
+            cursor = trigPos + 1;
+        }
+        else
+        {
+            stepSampleAccum += static_cast<double>(remBlock);
+            if (gateRemainingSamples > 0.0)
+                gateRemainingSamples = std::max(0.0, gateRemainingSamples - static_cast<double>(remBlock));
+            break;
+        }
+    }
+
+    if (activePlayingCount == 0)
+    {
+        float m = currentTelemetryMeter.load(std::memory_order_relaxed);
+        currentTelemetryMeter.store(m * 0.88f, std::memory_order_relaxed);
+    }
+
+    midiMessages.swapWith(out);
 }
 
 } // namespace openwav

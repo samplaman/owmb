@@ -202,15 +202,88 @@ void InstrumentKnobWidget::paint(juce::Graphics& g)
     }
     else if (knobState.controlType == 4) // Toggle Button
     {
-        auto btn = controlArea.reduced(3.0f);
+        auto btn = controlArea.reduced(2.0f);
         const bool on = (val >= 0.5f);
         g.setColour(on ? accent.withAlpha(0.32f) : trackBg);
         g.fillRoundedRectangle(btn, 5.0f);
         g.setColour(on ? accent : juce::Colours::white.withAlpha(0.25f));
         g.drawRoundedRectangle(btn, 5.0f, 1.3f);
         g.setColour(on ? accent : txtCol.withAlpha(0.75f));
-        g.setFont(OpenWavLookAndFeel::getBodyFont(11.5f, true));
-        g.drawFittedText(knobState.label, btn.reduced(4.0f).toNearestInt(), juce::Justification::centred, 1);
+        g.setFont(OpenWavLookAndFeel::getBodyFont(juce::jlimit(8.0f, 36.0f, labelFontSizePx), true));
+        juce::String btnText = knobState.label;
+        if (knobState.optionNames.size() >= 2)
+        {
+            const int optIdx = juce::jlimit(0, knobState.optionNames.size() - 1,
+                                            juce::roundToInt(val * static_cast<float>(knobState.optionNames.size() - 1)));
+            btnText = knobState.optionNames[optIdx];
+        }
+        g.drawFittedText(btnText, btn.reduced(4.0f).toNearestInt(), juce::Justification::centred, 1);
+    }
+    else if (knobState.controlType == 5) // DecentSampler <menu> Dropdown Selector
+    {
+        auto box = controlArea.reduced(1.5f);
+        g.setColour(trackBg.withAlpha(0.92f));
+        g.fillRoundedRectangle(box, 5.0f);
+        g.setColour(hovering ? accent.withAlpha(0.75f) : juce::Colours::white.withAlpha(0.24f));
+        g.drawRoundedRectangle(box, 5.0f, 1.1f);
+
+        juce::String displayOpt = knobState.label;
+        if (!knobState.optionNames.isEmpty())
+        {
+            const int optIdx = juce::jlimit(0, knobState.optionNames.size() - 1,
+                                            juce::roundToInt(val * static_cast<float>(std::max(1, knobState.optionNames.size() - 1))));
+            displayOpt = knobState.optionNames[optIdx];
+        }
+        g.setColour(txtCol.withAlpha(0.94f));
+        g.setFont(OpenWavLookAndFeel::getBodyFont(juce::jlimit(8.0f, 36.0f, labelFontSizePx), true));
+        auto textArea = box.reduced(6.0f, 2.0f);
+        auto arrowArea = textArea.removeFromRight(12.0f);
+        g.drawFittedText(displayOpt, textArea.toNearestInt(), juce::Justification::centredLeft, 1);
+
+        juce::Path chev;
+        const float cx = arrowArea.getCentreX();
+        const float cy = arrowArea.getCentreY();
+        chev.startNewSubPath(cx - 3.5f, cy - 1.5f);
+        chev.lineTo(cx, cy + 2.5f);
+        chev.lineTo(cx + 3.5f, cy - 1.5f);
+        g.setColour(accent);
+        g.strokePath(chev, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+    else if (knobState.controlType == 6) // DecentSampler <xyPad>
+    {
+        auto pad = controlArea.reduced(2.0f);
+        g.setColour(trackBg.withAlpha(0.92f));
+        g.fillRoundedRectangle(pad, 6.0f);
+        g.setColour(accent.withAlpha(0.35f));
+        g.drawRoundedRectangle(pad, 6.0f, 1.2f);
+
+        const float px = pad.getX() + val * pad.getWidth();
+        const float py = pad.getBottom() - juce::jlimit(0.0f, 1.0f, knobState.secondaryValue) * pad.getHeight();
+        g.setColour(accent.withAlpha(0.28f));
+        g.drawVerticalLine(juce::roundToInt(px), pad.getY() + 2.0f, pad.getBottom() - 2.0f);
+        g.drawHorizontalLine(juce::roundToInt(py), pad.getX() + 2.0f, pad.getRight() - 2.0f);
+        g.setColour(accent);
+        g.fillEllipse(px - 6.0f, py - 6.0f, 12.0f, 12.0f);
+        g.setColour(juce::Colours::white);
+        g.drawEllipse(px - 6.0f, py - 6.0f, 12.0f, 12.0f, 1.2f);
+    }
+    else if (knobState.controlType == 7) // DecentSampler <drawbars>
+    {
+        auto bank = controlArea.reduced(2.0f);
+        g.setColour(trackBg.withAlpha(0.88f));
+        g.fillRoundedRectangle(bank, 5.0f);
+        constexpr int numBars = 9;
+        const float barW = (bank.getWidth() - 8.0f) / static_cast<float>(numBars);
+        for (int b = 0; b < numBars; ++b)
+        {
+            const float hFrac = juce::jlimit(0.1f, 1.0f, val * (0.45f + 0.55f * (1.0f - static_cast<float>(b) / static_cast<float>(numBars))));
+            auto slot = juce::Rectangle<float>(bank.getX() + 4.0f + b * barW + 2.0f, bank.getY() + 4.0f,
+                                               std::max(3.0f, barW - 4.0f), bank.getHeight() - 8.0f);
+            g.setColour(juce::Colours::black.withAlpha(0.35f));
+            g.fillRoundedRectangle(slot, 2.0f);
+            g.setColour(accent.withAlpha(0.85f));
+            g.fillRoundedRectangle(slot.withHeight(slot.getHeight() * hFrac), 2.0f);
+        }
     }
     else // Vector Rotary Knob Styles (0..3)
     {
@@ -295,7 +368,7 @@ void InstrumentKnobWidget::paint(juce::Graphics& g)
     }
 
     // Label below knob (or live % tooltip badge while dragging an unlabeled filmstrip knob)
-    if (knobState.controlType != 4 && drawCaption)
+    if (knobState.controlType != 4 && knobState.controlType != 5 && drawCaption)
     {
         if (labelHeight > 0.0f)
         {
@@ -394,15 +467,63 @@ void InstrumentKnobWidget::mouseDown(const juce::MouseEvent& e)
     }
     else
     {
-        // Normal play mode OR Alt-drag in Edit Mode sweeps live value (or toggles button)!
+        // Normal play mode OR Alt-drag in Edit Mode sweeps live value (or toggles button / opens menu / drags XY pad)!
         if (knobState.controlType == 4)
         {
-            knobState.value = (knobState.value >= 0.5f) ? 0.0f : 1.0f;
+            if (knobState.optionNames.size() >= 2)
+            {
+                const int nOpts = knobState.optionNames.size();
+                const int curIdx = juce::jlimit(0, nOpts - 1, juce::roundToInt(knobState.value * static_cast<float>(nOpts - 1)));
+                const int nextIdx = (curIdx + 1) % nOpts;
+                knobState.value = static_cast<float>(nextIdx) / static_cast<float>(nOpts - 1);
+            }
+            else
+            {
+                knobState.value = (knobState.value >= 0.5f) ? 0.0f : 1.0f;
+            }
             repaint();
             if (onValueChanged)
                 onValueChanged(this, knobState.value);
             if (onInteractionFinished)
                 onInteractionFinished();
+            return;
+        }
+        if (knobState.controlType == 5)
+        {
+            juce::PopupMenu menu;
+            const int nOpts = knobState.optionNames.size();
+            const int curIdx = (nOpts >= 2)
+                ? juce::jlimit(0, nOpts - 1, juce::roundToInt(knobState.value * static_cast<float>(nOpts - 1)))
+                : 0;
+            for (int oi = 0; oi < nOpts; ++oi)
+                menu.addItem(oi + 1, knobState.optionNames[oi], true, oi == curIdx);
+            if (nOpts == 0)
+                menu.addItem(1, knobState.label, true, true);
+
+            juce::Component::SafePointer<InstrumentKnobWidget> safeW(this);
+            menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+                [safeW, nOpts](int chosen) {
+                    if (safeW == nullptr || chosen <= 0)
+                        return;
+                    if (nOpts >= 2)
+                        safeW->knobState.value = static_cast<float>(chosen - 1) / static_cast<float>(nOpts - 1);
+                    safeW->repaint();
+                    if (safeW->onValueChanged)
+                        safeW->onValueChanged(safeW, safeW->knobState.value);
+                    if (safeW->onInteractionFinished)
+                        safeW->onInteractionFinished();
+                });
+            return;
+        }
+        if (knobState.controlType == 6)
+        {
+            draggingValue = true;
+            const auto pad = getLocalBounds().toFloat().reduced(2.0f);
+            knobState.value = juce::jlimit(0.0f, 1.0f, (e.position.x - pad.getX()) / std::max(1.0f, pad.getWidth()));
+            knobState.secondaryValue = juce::jlimit(0.0f, 1.0f, (pad.getBottom() - e.position.y) / std::max(1.0f, pad.getHeight()));
+            repaint();
+            if (onValueChanged)
+                onValueChanged(this, knobState.value);
             return;
         }
         draggingValue = true;
@@ -430,6 +551,16 @@ void InstrumentKnobWidget::mouseDrag(const juce::MouseEvent& e)
     }
     else if (draggingValue)
     {
+        if (knobState.controlType == 6)
+        {
+            const auto pad = getLocalBounds().toFloat().reduced(2.0f);
+            knobState.value = juce::jlimit(0.0f, 1.0f, (e.position.x - pad.getX()) / std::max(1.0f, pad.getWidth()));
+            knobState.secondaryValue = juce::jlimit(0.0f, 1.0f, (pad.getBottom() - e.position.y) / std::max(1.0f, pad.getHeight()));
+            repaint();
+            if (onValueChanged)
+                onValueChanged(this, knobState.value);
+            return;
+        }
         float sensitivity = e.mods.isShiftDown() ? 0.0015f : 0.005f;
         const float axisDelta = (knobState.controlType == 3)
             ? static_cast<float>(delta.x)
@@ -2039,11 +2170,43 @@ void InstrumentViewComponent::rebuildMacroRows()
 
 void InstrumentViewComponent::applyKnobMacros(const InstrumentKnobState& knob)
 {
-    if (knob.targets.empty())
-        return;
-
     auto rackEffects = audioEngine.getPerformanceRack().getEffectsSnapshot();
     const float v = juce::jlimit(0.0f, 1.0f, knob.value);
+
+    // Handle DS <menu> IR dropdown selection -> live switch Convolution Reverb WAV IR
+    if (!knob.optionIrPaths.isEmpty())
+    {
+        const int optIdx = (knob.optionIrPaths.size() >= 2)
+            ? juce::jlimit(0, knob.optionIrPaths.size() - 1,
+                           juce::roundToInt(v * static_cast<float>(knob.optionIrPaths.size() - 1)))
+            : 0;
+        const juce::String chosenIr = knob.optionIrPaths[optIdx];
+        if (chosenIr.isNotEmpty())
+        {
+            std::shared_ptr<RackConvolutionReverb> targetConv;
+            for (const auto& fx : rackEffects)
+            {
+                if (fx && knob.irTargetEffectId.isNotEmpty() && fx->getId() == knob.irTargetEffectId)
+                {
+                    targetConv = std::dynamic_pointer_cast<RackConvolutionReverb>(fx);
+                    if (targetConv) break;
+                }
+            }
+            if (!targetConv)
+            {
+                for (const auto& fx : rackEffects)
+                {
+                    if ((targetConv = std::dynamic_pointer_cast<RackConvolutionReverb>(fx)) != nullptr)
+                        break;
+                }
+            }
+            if (targetConv && targetConv->getIrFilePath() != chosenIr)
+                targetConv->loadIrFromFile(juce::File(chosenIr));
+        }
+    }
+
+    if (knob.targets.empty())
+        return;
 
     for (const auto& t : knob.targets)
     {
