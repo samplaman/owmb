@@ -563,6 +563,43 @@ void OpenWavLookAndFeel::drawLinearSlider(
     g.setColour(textPrimary);
     g.fillEllipse(sliderPos - 5.0f, centerY - 5.0f, 10.0f, 10.0f);
   }
+  else {
+    const float centerX = static_cast<float>(x) + static_cast<float>(width) * 0.5f;
+    const float trackTop = static_cast<float>(y);
+    const float trackBottom = static_cast<float>(y + height);
+    const float clampedPos = juce::jlimit(trackTop, trackBottom, sliderPos);
+
+    // Recessed fader slot
+    g.setColour(juce::Colour(0xFF090C11));
+    g.fillRoundedRectangle(centerX - 2.5f, trackTop, 5.0f, static_cast<float>(height), 2.5f);
+    g.setColour(borderColour.withAlpha(0.55f));
+    g.drawRoundedRectangle(centerX - 2.5f, trackTop, 5.0f, static_cast<float>(height), 2.5f, 1.0f);
+
+    // Active level fill from bottom up to fader cap
+    const float fillH = std::max(0.0f, trackBottom - clampedPos);
+    if (fillH > 1.0f)
+    {
+      g.setColour(accentCyan.withAlpha(0.75f));
+      g.fillRoundedRectangle(centerX - 1.5f, clampedPos, 3.0f, fillH, 1.5f);
+    }
+
+    // Studio console fader cap
+    const float capW = std::min(26.0f, std::max(16.0f, static_cast<float>(width) - 4.0f));
+    const float capH = 14.0f;
+    juce::Rectangle<float> cap(centerX - capW * 0.5f, clampedPos - capH * 0.5f, capW, capH);
+
+    juce::ColourGradient capGrad(juce::Colour(0xFF424B5C), cap.getX(), cap.getY(),
+                                 juce::Colour(0xFF202530), cap.getX(), cap.getBottom(), false);
+    g.setGradientFill(capGrad);
+    g.fillRoundedRectangle(cap, 3.0f);
+
+    g.setColour(juce::Colour(0xFF6B778D));
+    g.drawRoundedRectangle(cap, 3.0f, 1.0f);
+
+    // Center hairline marker on fader cap
+    g.setColour(juce::Colours::white.withAlpha(0.92f));
+    g.drawLine(cap.getX() + 3.0f, clampedPos, cap.getRight() - 3.0f, clampedPos, 1.6f);
+  }
 }
 
 // ─────────────────────────────────────────────────────────

@@ -1096,7 +1096,7 @@ void MultiOutMixerComponent::ConsoleBayComponent::resized()
 
     const int minRequiredW = padX * 2 + numStrips * minStripW + (numStrips - 1) * stripGap + masterDividerGap;
     const int targetW = std::max(vpW, minRequiredW);
-    const int targetH = std::max(300, vpH - (targetW > vpW ? 12 : 0));
+    const int targetH = std::max(340, vpH - (targetW > vpW ? 12 : 0));
 
     if (getWidth() != targetW || getHeight() != targetH)
     {

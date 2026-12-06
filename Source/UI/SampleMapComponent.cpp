@@ -1356,9 +1356,13 @@ void SampleMapComponent::handleNoteOn(juce::MidiKeyboardState*, int midiChannel,
 
         if (!safeThis->zones.empty() && matchingIndices.empty())
         {
-            if (!safeThis->isTimerRunning())
-                safeThis->startTimerHz(30);
-            safeThis->repaint();
+            if (safeThis->isShowing())
+            {
+                if (!safeThis->isTimerRunning())
+                    safeThis->startTimerHz(30);
+                safeThis->repaint(safeThis->getGridBounds().toNearestInt().expanded(2));
+                safeThis->repaint(safeThis->getKeybedBounds().toNearestInt());
+            }
             return;
         }
 
@@ -1424,10 +1428,13 @@ void SampleMapComponent::handleNoteOn(juce::MidiKeyboardState*, int midiChannel,
         safeThis->recentHitDots.push_back({ midiNoteNumber, velInt, now });
         safeThis->velocityCurveView.triggerHit(velInt);
 
-        if (!safeThis->isTimerRunning())
-            safeThis->startTimerHz(30);
-
-        safeThis->repaint();
+        if (safeThis->isShowing())
+        {
+            if (!safeThis->isTimerRunning())
+                safeThis->startTimerHz(30);
+            safeThis->repaint(safeThis->getGridBounds().toNearestInt().expanded(2));
+            safeThis->repaint(safeThis->getKeybedBounds().toNearestInt());
+        }
     });
 }
 
@@ -1444,9 +1451,13 @@ void SampleMapComponent::handleNoteOff(juce::MidiKeyboardState*, int midiChannel
             if (safeThis == nullptr) return;
             safeThis->activeMidiNotes[static_cast<size_t>(midiNoteNumber)] = false;
             safeThis->activeNoteVelocities[static_cast<size_t>(midiNoteNumber)] = -1;
-            if (!safeThis->isTimerRunning())
-                safeThis->startTimerHz(30);
-            safeThis->repaint();
+            if (safeThis->isShowing())
+            {
+                if (!safeThis->isTimerRunning())
+                    safeThis->startTimerHz(30);
+                safeThis->repaint(safeThis->getGridBounds().toNearestInt().expanded(2));
+                safeThis->repaint(safeThis->getKeybedBounds().toNearestInt());
+            }
         });
     }
 }
@@ -1474,11 +1485,15 @@ void SampleMapComponent::timerCallback()
 
     velocityCurveView.updateHitFade();
 
-    if (recentHitDots.empty() && !hasHeld)
+    if ((recentHitDots.empty() && !hasHeld) || !isShowing())
     {
         stopTimer();
     }
-    repaint();
+    if (isShowing())
+    {
+        repaint(getGridBounds().toNearestInt().expanded(2));
+        repaint(getKeybedBounds().toNearestInt());
+    }
 }
 
 bool SampleMapComponent::isInterestedInFileDrag(const juce::StringArray& files)
@@ -2106,8 +2121,9 @@ void SampleMapComponent::selectZone(int index, bool addToSelection)
         selectedZoneIndex = -1;
     }
     updateVelocityCurveUI();
+    invalidateZoneGridCache();
     resized();
-    repaint();
+    repaint(getGridBounds().toNearestInt().expanded(2));
 }
 
 void SampleMapComponent::deselectAllZones()
@@ -2115,8 +2131,9 @@ void SampleMapComponent::deselectAllZones()
     selectedZoneIndices.clear();
     selectedZoneIndex = -1;
     updateVelocityCurveUI();
+    invalidateZoneGridCache();
     resized();
-    repaint();
+    repaint(getGridBounds().toNearestInt().expanded(2));
 }
 
 void SampleMapComponent::deleteSelectedZones()
@@ -2143,6 +2160,7 @@ void SampleMapComponent::deleteSelectedZones()
     }
 
     zones = std::move(remainingZones);
+    invalidateZoneGridCache();
     selectedZoneIndices.clear();
 
     if (zones.empty())
@@ -2188,6 +2206,7 @@ void SampleMapComponent::clearSampleMapAndGui(bool notifyStateChanged)
         audioEngine.clearMasterSample();
 
     zones.clear();
+    invalidateZoneGridCache();
     selectedZoneIndex = -1;
     selectedZoneIndices.clear();
     activeMidiNotes.fill(false);
@@ -3294,8 +3313,9 @@ void SampleMapComponent::setRackEditingContext(int slotIndex,
         foldToRackButton.setTooltip("Fold this Sample Map into the Multi-SampleMap Sampler Rack");
     }
 
+    invalidateZoneGridCache();
     resized();
-    repaint();
+    repaint(getGridBounds().toNearestInt().expanded(2));
 }
 
 void SampleMapComponent::applyPresetRackEffectsToEngine(const SampleMapState& state, AudioEngine& engine)
@@ -3708,136 +3728,213 @@ void SampleMapComponent::paintOverChildren(juce::Graphics& g)
 
 void SampleMapComponent::paintZoneGrid(juce::Graphics& g, juce::Rectangle<float> area) const
 {
-    // Background card
-    g.setColour(OpenWavLookAndFeel::bgCard);
-    g.fillRoundedRectangle(area, 8.0f);
-    g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.4f));
-    g.drawRoundedRectangle(area, 8.0f, 1.0f);
+    const int cacheW = std::max(1, juce::roundToInt(area.getWidth()));
+    const int cacheH = std::max(1, juce::roundToInt(area.getHeight()));
+    const float physScale = juce::jlimit(1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    const int curFilterId = zoneFilterBox.getSelectedId();
 
-    auto inner = area.reduced(2.0f);
+    auto packStackKey = [](const SampleMapZone& z) -> uint32_t {
+        return (static_cast<uint32_t>(z.keyLow & 0x7F) << 21)
+             | (static_cast<uint32_t>(z.keyHigh & 0x7F) << 14)
+             | (static_cast<uint32_t>(z.velLow & 0x7F) << 7)
+             | static_cast<uint32_t>(z.velHigh & 0x7F);
+    };
 
-    // Grid octaves (every 12 notes)
-    g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.15f));
-    for (int note = 0; note <= 128; note += 12)
-    {
-        float x = xForNoteNumber(note, inner);
-        g.drawVerticalLine(static_cast<int>(x), inner.getY(), inner.getBottom());
-        g.setFont(juce::Font(9.0f));
-        g.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.5f));
-        g.drawText("C" + juce::String((note / 12) - 1), x + 2.0f, inner.getY() + 2.0f, 30.0f, 12.0f, juce::Justification::left);
-        g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.15f));
-    }
-
-    // Velocity grid lines and labels (0, 32, 64, 96, 127)
-    g.setFont(juce::Font(9.0f));
-    for (int vel : { 32, 64, 96 })
-    {
-        float y = yForVelocity(vel, inner);
-        g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.2f));
-        g.drawHorizontalLine(static_cast<int>(y), inner.getX(), inner.getRight());
-        g.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.45f));
-        g.drawText("v" + juce::String(vel), inner.getRight() - 24.0f, y - 10.0f, 22.0f, 10.0f, juce::Justification::right);
-    }
-
-    // Draw mapped zones (unselected first, selected on top; only top-most zone in an identical RR stack draws label)
     struct StackInfo { int count = 0; int topIndex = -1; };
-    std::map<std::tuple<int, int, int, int>, StackInfo> stackMap;
+    std::unordered_map<uint32_t, StackInfo> stackMap;
+    stackMap.reserve(zones.size());
     for (size_t i = 0; i < zones.size(); ++i)
     {
         const auto& z = zones[i];
         if (!isZoneVisibleInGrid(z))
             continue;
-        auto key = std::make_tuple(z.keyLow, z.keyHigh, z.velLow, z.velHigh);
-        auto& info = stackMap[key];
+        auto& info = stackMap[packStackKey(z)];
         info.count++;
         if (isZoneSelected(static_cast<int>(i)) || !isZoneSelected(info.topIndex))
             info.topIndex = static_cast<int>(i);
     }
 
-    std::vector<size_t> drawOrder;
-    drawOrder.reserve(zones.size());
-    for (size_t i = 0; i < zones.size(); ++i)
-        if (isZoneVisibleInGrid(zones[i]) && !isZoneSelected(static_cast<int>(i)))
-            drawOrder.push_back(i);
-    for (size_t i = 0; i < zones.size(); ++i)
-        if (isZoneVisibleInGrid(zones[i]) && isZoneSelected(static_cast<int>(i)))
-            drawOrder.push_back(i);
+    const juce::Rectangle<float> localArea(0.0f, 0.0f, area.getWidth(), area.getHeight());
+    const juce::Rectangle<float> localInner = localArea.reduced(2.0f);
+    const juce::Font gridFont(9.0f);
+    const juce::Font zoneFont(10.0f, juce::Font::bold);
 
-    for (size_t i : drawOrder)
+    if (zoneGridCacheDirty || cachedZoneGridImage.isNull()
+        || cachedGridW != cacheW || cachedGridH != cacheH
+        || std::abs(cachedGridScale - physScale) > 0.01f
+        || cachedZoneFilterId != curFilterId)
     {
-        const auto& z = zones[i];
-        float x1 = xForNoteNumber(z.keyLow, inner);
-        float x2 = xForNoteNumber(z.keyHigh + 1, inner);
-        float y1 = yForVelocity(z.velHigh, inner);
-        float y2 = yForVelocity(z.velLow, inner);
+        const int imgW = std::max(1, juce::roundToInt(static_cast<float>(cacheW) * physScale));
+        const int imgH = std::max(1, juce::roundToInt(static_cast<float>(cacheH) * physScale));
+        cachedZoneGridImage = juce::Image(juce::Image::ARGB, imgW, imgH, true);
+        cachedGridW = cacheW;
+        cachedGridH = cacheH;
+        cachedGridScale = physScale;
+        cachedZoneFilterId = curFilterId;
+        zoneGridCacheDirty = false;
 
-        juce::Rectangle<float> zRect(x1, y1, std::max(6.0f, x2 - x1), std::max(6.0f, y2 - y1));
+        juce::Graphics cg(cachedZoneGridImage);
+        cg.addTransform(juce::AffineTransform::scale(physScale));
 
-        bool isSelected = isZoneSelected(static_cast<int>(i));
-        const auto& stack = stackMap[std::make_tuple(z.keyLow, z.keyHigh, z.velLow, z.velHigh)];
-        bool isTopOfStack = (stack.topIndex == static_cast<int>(i));
+        // Background card
+        cg.setColour(OpenWavLookAndFeel::bgCard);
+        cg.fillRoundedRectangle(localArea, 8.0f);
+        cg.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.4f));
+        cg.drawRoundedRectangle(localArea, 8.0f, 1.0f);
 
-        // Base color with slight hue shift for different Round Robin layers (amber for Note-Off / Release zones)
-        float hueShift = (z.roundRobinIndex > 1) ? (0.07f * (z.roundRobinIndex - 1)) : 0.0f;
-        juce::Colour baseAccent = z.isReleaseTrigger
-            ? juce::Colour(255, 165, 50).withRotatedHue(hueShift * 0.5f)
-            : OpenWavLookAndFeel::accentCyan.withRotatedHue(hueShift);
-        juce::Colour zoneCol = isSelected ? baseAccent : baseAccent.withAlpha(0.65f);
-
-        // Zone background fill (avoid stacking alpha opaquely when multiple RR layers share identical bounds)
-        if (isTopOfStack || stack.count == 1)
+        // Grid octaves (every 12 notes)
+        cg.setFont(gridFont);
+        cg.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.15f));
+        for (int note = 0; note <= 128; note += 12)
         {
-            g.setColour(zoneCol.withAlpha(isSelected ? 0.28f : 0.16f));
-            g.fillRoundedRectangle(zRect, 4.0f);
+            float x = xForNoteNumber(note, localInner);
+            cg.drawVerticalLine(static_cast<int>(x), localInner.getY(), localInner.getBottom());
+            cg.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.5f));
+            cg.drawText("C" + juce::String((note / 12) - 1), x + 2.0f, localInner.getY() + 2.0f, 30.0f, 12.0f, juce::Justification::left);
+            cg.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.15f));
         }
 
-        // Zone border
-        g.setColour(zoneCol);
-        g.drawRoundedRectangle(zRect, 4.0f, isSelected ? 2.0f : 1.0f);
-
-        // Root note indicator line
-        if (isTopOfStack || stack.count == 1)
+        // Velocity grid lines and labels (0, 32, 64, 96, 127)
+        for (int vel : { 32, 64, 96 })
         {
+            float y = yForVelocity(vel, localInner);
+            cg.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.2f));
+            cg.drawHorizontalLine(static_cast<int>(y), localInner.getX(), localInner.getRight());
+            cg.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.45f));
+            cg.drawText("v" + juce::String(vel), localInner.getRight() - 24.0f, y - 10.0f, 22.0f, 10.0f, juce::Justification::right);
+        }
+
+        cg.setFont(zoneFont);
+        for (size_t i = 0; i < zones.size(); ++i)
+        {
+            const auto& z = zones[i];
+            if (!isZoneVisibleInGrid(z))
+                continue;
+
+            const float x1 = xForNoteNumber(z.keyLow, localInner);
+            const float x2 = xForNoteNumber(z.keyHigh + 1, localInner);
+            const float y1 = yForVelocity(z.velHigh, localInner);
+            const float y2 = yForVelocity(z.velLow, localInner);
+            const juce::Rectangle<float> zRect(x1, y1, std::max(6.0f, x2 - x1), std::max(6.0f, y2 - y1));
+
+            const auto& stack = stackMap[packStackKey(z)];
+            const bool isTopOfStack = (stack.topIndex == static_cast<int>(i));
+
+            const float hueShift = (z.roundRobinIndex > 1) ? (0.07f * (z.roundRobinIndex - 1)) : 0.0f;
+            const juce::Colour baseAccent = z.isReleaseTrigger
+                ? juce::Colour(255, 165, 50).withRotatedHue(hueShift * 0.5f)
+                : OpenWavLookAndFeel::accentCyan.withRotatedHue(hueShift);
+            const juce::Colour zoneCol = baseAccent.withAlpha(0.65f);
+
+            if (isTopOfStack || stack.count == 1)
+            {
+                cg.setColour(zoneCol.withAlpha(0.16f));
+                cg.fillRoundedRectangle(zRect, 4.0f);
+            }
+
+            cg.setColour(zoneCol);
+            cg.drawRoundedRectangle(zRect, 4.0f, 1.0f);
+
+            if (isTopOfStack || stack.count == 1)
+            {
+                const float rx = xForNoteNumber(z.rootNote, localInner) + (xForNoteNumber(z.rootNote + 1, localInner) - xForNoteNumber(z.rootNote, localInner)) * 0.5f;
+                if (rx >= zRect.getX() && rx <= zRect.getRight())
+                {
+                    cg.setColour(OpenWavLookAndFeel::favoriteRed.withAlpha(0.8f));
+                    cg.drawLine(rx, zRect.getY(), rx, zRect.getBottom(), 1.5f);
+                }
+
+                if (zRect.getWidth() >= 18.0f && zRect.getHeight() >= 12.0f)
+                {
+                    cg.setColour(OpenWavLookAndFeel::textPrimary);
+                    juce::String labelText = z.isReleaseTrigger ? ("[REL] " + z.sampleName) : z.sampleName;
+                    juce::String tag;
+                    if (stack.count > 1)
+                        tag += "RR" + juce::String(z.roundRobinIndex) + "/" + juce::String(stack.count);
+                    else if (z.roundRobinIndex > 1)
+                        tag += "RR" + juce::String(z.roundRobinIndex);
+                    if (z.velLow > 0 || z.velHigh < 127)
+                    {
+                        if (tag.isNotEmpty()) tag += " ";
+                        tag += "v:" + juce::String(z.velLow) + "-" + juce::String(z.velHigh);
+                    }
+                    if (tag.isNotEmpty() && zRect.getHeight() > 24.0f)
+                        labelText += " [" + tag + "]";
+
+                    cg.drawText(labelText, zRect.reduced(4.0f, 2.0f), juce::Justification::centred, true);
+                }
+            }
+        }
+    }
+
+    // Blit cached grid + unselected zones in one fast draw
+    g.drawImage(cachedZoneGridImage,
+                area.getX(), area.getY(), area.getWidth(), area.getHeight(),
+                0, 0, cachedZoneGridImage.getWidth(), cachedZoneGridImage.getHeight());
+
+    auto inner = area.reduced(2.0f);
+
+    // Draw only selected zones on top (usually 0-8 zones)
+    if (!selectedZoneIndices.empty())
+    {
+        g.setFont(zoneFont);
+        for (int selIdx : selectedZoneIndices)
+        {
+            if (selIdx < 0 || selIdx >= static_cast<int>(zones.size()))
+                continue;
+            const auto& z = zones[static_cast<size_t>(selIdx)];
+            if (!isZoneVisibleInGrid(z))
+                continue;
+
+            float x1 = xForNoteNumber(z.keyLow, inner);
+            float x2 = xForNoteNumber(z.keyHigh + 1, inner);
+            float y1 = yForVelocity(z.velHigh, inner);
+            float y2 = yForVelocity(z.velLow, inner);
+            juce::Rectangle<float> zRect(x1, y1, std::max(6.0f, x2 - x1), std::max(6.0f, y2 - y1));
+
+            const auto& stack = stackMap[packStackKey(z)];
+            float hueShift = (z.roundRobinIndex > 1) ? (0.07f * (z.roundRobinIndex - 1)) : 0.0f;
+            juce::Colour baseAccent = z.isReleaseTrigger
+                ? juce::Colour(255, 165, 50).withRotatedHue(hueShift * 0.5f)
+                : OpenWavLookAndFeel::accentCyan.withRotatedHue(hueShift);
+
+            g.setColour(baseAccent.withAlpha(0.28f));
+            g.fillRoundedRectangle(zRect, 4.0f);
+            g.setColour(baseAccent);
+            g.drawRoundedRectangle(zRect, 4.0f, 2.0f);
+
             float rx = xForNoteNumber(z.rootNote, inner) + (xForNoteNumber(z.rootNote + 1, inner) - xForNoteNumber(z.rootNote, inner)) * 0.5f;
             if (rx >= zRect.getX() && rx <= zRect.getRight())
             {
-                g.setColour(OpenWavLookAndFeel::favoriteRed.withAlpha(0.8f));
+                g.setColour(OpenWavLookAndFeel::favoriteRed.withAlpha(0.85f));
                 g.drawLine(rx, zRect.getY(), rx, zRect.getBottom(), 1.5f);
             }
-        }
 
-        // Edge resize handles for selected zone card
-        if (isSelected)
-        {
             g.setColour(OpenWavLookAndFeel::textPrimary);
             float handleSize = 8.0f;
             g.fillRect(juce::Rectangle<float>(zRect.getX() - 2.0f, zRect.getCentreY() - handleSize * 0.5f, 4.0f, handleSize));
             g.fillRect(juce::Rectangle<float>(zRect.getRight() - 2.0f, zRect.getCentreY() - handleSize * 0.5f, 4.0f, handleSize));
             g.fillRect(juce::Rectangle<float>(zRect.getCentreX() - handleSize * 0.5f, zRect.getY() - 2.0f, handleSize, 4.0f));
             g.fillRect(juce::Rectangle<float>(zRect.getCentreX() - handleSize * 0.5f, zRect.getBottom() - 2.0f, handleSize, 4.0f));
-        }
 
-        // Zone text label & badges (draw only on the top/selected zone of an identical RR stack)
-        if (isTopOfStack || stack.count == 1)
-        {
-            g.setColour(OpenWavLookAndFeel::textPrimary);
-            g.setFont(juce::Font(10.0f).boldened());
-
-            juce::String labelText = z.isReleaseTrigger ? ("[REL] " + z.sampleName) : z.sampleName;
-            juce::String tag;
-            if (stack.count > 1)
-                tag += "RR" + juce::String(z.roundRobinIndex) + "/" + juce::String(stack.count);
-            else if (z.roundRobinIndex > 1)
-                tag += "RR" + juce::String(z.roundRobinIndex);
-            if (z.velLow > 0 || z.velHigh < 127)
+            if ((stack.topIndex == selIdx || stack.count == 1) && zRect.getWidth() >= 18.0f && zRect.getHeight() >= 12.0f)
             {
-                if (tag.isNotEmpty()) tag += " ";
-                tag += "v:" + juce::String(z.velLow) + "-" + juce::String(z.velHigh);
-            }
-            if (tag.isNotEmpty() && zRect.getHeight() > 24.0f)
-                labelText += " [" + tag + "]";
+                juce::String labelText = z.isReleaseTrigger ? ("[REL] " + z.sampleName) : z.sampleName;
+                juce::String tag;
+                if (stack.count > 1)
+                    tag += "RR" + juce::String(z.roundRobinIndex) + "/" + juce::String(stack.count);
+                else if (z.roundRobinIndex > 1)
+                    tag += "RR" + juce::String(z.roundRobinIndex);
+                if (z.velLow > 0 || z.velHigh < 127)
+                {
+                    if (tag.isNotEmpty()) tag += " ";
+                    tag += "v:" + juce::String(z.velLow) + "-" + juce::String(z.velHigh);
+                }
+                if (tag.isNotEmpty() && zRect.getHeight() > 24.0f)
+                    labelText += " [" + tag + "]";
 
-            g.drawText(labelText, zRect.reduced(4.0f, 2.0f), juce::Justification::centred, true);
+                g.drawText(labelText, zRect.reduced(4.0f, 2.0f), juce::Justification::centred, true);
+            }
         }
     }
 
@@ -4005,8 +4102,8 @@ void SampleMapComponent::triggerKeybedNote(int note, float velocity, int velInt)
             suppressNextKeyboardStateUi = true;
             audioEngine.getKeyboardState().noteOn(effCh, note, primaryEffectiveVel);
             suppressNextKeyboardStateUi = false;
-            resized();
-            repaint();
+            repaint(getGridBounds().toNearestInt().expanded(2));
+            repaint(getKeybedBounds().toNearestInt());
         }
         else
         {
@@ -4484,8 +4581,7 @@ void SampleMapComponent::mouseDrag(const juce::MouseEvent& e)
                 selectedZoneIndex = i;
             }
         }
-        resized();
-        repaint();
+        repaint(gridArea.toNearestInt().expanded(2));
         return;
     }
 
@@ -4569,8 +4665,9 @@ void SampleMapComponent::mouseDrag(const juce::MouseEvent& e)
         }
     }
 
+    invalidateZoneGridCache();
     resized();
-    repaint();
+    repaint(getGridBounds().toNearestInt().expanded(2));
 }
 
 void SampleMapComponent::mouseUp(const juce::MouseEvent& /*e*/)
@@ -4631,6 +4728,7 @@ void SampleMapComponent::mouseUp(const juce::MouseEvent& /*e*/)
 // ─────────────────────────────────────────────────────────
 void SampleMapComponent::resized()
 {
+    invalidateZoneGridCache();
     auto area = getLocalBounds().reduced(20, 16);
     const bool wrapToolbar = (area.getWidth() < 1260);
 
@@ -4996,7 +5094,8 @@ void SampleMapComponent::sliderValueChanged(juce::Slider* slider)
     else if (slider == &tuneSlider) z.fineTuneCents = static_cast<float>(tuneSlider.getValue());
     else if (slider == &gainSlider) z.gainDb = static_cast<float>(gainSlider.getValue());
 
-    repaint();
+    invalidateZoneGridCache();
+    repaint(getGridBounds().toNearestInt().expanded(2));
     if (onStateChanged) onStateChanged();
 }
 
@@ -5195,6 +5294,7 @@ void SampleMapComponent::setState(const SampleMapState& state)
     currentHasPresetRackEffects = state.hasPresetRackEffects;
     currentPresetRackEffects = state.presetRackEffects;
     zones.clear();
+    invalidateZoneGridCache();
     selectedZoneIndex = -1;
     selectedZoneIndices.clear();
     instrumentOutputBus = juce::jlimit(0, AudioEngine::MaxOutputBuses - 1, state.outputBus);
@@ -5332,8 +5432,9 @@ void SampleMapComponent::setState(const SampleMapState& state)
     }
 
     rebuildZoneFilterOptions();
+    invalidateZoneGridCache();
     resized();
-    repaint();
+    repaint(getGridBounds().toNearestInt().expanded(2));
 }
 
 void SampleMapComponent::openLorisResynthesisDialog()

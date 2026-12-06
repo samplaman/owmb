@@ -418,6 +418,14 @@ private:
     bool currentHasPresetRackEffects { false };
     std::vector<RackEffectState> currentPresetRackEffects;
 
+    mutable juce::Image cachedZoneGridImage;
+    mutable int cachedGridW { 0 };
+    mutable int cachedGridH { 0 };
+    mutable float cachedGridScale { 1.0f };
+    mutable int cachedZoneFilterId { -1 };
+    mutable bool zoneGridCacheDirty { true };
+    void invalidateZoneGridCache() const { zoneGridCacheDirty = true; }
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SampleMapComponent)
 };
 
