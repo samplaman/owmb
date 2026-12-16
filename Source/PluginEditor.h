@@ -13,6 +13,7 @@
 #include "UI/FolderBrowserComponent.h"
 #include "UI/SampleCloudComponent.h"
 #include "UI/LibrariesComponent.h"
+#include "UI/CommunityLibrariesComponent.h"
 #include "UI/WaveformTransportComponent.h"
 #include "UI/RecorderComponent.h"
 #include "UI/ScanProgressDialog.h"
@@ -152,6 +153,7 @@ private:
     FolderBrowserComponent folderBrowser;
     SampleCloudComponent sampleCloud;
     LibrariesComponent librariesComponent;
+    CommunityLibrariesComponent communityLibrariesComponent;
     RecorderComponent recorderComponent;
     WaveformTransportComponent waveformTransport;
     ScanProgressDialog scanProgressDialog;

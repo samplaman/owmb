@@ -7,7 +7,9 @@
 #include "AutoSamplerDialog.h"
 #include "ToastOverlay.h"
 #include <algorithm>
+#include <cctype>
 #include <regex>
+#include <set>
 #include <thread>
 // Rebuild trigger
 
@@ -3392,22 +3394,374 @@ bool SampleMapComponent::switchBundledPreset(int presetIndex, const juce::File& 
     return true;
 }
 
-bool SampleMapComponent::loadSampleMapFile(const juce::File& file)
+bool SampleMapComponent::extractArchiveToDirectory(const juce::File& archiveFile,
+                                                   const juce::File& destDir,
+                                                   juce::String& outError)
 {
-    SampleMapState parsedState;
-    juce::String parseErr;
-    if (!parseSampleMapFromFile(file, parsedState, parseErr))
+    if (!archiveFile.existsAsFile())
     {
-        if (file.hasFileExtension("sfz") || file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary"))
-        {
-            juce::AlertWindow::showMessageBoxAsync(
-                juce::AlertWindow::WarningIcon,
-                "Instrument Import Failed",
-                parseErr.isNotEmpty() ? parseErr : "Could not parse instrument preset file.");
-        }
+        outError = "Archive file does not exist.";
         return false;
     }
 
+    destDir.createDirectory();
+
+    // Detect archive magic bytes so files without standard extensions still extract cleanly
+    unsigned char magic[6] = {};
+    int magicRead = 0;
+    {
+        juce::FileInputStream fin(archiveFile);
+        if (fin.openedOk())
+            magicRead = fin.read(magic, 6);
+    }
+
+    const bool isZipMagic = (magicRead >= 4 && magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4);
+    const bool is7zMagic  = (magicRead >= 6 && magic[0] == '7' && magic[1] == 'z'
+                             && magic[2] == 0xBC && magic[3] == 0xAF && magic[4] == 0x27 && magic[5] == 0x1C);
+    const bool isZipExt   = archiveFile.hasFileExtension("zip;dslibrary");
+    const bool is7zExt    = archiveFile.hasFileExtension("7z");
+    const bool isTarExt   = archiveFile.hasFileExtension("tar;gz;tgz;xz;bz2");
+
+    if (isZipMagic || isZipExt)
+    {
+        juce::ZipFile zip(archiveFile);
+        if (zip.getNumEntries() <= 0)
+        {
+            outError = "ZIP archive is empty or corrupted.";
+            return false;
+        }
+
+        for (int i = 0; i < zip.getNumEntries(); ++i)
+            zip.uncompressEntry(i, destDir, true);
+
+        // Unpack any nested DecentSampler .dslibrary archives inside the bundle
+        juce::Array<juce::File> nestedLibs;
+        destDir.findChildFiles(nestedLibs, juce::File::findFiles, true, "*.dslibrary");
+        for (const auto& lib : nestedLibs)
+        {
+            if (lib.getFileName().startsWith("._") || lib.getFullPathName().contains("__MACOSX"))
+                continue;
+            juce::ZipFile innerZip(lib);
+            for (int i = 0; i < innerZip.getNumEntries(); ++i)
+                innerZip.uncompressEntry(i, destDir, true);
+        }
+        return true;
+    }
+
+    if (is7zMagic || is7zExt || isTarExt)
+    {
+        auto runExtractCmd = [](const juce::StringArray& args) -> bool {
+            juce::ChildProcess proc;
+            if (!proc.start(args))
+                return false;
+            if (!proc.waitForProcessToFinish(120000))
+            {
+                proc.kill();
+                return false;
+            }
+            return proc.getExitCode() == 0;
+        };
+
+        const juce::String archivePath = archiveFile.getFullPathName();
+        const juce::String destPath = destDir.getFullPathName();
+
+        // Try native bsdtar/tar first (built-in on macOS & Windows 11 with libarchive .7z support), then 7z/7zz
+        auto makeCmd = [](std::initializer_list<juce::String> parts) {
+            juce::StringArray arr;
+            for (const auto& p : parts)
+                arr.add(p);
+            return arr;
+        };
+
+        std::vector<juce::StringArray> attempts = {
+            makeCmd({ "tar", "-xf", archivePath, "-C", destPath }),
+            makeCmd({ "bsdtar", "-xf", archivePath, "-C", destPath }),
+            makeCmd({ "7z", "x", "-y", "-o" + destPath, archivePath }),
+            makeCmd({ "7zz", "x", "-y", "-o" + destPath, archivePath })
+        };
+
+        for (const auto& cmd : attempts)
+        {
+            if (runExtractCmd(cmd))
+            {
+                juce::Array<juce::File> extracted;
+                destDir.findChildFiles(extracted, juce::File::findFiles, true);
+                if (!extracted.isEmpty())
+                    return true;
+            }
+        }
+
+        outError = "Could not extract .7z / archive file. Ensure 'tar' (libarchive) or '7z' is available on your system.";
+        return false;
+    }
+
+    outError = "Unsupported archive format: " + archiveFile.getFileExtension();
+    return false;
+}
+
+bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
+                                                     const juce::String& preferredName,
+                                                     SampleMapState& outState,
+                                                     juce::String& outSummary,
+                                                     juce::String& outError)
+{
+    if (!dir.isDirectory())
+    {
+        outError = "Library directory does not exist.";
+        return false;
+    }
+
+    auto isJunkEntry = [](const juce::File& f) {
+        const auto fn = f.getFileName();
+        return fn.startsWith("._") || fn.startsWith(".") || f.getFullPathName().contains("__MACOSX");
+    };
+
+    // 1. DecentSampler .dspreset files (supports multi-preset DS bundles)
+    const auto dsPresets = DecentSamplerFormat::discoverBundlePresets({}, dir);
+    if (!dsPresets.isEmpty())
+    {
+        juce::File chosenDs = dsPresets.getFirst();
+        if (preferredName.isNotEmpty())
+        {
+            for (const auto& dp : dsPresets)
+            {
+                if (dp.getFileNameWithoutExtension().equalsIgnoreCase(preferredName))
+                {
+                    chosenDs = dp;
+                    break;
+                }
+            }
+        }
+
+        if (DecentSamplerFormat::parseFile(chosenDs, outState, outError))
+        {
+            if (dsPresets.size() > 1)
+            {
+                outState.instrument.bundledPresetPaths.clear();
+                outState.instrument.activeBundledPresetIndex = 0;
+                for (int i = 0; i < dsPresets.size(); ++i)
+                {
+                    outState.instrument.bundledPresetPaths.add(dsPresets[i].getFullPathName());
+                    if (dsPresets[i] == chosenDs)
+                        outState.instrument.activeBundledPresetIndex = i;
+                }
+            }
+            outSummary = chosenDs.getFileName() + " (" + juce::String(outState.zones.size()) + " zones)";
+            return true;
+        }
+    }
+
+    // 2. OWMB .owmap / .samplemap / .sfz / SampleMap XML
+    juce::Array<juce::File> candidateFiles;
+    dir.findChildFiles(candidateFiles, juce::File::findFiles, true, "*.owmap;*.samplemap;*.sfz;*.xml");
+
+    juce::Array<juce::File> sfzPresets;
+    juce::File chosenFile;
+
+    for (const auto& cf : candidateFiles)
+    {
+        if (isJunkEntry(cf) || cf.getFileName().equalsIgnoreCase("DSInfo.xml"))
+            continue;
+
+        if (cf.hasFileExtension("sfz"))
+            sfzPresets.add(cf);
+
+        if (cf.hasFileExtension("owmap") || cf.hasFileExtension("samplemap") || cf.getFileName().equalsIgnoreCase("SampleMap.xml"))
+        {
+            chosenFile = cf;
+            break;
+        }
+    }
+
+    std::sort(sfzPresets.begin(), sfzPresets.end(), [](const juce::File& a, const juce::File& b) {
+        return a.getFileNameWithoutExtension().compareNatural(b.getFileNameWithoutExtension()) < 0;
+    });
+
+    if (chosenFile == juce::File() && !sfzPresets.isEmpty())
+        chosenFile = sfzPresets.getFirst();
+
+    if (chosenFile == juce::File())
+    {
+        for (const auto& cf : candidateFiles)
+        {
+            if (isJunkEntry(cf) || cf.getFileName().equalsIgnoreCase("DSInfo.xml"))
+                continue;
+            const auto content = cf.loadFileAsString();
+            if (content.containsIgnoreCase("<SampleMap") || content.containsIgnoreCase("<DecentSampler"))
+            {
+                chosenFile = cf;
+                break;
+            }
+        }
+    }
+
+    if (chosenFile.existsAsFile())
+    {
+        if (parseSampleMapFromFile(chosenFile, outState, outError))
+        {
+            if (chosenFile.hasFileExtension("sfz") && sfzPresets.size() > 1)
+            {
+                outState.instrument.bundledPresetPaths.clear();
+                outState.instrument.activeBundledPresetIndex = 0;
+                for (int i = 0; i < sfzPresets.size(); ++i)
+                {
+                    outState.instrument.bundledPresetPaths.add(sfzPresets[i].getFullPathName());
+                    if (sfzPresets[i] == chosenFile)
+                        outState.instrument.activeBundledPresetIndex = i;
+                }
+            }
+            outSummary = chosenFile.getFileName() + " (" + juce::String(outState.zones.size()) + " zones)";
+            return true;
+        }
+    }
+
+    // 3. Fallback: Raw audio files -> auto-map by detected pitch notes, or chromatic if unpitched
+    juce::Array<juce::File> rawAudio;
+    dir.findChildFiles(rawAudio, juce::File::findFiles, true, "*.wav;*.flac;*.aif;*.aiff;*.mp3;*.ogg;*.m4a;*.caf");
+
+    juce::Array<juce::File> audioFiles;
+    for (const auto& f : rawAudio)
+    {
+        if (!isJunkEntry(f))
+            audioFiles.add(f);
+    }
+
+    if (audioFiles.isEmpty())
+    {
+        outError = "No instrument preset (.sfz, .owmap, .dspreset) or audio samples found in library.";
+        return false;
+    }
+
+    std::sort(audioFiles.begin(), audioFiles.end(), [](const juce::File& a, const juce::File& b) {
+        return a.getFileName().compareNatural(b.getFileName()) < 0;
+    });
+
+    auto tryDetectPitchNote = [](const juce::String& fileName) -> int {
+        try
+        {
+            std::string name = fileName.toStdString();
+            std::regex noteRegex("(?:^|[^A-Za-z])([A-Ga-g])(#|b|s)?(-?[0-8])(?:$|[^0-9A-Za-z])");
+            std::smatch match;
+            if (std::regex_search(name, match, noteRegex))
+            {
+                char noteChar = static_cast<char>(std::toupper(static_cast<unsigned char>(match[1].str()[0])));
+                int baseNote = 0;
+                switch (noteChar)
+                {
+                    case 'C': baseNote = 0; break;
+                    case 'D': baseNote = 2; break;
+                    case 'E': baseNote = 4; break;
+                    case 'F': baseNote = 5; break;
+                    case 'G': baseNote = 7; break;
+                    case 'A': baseNote = 9; break;
+                    case 'B': baseNote = 11; break;
+                }
+                const std::string acc = match[2].str();
+                if (acc == "#" || acc == "s") baseNote += 1;
+                else if (acc == "b") baseNote -= 1;
+
+                int octave = std::stoi(match[3].str());
+                int midiNote = (octave + 1) * 12 + baseNote;
+                if (midiNote >= 0 && midiNote <= 127)
+                    return midiNote;
+            }
+        }
+        catch (...) {}
+        return -1;
+    };
+
+    std::set<int> detectedNotes;
+    int pitchedCount = 0;
+    std::vector<std::pair<juce::File, int>> parsedFiles;
+    parsedFiles.reserve(static_cast<size_t>(audioFiles.size()));
+
+    for (const auto& af : audioFiles)
+    {
+        int note = tryDetectPitchNote(af.getFileNameWithoutExtension());
+        if (note >= 0)
+        {
+            ++pitchedCount;
+            detectedNotes.insert(note);
+        }
+        parsedFiles.emplace_back(af, note);
+    }
+
+    outState = SampleMapState{};
+    outState.pitchTracking = true;
+    outState.oneShot = false;
+    outState.looping = false;
+
+    const bool usePitchMapping = (pitchedCount > 0 && detectedNotes.size() >= 2 && pitchedCount * 2 >= audioFiles.size());
+
+    if (usePitchMapping)
+    {
+        for (const auto& [af, note] : parsedFiles)
+        {
+            SampleMapZoneState z;
+            z.filePath = af.getFullPathName();
+            z.sampleName = af.getFileName();
+            z.rootNote = (note >= 0) ? note : 60;
+            z.keyLow = z.rootNote;
+            z.keyHigh = z.rootNote;
+            z.velLow = 0;
+            z.velHigh = 127;
+            z.roundRobinIndex = juce::jlimit(1, 8, parseRoundRobinFromFilename(af.getFileNameWithoutExtension()));
+            outState.zones.push_back(std::move(z));
+        }
+
+        std::sort(outState.zones.begin(), outState.zones.end(), [](const SampleMapZoneState& a, const SampleMapZoneState& b) {
+            if (a.rootNote != b.rootNote) return a.rootNote < b.rootNote;
+            return a.roundRobinIndex < b.roundRobinIndex;
+        });
+
+        // Compute unique sorted root notes so RR layers on the same pitch share the same key span
+        std::vector<int> uniqueRoots(detectedNotes.begin(), detectedNotes.end());
+        if (std::find(uniqueRoots.begin(), uniqueRoots.end(), 60) == uniqueRoots.end())
+        {
+            for (const auto& z : outState.zones)
+                if (z.rootNote == 60) { uniqueRoots.push_back(60); std::sort(uniqueRoots.begin(), uniqueRoots.end()); break; }
+        }
+
+        for (auto& z : outState.zones)
+        {
+            auto it = std::find(uniqueRoots.begin(), uniqueRoots.end(), z.rootNote);
+            int idx = (it != uniqueRoots.end()) ? static_cast<int>(std::distance(uniqueRoots.begin(), it)) : 0;
+            int prevRoot = (idx > 0) ? uniqueRoots[static_cast<size_t>(idx - 1)] : 0;
+            int nextRoot = (idx + 1 < static_cast<int>(uniqueRoots.size())) ? uniqueRoots[static_cast<size_t>(idx + 1)] : 127;
+
+            z.keyLow = (idx == 0) ? 0 : (z.rootNote + prevRoot) / 2;
+            z.keyHigh = (idx == static_cast<int>(uniqueRoots.size()) - 1) ? 127 : (z.rootNote + nextRoot) / 2 - 1;
+            z.keyHigh = juce::jmax(z.keyLow, z.keyHigh);
+        }
+
+        outSummary = juce::String(outState.zones.size()) + " pitched samples auto-mapped";
+    }
+    else
+    {
+        int currentKey = (audioFiles.size() == 1) ? 60 : 36; // Single sample across full range, multi-sample chromatic from C2
+        for (const auto& af : audioFiles)
+        {
+            SampleMapZoneState z;
+            z.filePath = af.getFullPathName();
+            z.sampleName = af.getFileName();
+            z.rootNote = currentKey;
+            z.keyLow = (audioFiles.size() == 1) ? 0 : currentKey;
+            z.keyHigh = (audioFiles.size() == 1) ? 127 : currentKey;
+            z.velLow = 0;
+            z.velHigh = 127;
+            z.roundRobinIndex = 1;
+            outState.zones.push_back(std::move(z));
+            currentKey = juce::jmin(127, currentKey + 1);
+        }
+
+        outSummary = juce::String(outState.zones.size()) + " samples mapped chromatically";
+    }
+
+    return true;
+}
+
+bool SampleMapComponent::loadSampleMapState(const SampleMapState& parsedState)
+{
     if (parsedState.hasPresetRackEffects)
     {
         applyPresetRackEffectsToEngine(parsedState, audioEngine);
@@ -3434,6 +3788,37 @@ bool SampleMapComponent::loadSampleMapFile(const juce::File& file)
     if (onStateChanged)
         onStateChanged();
     return true;
+}
+
+bool SampleMapComponent::loadSampleMapFile(const juce::File& file)
+{
+    SampleMapState parsedState;
+    juce::String parseErr;
+    if (!parseSampleMapFromFile(file, parsedState, parseErr))
+    {
+        if (file.hasFileExtension("sfz") || file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary"))
+        {
+            juce::AlertWindow::showMessageBoxAsync(
+                juce::AlertWindow::WarningIcon,
+                "Instrument Import Failed",
+                parseErr.isNotEmpty() ? parseErr : "Could not parse instrument preset file.");
+        }
+        return false;
+    }
+
+    return loadSampleMapState(parsedState);
+}
+
+bool SampleMapComponent::loadExtractedDirectoryIntoSampler(const juce::File& dir,
+                                                             const juce::String& preferredName,
+                                                             juce::String& outSummary,
+                                                             juce::String& outError)
+{
+    SampleMapState parsedState;
+    if (!parseSampleMapFromDirectory(dir, preferredName, parsedState, outSummary, outError))
+        return false;
+
+    return loadSampleMapState(parsedState);
 }
 
 void SampleMapComponent::exportSampleMapToZip()

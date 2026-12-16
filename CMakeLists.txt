@@ -151,6 +151,8 @@ target_sources(OpenWav PRIVATE
     Source/UI/SampleCloudComponent.cpp
     Source/UI/LibrariesComponent.h
     Source/UI/LibrariesComponent.cpp
+    Source/UI/CommunityLibrariesComponent.h
+    Source/UI/CommunityLibrariesComponent.cpp
     Source/UI/WaveformTransportComponent.h
     Source/UI/WaveformTransportComponent.cpp
     Source/UI/RecorderComponent.h

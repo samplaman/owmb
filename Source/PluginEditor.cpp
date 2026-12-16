@@ -45,6 +45,8 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
       sampleCloud(p.getDatabaseManager(), p.getAudioEngine()),
       librariesComponent(p.getDatabaseManager(), p.getLibraryScanner(),
                          p.getAudioEngine()),
+      communityLibrariesComponent(p.getDatabaseManager(), p.getLibraryScanner(),
+                                  p.getAudioEngine()),
       recorderComponent(p.getAudioEngine(), p.getDatabaseManager()),
       waveformTransport(p.getAudioEngine()),
       scanProgressDialog(p.getLibraryScanner()),
@@ -82,6 +84,7 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
   addChildComponent(folderBrowser);
   addChildComponent(sampleCloud);
   addChildComponent(librariesComponent);
+  addChildComponent(communityLibrariesComponent);
   addChildComponent(recorderComponent);
   addChildComponent(analysisComponent);
   addChildComponent(editComponent);
@@ -98,6 +101,7 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
       { "VIEW",   "Folders View",         "Browse scanned folder hierarchy",     "2", [this] { headerBar.setViewMode(ViewMode::Folders); } },
       { "VIEW",   "3D Cloud View",        "Explore semantic 3D sample cloud",    "3", [this] { headerBar.setViewMode(ViewMode::Cloud); } },
       { "VIEW",   "Online Libraries",     "Browse and download cloud packs",     "4", [this] { headerBar.setViewMode(ViewMode::Libraries); } },
+      { "VIEW",   "OWMB Community",       "Browse & load owmbaudio.com libraries into sampler", "", [this] { headerBar.setViewMode(ViewMode::Community); } },
       { "VIEW",   "Recorder",             "Record live audio & punch-in takes",  "5", [this] { headerBar.setViewMode(ViewMode::Record); } },
       { "VIEW",   "Analysis",             "Inspect waveform metrics & metadata", "6", [this] { headerBar.setViewMode(ViewMode::Analysis); } },
       { "VIEW",   "Audio Editor",         "Trim, normalize & spectral edit",     "7", [this] { headerBar.setViewMode(ViewMode::Edit); } },
@@ -230,6 +234,43 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
     tagPanel.refreshFolders();
     triggerFilterUpdate();
   };
+
+  communityLibrariesComponent.onLibraryFolderAdded = [this](const juce::File& /*dir*/) {
+    tagPanel.refreshFolders();
+    triggerFilterUpdate();
+  };
+
+  communityLibrariesComponent.onLoadIntoSamplerRequested =
+      [this](const juce::File& extractedDir, const CommunityLibraryItem& item, bool createNewRackSlot) {
+        audioProcessor.getAudioEngine().stop();
+
+        SampleMapState parsedState;
+        juce::String summary, errorMsg;
+        if (!SampleMapComponent::parseSampleMapFromDirectory(extractedDir, item.title, parsedState, summary, errorMsg)) {
+          ToastOverlay::show("Failed to load '" + item.title + "': " + errorMsg, true);
+          return;
+        }
+
+        if (parsedState.instrument.instrumentName.isEmpty()
+            || parsedState.instrument.instrumentName == "Custom Instrument") {
+          parsedState.instrument.instrumentName = item.title;
+        }
+
+        if (createNewRackSlot) {
+          const int newIdx = samplerRackComponent.createNewSlotAndOpenForEditing(parsedState, item.title);
+          if (newIdx < 0) {
+            ToastOverlay::show("Sampler Rack is full - could not add new slot.", true);
+            return;
+          }
+          ToastOverlay::show("Added '" + item.title + "' to Sampler Rack (" + summary + ")");
+        } else {
+          ensureEditableSamplerInstance(item.title);
+          sampleMapComponent.loadSampleMapState(parsedState);
+          saveStateToProcessor();
+          headerBar.setViewMode(ViewMode::SampleMap);
+          ToastOverlay::show("Loaded '" + item.title + "' into Sampler (" + summary + ")");
+        }
+      };
 
   sampleMapComponent.onStateChanged = [this] {
     if (sampleMapComponent.isEditingLocked())
@@ -699,6 +740,7 @@ void OpenWavAudioProcessorEditor::resized() {
   folderBrowser.setVisible(false);
   sampleCloud.setVisible(false);
   librariesComponent.setVisible(false);
+  communityLibrariesComponent.setVisible(false);
   recorderComponent.setVisible(false);
   analysisComponent.setVisible(false);
   editComponent.setVisible(false);
@@ -718,6 +760,9 @@ void OpenWavAudioProcessorEditor::resized() {
   } else if (mode == ViewMode::Libraries) {
     librariesComponent.setVisible(true);
     librariesComponent.setBounds(area);
+  } else if (mode == ViewMode::Community) {
+    communityLibrariesComponent.setVisible(true);
+    communityLibrariesComponent.setBounds(area);
   } else if (mode == ViewMode::Record) {
     recorderComponent.setVisible(true);
     recorderComponent.setBounds(area);
@@ -1722,7 +1767,7 @@ void OpenWavAudioProcessorEditor::restoreStateFromProcessor() {
   cueSheetComponent.setState(s.cueSheetEntries);
 
   // 6. Restore View Mode (never open directly in Cloud view)
-  if (s.currentViewMode >= 0 && s.currentViewMode <= 11) {
+  if (s.currentViewMode >= 0 && s.currentViewMode <= static_cast<int>(ViewMode::Community)) {
     auto mode = static_cast<ViewMode>(s.currentViewMode);
     if (mode == ViewMode::Cloud)
       mode = ViewMode::List;

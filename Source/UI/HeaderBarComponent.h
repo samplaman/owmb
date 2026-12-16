@@ -24,7 +24,8 @@ enum class ViewMode
     Folders,
     CueSheet,
     Mixer,
-    SamplerRack
+    SamplerRack,
+    Community
 };
 
 class HeaderBarListener
@@ -97,6 +98,7 @@ private:
     juce::TextButton btnFoldersView { "Folders" };
     juce::TextButton btnCloudView { "Cloud" };
     juce::TextButton btnLibrariesView { "Library" };
+    juce::TextButton btnCommunityView { "Community" };
     juce::TextButton btnRecordView { "Record" };
     juce::TextButton btnAnalysisView { "Analysis" };
     juce::TextButton btnEditView { "Edit" };

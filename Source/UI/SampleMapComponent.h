@@ -170,7 +170,20 @@ public:
     void loadSampleMapFromUrlDialog();
     void downloadAndImportInstrument(const juce::String& urlOrRepo);
     bool loadSampleMapFile(const juce::File& file);
+    bool loadSampleMapState(const SampleMapState& parsedState);
+    bool loadExtractedDirectoryIntoSampler(const juce::File& dir,
+                                           const juce::String& preferredName,
+                                           juce::String& outSummary,
+                                           juce::String& outError);
     bool switchBundledPreset(int presetIndex, const juce::File& presetFile);
+    static bool extractArchiveToDirectory(const juce::File& archiveFile,
+                                          const juce::File& destDir,
+                                          juce::String& outError);
+    static bool parseSampleMapFromDirectory(const juce::File& dir,
+                                            const juce::String& preferredName,
+                                            SampleMapState& outState,
+                                            juce::String& outSummary,
+                                            juce::String& outError);
     static bool parseSampleMapFromFile(const juce::File& file, SampleMapState& outState, juce::String& outError);
     static void applyPresetRackEffectsToEngine(const SampleMapState& state, AudioEngine& engine);
 

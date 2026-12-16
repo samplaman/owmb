@@ -112,6 +112,7 @@ HeaderBarComponent::HeaderBarComponent(TagDatabaseManager& db, LibraryScanner& s
     setupViewBtn(btnFoldersView, "Folders", "Scanned Folders View", ViewMode::Folders);
     setupViewBtn(btnCloudView, "Cloud", "Cloud View", ViewMode::Cloud);
     setupViewBtn(btnLibrariesView, "Library", "Library View", ViewMode::Libraries);
+    setupViewBtn(btnCommunityView, "Community", "OWMB Community Libraries (owmbaudio.com)", ViewMode::Community);
     setupViewBtn(btnRecordView, "Record", "Record View", ViewMode::Record);
     setupViewBtn(btnAnalysisView, "Analysis", "Analysis View", ViewMode::Analysis);
     setupViewBtn(btnEditView, "Edit", "Edit View", ViewMode::Edit);
@@ -124,7 +125,7 @@ HeaderBarComponent::HeaderBarComponent(TagDatabaseManager& db, LibraryScanner& s
     btnListView.setToggleState(true, juce::dontSendNotification);
 
     OpenWavLookAndFeel::groupButtons({ &addFolderButton, &rescanButton, &settingsButton });
-    OpenWavLookAndFeel::groupButtons({ &btnListView, &btnFoldersView, &btnCloudView, &btnLibrariesView });
+    OpenWavLookAndFeel::groupButtons({ &btnListView, &btnFoldersView, &btnCloudView, &btnLibrariesView, &btnCommunityView });
     OpenWavLookAndFeel::groupButtons({ &btnRecordView, &btnAnalysisView, &btnEditView, &btnSampleMapView });
 }
 
@@ -182,7 +183,7 @@ void HeaderBarComponent::resized()
     // 3. View Switcher Segmented Pill on Right-of-Center (32px outer pill, 28px inner buttons)
     const int viewBtnWidth = 30;
     const int divGap = 8;
-    const int totalViewWidth = 12 * viewBtnWidth + 9 * gap + 2 * divGap + 6;
+    const int totalViewWidth = 13 * viewBtnWidth + 10 * gap + 2 * divGap + 6;
     auto pillArea = area.removeFromRight(totalViewWidth).withHeight(barHeight);
     viewPillBounds = pillArea;
     auto vInner = pillArea.reduced(3, 2);
@@ -194,6 +195,8 @@ void HeaderBarComponent::resized()
     btnCloudView.setBounds(vInner.removeFromLeft(viewBtnWidth).withHeight(innerBtnH));
     vInner.removeFromLeft(gap);
     btnLibrariesView.setBounds(vInner.removeFromLeft(viewBtnWidth).withHeight(innerBtnH));
+    vInner.removeFromLeft(gap);
+    btnCommunityView.setBounds(vInner.removeFromLeft(viewBtnWidth).withHeight(innerBtnH));
 
     viewDivider1 = juce::Rectangle<int>(vInner.getX() + 3, vInner.getY() + 4, 1, innerBtnH - 8);
     vInner.removeFromLeft(divGap);
@@ -300,6 +303,7 @@ void HeaderBarComponent::setViewMode(ViewMode mode)
     btnFoldersView.setToggleState(mode == ViewMode::Folders, juce::dontSendNotification);
     btnCloudView.setToggleState(mode == ViewMode::Cloud, juce::dontSendNotification);
     btnLibrariesView.setToggleState(mode == ViewMode::Libraries, juce::dontSendNotification);
+    btnCommunityView.setToggleState(mode == ViewMode::Community, juce::dontSendNotification);
     btnRecordView.setToggleState(mode == ViewMode::Record, juce::dontSendNotification);
     btnAnalysisView.setToggleState(mode == ViewMode::Analysis, juce::dontSendNotification);
     btnEditView.setToggleState(mode == ViewMode::Edit, juce::dontSendNotification);
