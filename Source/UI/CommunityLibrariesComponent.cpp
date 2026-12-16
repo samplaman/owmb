@@ -1346,7 +1346,7 @@ bool CommunityLibrariesComponent::parseCatalogJson(const juce::String& jsonText,
             item.bpm = static_cast<int>(obj->getProperty("bpm"));
         item.musicalKey = obj->getProperty("musical_key").toString().trim();
         item.fileCount = static_cast<int>(obj->getProperty("file_count"));
-        item.fileSize = static_cast<int64_t>(obj->getProperty("file_size"));
+        item.fileSize = static_cast<int64_t>(static_cast<juce::int64>(obj->getProperty("file_size")));
         item.humanSize = obj->getProperty("human_size").toString().trim();
         item.downloads = static_cast<int>(obj->getProperty("downloads"));
         item.likes = static_cast<int>(obj->getProperty("likes"));
@@ -2280,7 +2280,7 @@ juce::String CommunityLibrariesComponent::formatBytes(int64_t bytes)
     if (bytes <= 0)
         return "0 B";
     if (bytes < 1024)
-        return juce::String(bytes) + " B";
+        return juce::String(static_cast<juce::int64>(bytes)) + " B";
     if (bytes < 1024 * 1024)
         return juce::String(bytes / 1024.0, 1) + " KB";
     if (bytes < 1024LL * 1024LL * 1024LL)

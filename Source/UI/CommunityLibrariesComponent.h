@@ -168,8 +168,8 @@ private:
     juce::CriticalSection cancelMapLock;
     std::map<juce::String, std::shared_ptr<std::atomic<bool>>> downloadCancelFlags;
 
-    juce::ThreadPool metaPool { 3 };
-    juce::ThreadPool downloadPool { 2 };
+    juce::ThreadPool metaPool { juce::ThreadPoolOptions().withNumberOfThreads(3) };
+    juce::ThreadPool downloadPool { juce::ThreadPoolOptions().withNumberOfThreads(2) };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CommunityLibrariesComponent)
 };

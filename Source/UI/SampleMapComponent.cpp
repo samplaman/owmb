@@ -3687,9 +3687,9 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
     }
 
     outState = SampleMapState{};
-    outState.pitchTracking = true;
-    outState.oneShot = false;
-    outState.looping = false;
+    outState.pitchTrackingEnabled = true;
+    outState.oneShotEnabled = false;
+    outState.loopingEnabled = false;
 
     const bool usePitchMapping = (pitchedCount > 0 && detectedNotes.size() >= 2 && pitchedCount * 2 >= audioFiles.size());
 
