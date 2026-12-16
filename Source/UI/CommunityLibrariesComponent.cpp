@@ -209,8 +209,11 @@ public:
         auto bounds = getLocalBounds().toFloat().reduced(1.0f);
         const float radius = 9.0f;
 
-        // Card background
-        g.setColour(hovered ? OpenWavLookAndFeel::bgHover.withAlpha(0.75f) : OpenWavLookAndFeel::bgCard);
+        // Card background (opaque composited color so text fade-out blends seamlessly)
+        const juce::Colour cardBgColour = hovered
+            ? OpenWavLookAndFeel::bgDark.interpolatedWith(OpenWavLookAndFeel::bgHover, 0.75f)
+            : OpenWavLookAndFeel::bgCard;
+        g.setColour(cardBgColour);
         g.fillRoundedRectangle(bounds, radius);
 
         // Cover area (top 116px)
@@ -295,7 +298,9 @@ public:
         // Body content area
         auto body = bounds.withTrimmedTop(120.0f).reduced(11.0f, 6.0f);
         auto footerArea = body.removeFromBottom(32.0f);
-        body.removeFromBottom(4.0f);
+        body.removeFromBottom(6.0f);
+        auto infoRow = body.removeFromBottom(20.0f);
+        body.removeFromBottom(6.0f);
 
         // Title
         auto titleRow = body.removeFromTop(20.0f);
@@ -315,17 +320,46 @@ public:
 
         body.removeFromTop(4.0f);
 
-        // Description (2 lines max)
-        auto descArea = body.removeFromTop(32.0f);
-        g.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.92f));
-        g.setFont(OpenWavLookAndFeel::getBodyFont(11.2f, false));
-        const juce::String desc = snapshot.description.isNotEmpty() ? snapshot.description : "Community sample library submitted to owmbaudio.com";
-        g.drawFittedText(desc, descArea.toNearestInt(), juce::Justification::topLeft, 2, 0.92f);
+        // Description (strictly clipped to 2-3 lines with smooth bottom fade-out when overflowing)
+        auto descArea = body;
+        if (descArea.getHeight() > 6.0f && descArea.getWidth() > 20.0f)
+        {
+            juce::String desc = snapshot.description.isNotEmpty()
+                ? snapshot.description
+                : "Community sample library submitted to owmbaudio.com";
+            desc = desc.replace("\r\n", " ").replace("\n", " ").replace("\r", " ");
+            while (desc.contains("  "))
+                desc = desc.replace("  ", " ");
+            desc = desc.trim();
 
-        body.removeFromTop(6.0f);
+            juce::AttributedString attr;
+            attr.setJustification(juce::Justification::topLeft);
+            attr.setWordWrap(juce::AttributedString::WordWrap::byWord);
+            attr.setLineSpacing(1.5f);
+            attr.append(desc, OpenWavLookAndFeel::getBodyFont(11.2f, false),
+                        OpenWavLookAndFeel::textSecondary.withAlpha(0.92f));
 
-        // Format pills + size/downloads strip
-        auto infoRow = body.removeFromTop(20.0f);
+            juce::TextLayout layout;
+            layout.createLayout(attr, descArea.getWidth());
+
+            {
+                juce::Graphics::ScopedSaveState ss(g);
+                g.reduceClipRegion(descArea.toNearestInt());
+                layout.draw(g, descArea);
+
+                if (layout.getHeight() > descArea.getHeight() - 1.0f || layout.getNumLines() > 3)
+                {
+                    const float fadeH = std::min(descArea.getHeight() * 0.55f, 20.0f);
+                    auto fadeRect = descArea.withTop(descArea.getBottom() - fadeH);
+                    juce::ColourGradient fadeGrad(cardBgColour.withAlpha(0.0f), fadeRect.getX(), fadeRect.getY(),
+                                                  cardBgColour, fadeRect.getX(), fadeRect.getBottom(), false);
+                    g.setGradientFill(fadeGrad);
+                    g.fillRect(fadeRect);
+                }
+            }
+        }
+
+        // Format pills + size/downloads strip (pinned cleanly above action buttons)
         float px = infoRow.getX();
         auto pillFont = OpenWavLookAndFeel::getMonoFont(9.5f, true);
         g.setFont(pillFont);
@@ -510,7 +544,7 @@ public:
     {
         const int pad = 14;
         const int gap = 12;
-        const int cardH = 266;
+        const int cardH = 282;
         const int w = std::max(280, availableWidth);
         const int usableW = std::max(220, w - pad * 2);
 
