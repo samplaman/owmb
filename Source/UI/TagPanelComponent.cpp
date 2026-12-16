@@ -361,7 +361,7 @@ void TagPanelComponent::refreshFolders()
                 l.scannedFolderClicked(folderPath);
             });
         });
-        lbl->setFont(juce::Font(11.0f).boldened());
+        lbl->setFont(juce::Font(juce::FontOptions(11.0f).withStyle("Bold")));
         lbl->setColour(juce::Label::textColourId, OpenWavLookAndFeel::textPrimary);
         lbl->setTooltip(folderPath + "\nClick to open in Scanned Folders view");
         folderLabels.add(lbl);

@@ -1,4 +1,5 @@
 #include "SfzParser.h"
+#include "../Audio/AudioEngine.h"
 #if __has_include(<JuceHeader.h>)
  #include <JuceHeader.h>
 #else
@@ -438,11 +439,9 @@ void applyOpcodesToZone(const OpcodeMap& opcodes,
     const bool hasSfzLoopEnd   = (hasKey("loop_end") || hasKey("loopend"));
     const bool hasSfzTrim      = (hasKey("offset") || hasKey("end"));
 
-    if ((sfzEnablesLoop || hasSfzLoopStart || hasSfzLoopEnd || hasSfzTrim) && sampleFile.existsAsFile())
+    if ((!sfzDisablesLoop || hasSfzTrim) && sampleFile.existsAsFile())
     {
-        juce::AudioFormatManager fm;
-        fm.registerBasicFormats();
-        std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(sampleFile));
+        std::unique_ptr<juce::AudioFormatReader> reader = AudioEngine::createAudioReaderForFile(sampleFile);
         if (reader != nullptr && reader->lengthInSamples > 8)
         {
             const int64_t totalLen = reader->lengthInSamples;
@@ -457,20 +456,46 @@ void applyOpcodesToZone(const OpcodeMap& opcodes,
                 if (endSmp > static_cast<int64_t>(zone.sampleStartRatio * totalLen))
                     zone.sampleEndRatio = static_cast<double>(endSmp) / static_cast<double>(totalLen);
             }
-            if (!sfzDisablesLoop && (hasSfzLoopStart || hasSfzLoopEnd || sfzEnablesLoop))
+            if (!sfzDisablesLoop)
             {
-                int64_t ls = hasKey("loop_start") ? getStr("loop_start").getLargeIntValue()
-                           : (hasKey("loopstart") ? getStr("loopstart").getLargeIntValue() : 0);
-                int64_t le = hasKey("loop_end") ? (getStr("loop_end").getLargeIntValue() + 1)
-                           : (hasKey("loopend") ? (getStr("loopend").getLargeIntValue() + 1) : totalLen);
-                ls = juce::jlimit<int64_t>(0, totalLen - 1, ls);
-                le = juce::jlimit<int64_t>(0, totalLen, le);
-                if (le > ls + 8)
+                if (hasSfzLoopStart || hasSfzLoopEnd)
                 {
-                    zone.loopInRatio = static_cast<double>(ls) / static_cast<double>(totalLen);
-                    zone.loopOutRatio = static_cast<double>(le) / static_cast<double>(totalLen);
-                    zone.loopMarkersSet = true;
-                    zone.isLooping = true;
+                    int64_t ls = hasKey("loop_start") ? getStr("loop_start").getLargeIntValue()
+                               : (hasKey("loopstart") ? getStr("loopstart").getLargeIntValue() : 0);
+                    int64_t le = hasKey("loop_end") ? (getStr("loop_end").getLargeIntValue() + 1)
+                               : (hasKey("loopend") ? (getStr("loopend").getLargeIntValue() + 1) : totalLen);
+                    ls = juce::jlimit<int64_t>(0, totalLen - 1, ls);
+                    le = juce::jlimit<int64_t>(0, totalLen, le);
+                    if (le > ls + 8)
+                    {
+                        zone.loopInRatio = static_cast<double>(ls) / static_cast<double>(totalLen);
+                        zone.loopOutRatio = static_cast<double>(le) / static_cast<double>(totalLen);
+                        zone.loopMarkersSet = true;
+                        zone.isLooping = true;
+                    }
+                }
+                else
+                {
+                    // Only apply metadata loop points if they genuinely exist in the WAV/media file
+                    double metaLoopIn = 0.0, metaLoopOut = 1.0, metaLoopXfadeMs = 0.0;
+                    bool metaHasLoopPts = false;
+                    int metaRoot = -1;
+                    AudioEngine::extractMetadataLoopAndRoot(sampleFile, reader.get(),
+                                                            metaLoopIn, metaLoopOut, metaLoopXfadeMs,
+                                                            metaHasLoopPts, metaRoot);
+                    if (metaHasLoopPts)
+                    {
+                        zone.loopInRatio = metaLoopIn;
+                        zone.loopOutRatio = metaLoopOut;
+                        if (zone.loopCrossfadeMs <= 0.0 && metaLoopXfadeMs > 0.0)
+                            zone.loopCrossfadeMs = metaLoopXfadeMs;
+                        zone.loopMarkersSet = true;
+                        zone.isLooping = true;
+                    }
+                    else if (sfzEnablesLoop)
+                    {
+                        zone.isLooping = true;
+                    }
                 }
             }
         }

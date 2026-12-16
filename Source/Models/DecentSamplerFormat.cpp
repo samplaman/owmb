@@ -1509,6 +1509,38 @@ bool DecentSamplerFormat::parseFile(
                         if (smp->hasAttribute("loopCrossfade"))
                             z.loopCrossfadeMs = (static_cast<double>(smp->getStringAttribute("loopCrossfade").getLargeIntValue()) / sr) * 1000.0;
                     }
+                    else if (z.isLooping)
+                    {
+                        double metaLoopIn = 0.0, metaLoopOut = 1.0, metaLoopXfadeMs = 0.0;
+                        bool metaHasLoopPts = false;
+                        int metaRoot = -1;
+                        if (AudioEngine::extractMetadataLoopAndRoot(resolvedFile, r.get(),
+                                                                    metaLoopIn, metaLoopOut, metaLoopXfadeMs,
+                                                                    metaHasLoopPts, metaRoot) && metaHasLoopPts)
+                        {
+                            z.loopInRatio = metaLoopIn;
+                            z.loopOutRatio = metaLoopOut;
+                            if (metaLoopXfadeMs > 0.0)
+                                z.loopCrossfadeMs = metaLoopXfadeMs;
+                            z.loopMarkersSet = true;
+                        }
+                    }
+                }
+            }
+            else if (resolvedFile.existsAsFile() && z.isLooping)
+            {
+                double metaLoopIn = 0.0, metaLoopOut = 1.0, metaLoopXfadeMs = 0.0;
+                bool metaHasLoopPts = false;
+                int metaRoot = -1;
+                if (AudioEngine::extractMetadataLoopAndRoot(resolvedFile, nullptr,
+                                                            metaLoopIn, metaLoopOut, metaLoopXfadeMs,
+                                                            metaHasLoopPts, metaRoot) && metaHasLoopPts)
+                {
+                    z.loopInRatio = metaLoopIn;
+                    z.loopOutRatio = metaLoopOut;
+                    if (metaLoopXfadeMs > 0.0)
+                        z.loopCrossfadeMs = metaLoopXfadeMs;
+                    z.loopMarkersSet = true;
                 }
             }
 

@@ -1197,7 +1197,7 @@ void SampleCloudComponent::drawMiniWaveform(juce::Graphics &g, const juce::Recta
     g.drawHorizontalLine(juce::roundToInt(inner.getCentreY()), inner.getX(), inner.getRight());
 
     if (notes.empty()) {
-      g.setFont(juce::Font(9.5f, juce::Font::bold));
+      g.setFont(juce::Font(juce::FontOptions(9.5f).withStyle("Bold")));
       g.setColour(waveColour.withAlpha(0.75f));
       g.drawText("MIDI", inner, juce::Justification::centred, false);
       return;
@@ -1594,7 +1594,7 @@ void SampleCloudComponent::paintOverlay(juce::Graphics &g) {
           // Card Header: Audio/MIDI tag + File Name
           const bool isMidiNode = n.item.fileExtension.equalsIgnoreCase(".mid") ||
                                   n.item.fileExtension.equalsIgnoreCase(".midi");
-          g.setFont(juce::Font(13.5f, juce::Font::bold));
+          g.setFont(juce::Font(juce::FontOptions(13.5f).withStyle("Bold")));
           g.setColour(n.colour);
           g.drawText(isMidiNode ? "MIDI" : "AUDIO", cardX + 12.0f, cardY + 7.0f, 44.0f, 18.0f, juce::Justification::centredLeft);
           g.setColour(OpenWavLookAndFeel::textPrimary);
@@ -1603,7 +1603,7 @@ void SampleCloudComponent::paintOverlay(juce::Graphics &g) {
 
           // Badges Row
           float badgeY = cardY + 28.0f;
-          juce::Font metaFont(11.0f, juce::Font::plain);
+          juce::Font metaFont(juce::FontOptions(11.0f));
           g.setFont(metaFont);
 
           // Primary Tag Badge with Neon Glow Accent
@@ -1633,7 +1633,7 @@ void SampleCloudComponent::paintOverlay(juce::Graphics &g) {
   if (!clusters.empty() && lastViewProjectionMatrix.mat[15] != 0.0f) {
     for (const auto &cl : clusters) {
       float fontSize = juce::jlimit(13.5f, 19.0f, 13.0f + std::sqrt(static_cast<float>(cl.count)) * 0.40f);
-      juce::Font clusterFont(fontSize, juce::Font::bold);
+      juce::Font clusterFont(juce::FontOptions(fontSize).withStyle("Bold"));
       g.setFont(clusterFont);
 
       const auto &center = is2DMode ? cl.centerPos2D : cl.centerPos3D;
@@ -1685,7 +1685,7 @@ void SampleCloudComponent::paintOverlay(juce::Graphics &g) {
 
   // 3. Bottom Category Legend Dock (Horizontally and Vertically aligned with Control Buttons)
   if (!clusters.empty()) {
-    juce::Font legendFont(12.0f, juce::Font::bold);
+    juce::Font legendFont(juce::FontOptions(12.0f).withStyle("Bold"));
     g.setFont(legendFont);
 
     float itemH = 32.0f;
@@ -1768,7 +1768,7 @@ void SampleCloudComponent::paintOverlay(juce::Graphics &g) {
 
       // Filename above card
       juce::Rectangle<float> nameRect(dockLeft, nameY, dockW - 4.0f, 16.0f);
-      g.setFont(juce::Font(12.0f, juce::Font::bold));
+      g.setFont(juce::Font(juce::FontOptions(12.0f).withStyle("Bold")));
       g.setColour(juce::Colour::fromRGB(10, 11, 14).withAlpha(0.85f));
       g.drawText(selItem.fileName, nameRect.translated(0.0f, 1.0f), juce::Justification::centredLeft, true);
       g.setColour(neutralHoverWhite);
@@ -1923,7 +1923,7 @@ void SampleCloudComponent::paintOverlay(juce::Graphics &g) {
 
           // Step Badge on the left
           juce::Rectangle<float> tagRect(dockLeft + 5.0f, y + 4.0f, 22.0f, slotCardH - 8.0f);
-          g.setFont(juce::Font(10.0f, juce::Font::bold));
+          g.setFont(juce::Font(juce::FontOptions(10.0f).withStyle("Bold")));
           g.setColour(isHovered ? neutralHoverWhite : neutralMutedText);
           g.drawText(aboveTags[i], tagRect, juce::Justification::centred);
 
@@ -1938,7 +1938,7 @@ void SampleCloudComponent::paintOverlay(juce::Graphics &g) {
 
           // Hover Tooltip Badge showing filename
           if (isHovered) {
-            juce::Font tipFont(11.5f, juce::Font::bold);
+            juce::Font tipFont(juce::FontOptions(11.5f).withStyle("Bold"));
             g.setFont(tipFont);
             float tipW = tipFont.getStringWidthFloat(similarAbove[idx].item.fileName) + 16.0f;
             juce::Rectangle<float> tipRect(similarAbove[idx].bounds.getX() - tipW - 8.0f,
@@ -1957,7 +1957,7 @@ void SampleCloudComponent::paintOverlay(juce::Graphics &g) {
       float mainY = 132.0f;
       float nameY = 114.0f;
       juce::Rectangle<float> nameRect(dockLeft, nameY, dockW - 4.0f, 16.0f);
-      g.setFont(juce::Font(12.0f, juce::Font::bold));
+      g.setFont(juce::Font(juce::FontOptions(12.0f).withStyle("Bold")));
       g.setColour(juce::Colour::fromRGB(10, 11, 14).withAlpha(0.85f));
       g.drawText(selItem.fileName, nameRect.translated(0.0f, 1.0f), juce::Justification::centredLeft, true);
       g.setColour(neutralHoverWhite);
@@ -2093,7 +2093,7 @@ void SampleCloudComponent::paintOverlay(juce::Graphics &g) {
 
           // Step Badge on the left
           juce::Rectangle<float> tagRect(dockLeft + 5.0f, y + 4.0f, 22.0f, slotCardH - 8.0f);
-          g.setFont(juce::Font(10.0f, juce::Font::bold));
+          g.setFont(juce::Font(juce::FontOptions(10.0f).withStyle("Bold")));
           g.setColour(isHovered ? neutralHoverWhite : neutralMutedText);
           g.drawText(belowTags[i], tagRect, juce::Justification::centred);
 
@@ -2107,7 +2107,7 @@ void SampleCloudComponent::paintOverlay(juce::Graphics &g) {
                            isHovered ? neutralHoverWhite : waveformColor.withAlpha(0.85f));
 
           if (isHovered) {
-            juce::Font tipFont(11.5f, juce::Font::bold);
+            juce::Font tipFont(juce::FontOptions(11.5f).withStyle("Bold"));
             g.setFont(tipFont);
             float tipW = tipFont.getStringWidthFloat(similarBelow[i].item.fileName) + 16.0f;
             juce::Rectangle<float> tipRect(similarBelow[i].bounds.getX() - tipW - 8.0f,
@@ -2130,7 +2130,7 @@ void SampleCloudComponent::paintOverlay(juce::Graphics &g) {
     g.fillRoundedRectangle(hintRect, 3.5f);
     g.setColour(juce::Colour::fromRGB(52, 56, 66));
     g.drawRoundedRectangle(hintRect, 3.5f, 1.0f);
-    g.setFont(juce::Font(11.5f, juce::Font::plain));
+    g.setFont(juce::Font(juce::FontOptions(11.5f)));
     g.setColour(juce::Colour::fromRGB(200, 208, 220).withAlpha(0.85f));
     g.drawText("Click a star to audition & drag", hintRect, juce::Justification::centred);
   }
@@ -2608,7 +2608,7 @@ void SampleCloudComponent::mouseDown(const juce::MouseEvent &e) {
     float x = 20.0f + legendScrollOffset;
     float itemY = effH - 51.0f;
     float itemH = 32.0f;
-    juce::Font legendFont(12.0f, juce::Font::bold);
+    juce::Font legendFont(juce::FontOptions(12.0f).withStyle("Bold"));
     for (size_t i = 0; i < clusters.size(); ++i) {
       juce::String fullTag = getAtlasCategoryName(clusters[i].tag);
       float textW = legendFont.getStringWidthFloat(fullTag);
@@ -2977,7 +2977,7 @@ void SampleCloudComponent::mouseWheelMove(
 
   if (e.y >= effH - 55.0f && e.y <= effH - 15.0f && e.x < effW - 280.0f) {
     float totalWidth = 0.0f;
-    juce::Font legendFont(12.0f, juce::Font::bold);
+    juce::Font legendFont(juce::FontOptions(12.0f).withStyle("Bold"));
     for (const auto &cluster : clusters) {
       juce::String fullTag = getAtlasCategoryName(cluster.tag);
       totalWidth += 24.0f +

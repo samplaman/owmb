@@ -134,7 +134,7 @@ RecorderComponent::RecorderComponent(AudioEngine& engine, TagDatabaseManager& db
     addAndMakeVisible(inputGainLabel);
 
     // Input Channel Selector
-    channelLabel.setFont(juce::Font(11.5f).boldened());
+    channelLabel.setFont(juce::Font(juce::FontOptions(11.5f).withStyle("Bold")));
     channelLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     addAndMakeVisible(channelLabel);
 
@@ -163,7 +163,7 @@ RecorderComponent::RecorderComponent(AudioEngine& engine, TagDatabaseManager& db
     addAndMakeVisible(channelSelector);
 
     // Count-In Selector
-    countInLabel.setFont(juce::Font(11.5f).boldened());
+    countInLabel.setFont(juce::Font(juce::FontOptions(11.5f).withStyle("Bold")));
     countInLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     addAndMakeVisible(countInLabel);
 
@@ -174,7 +174,7 @@ RecorderComponent::RecorderComponent(AudioEngine& engine, TagDatabaseManager& db
     addAndMakeVisible(countInSelector);
 
     // Take Switcher
-    takeLabel.setFont(juce::Font(11.5f).boldened());
+    takeLabel.setFont(juce::Font(juce::FontOptions(11.5f).withStyle("Bold")));
     takeLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     addAndMakeVisible(takeLabel);
 
@@ -187,7 +187,7 @@ RecorderComponent::RecorderComponent(AudioEngine& engine, TagDatabaseManager& db
     addAndMakeVisible(takeSelector);
 
     // Name Label & Editor
-    nameLabel.setFont(juce::Font(11.5f).boldened());
+    nameLabel.setFont(juce::Font(juce::FontOptions(11.5f).withStyle("Bold")));
     nameLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     addAndMakeVisible(nameLabel);
 
@@ -197,7 +197,7 @@ RecorderComponent::RecorderComponent(AudioEngine& engine, TagDatabaseManager& db
     addAndMakeVisible(nameEditor);
 
     // Tags Label & Editor
-    tagsLabel.setFont(juce::Font(11.5f).boldened());
+    tagsLabel.setFont(juce::Font(juce::FontOptions(11.5f).withStyle("Bold")));
     tagsLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     addAndMakeVisible(tagsLabel);
 
@@ -213,14 +213,14 @@ RecorderComponent::RecorderComponent(AudioEngine& engine, TagDatabaseManager& db
     timeLabel.setText("00:00.0", juce::dontSendNotification);
     addAndMakeVisible(timeLabel);
 
-    formatInfoLabel.setFont(juce::Font(11.0f).boldened());
+    formatInfoLabel.setFont(juce::Font(juce::FontOptions(11.0f).withStyle("Bold")));
     formatInfoLabel.setJustificationType(juce::Justification::centredLeft);
     formatInfoLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     formatInfoLabel.setText("24-bit WAV  •  Stereo", juce::dontSendNotification);
     addAndMakeVisible(formatInfoLabel);
 
     // Status Label
-    statusLabel.setFont(juce::Font(12.0f).boldened());
+    statusLabel.setFont(juce::Font(juce::FontOptions(12.0f).withStyle("Bold")));
     statusLabel.setJustificationType(juce::Justification::centredLeft);
     statusLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     statusLabel.setText("Ready — live input meters active. Press REC or arm Wait Signal.", juce::dontSendNotification);
@@ -524,7 +524,7 @@ void RecorderComponent::paint(juce::Graphics& g)
 
     // Header Row inside Left Card
     auto leftHdr = scopeOuter.removeFromTop(18.0f);
-    g.setFont(juce::Font(11.5f).boldened());
+    g.setFont(juce::Font(juce::FontOptions(11.5f).withStyle("Bold")));
     if (audioEngine.isRecording())
     {
         float pulse = 0.55f + 0.45f * std::sin(juce::Time::getMillisecondCounter() * 0.01f);
@@ -583,7 +583,7 @@ void RecorderComponent::paint(juce::Graphics& g)
     // Draw Time Ruler Ticks
     double totalDurSecs = (hasData && sr > 0.0) ? (static_cast<double>(recBuf.getNumSamples()) / sr) : 10.0;
     double tickInterval = (totalDurSecs <= 5.0) ? 0.5 : (totalDurSecs <= 20.0 ? 2.0 : (totalDurSecs <= 60.0 ? 5.0 : 15.0));
-    g.setFont(juce::Font(9.5f));
+    g.setFont(juce::Font(juce::FontOptions(9.5f)));
     for (double t = 0.0; t <= totalDurSecs + 0.001; t += tickInterval)
     {
         float normT = static_cast<float>(t / std::max(0.1, totalDurSecs));
@@ -686,7 +686,7 @@ void RecorderComponent::paint(juce::Graphics& g)
             // Handle flags
             g.fillRoundedRectangle(sx - 1.0f, scopeArea.getY(), 14.0f, 14.0f, 2.0f);
             g.fillRoundedRectangle(ex - 13.0f, scopeArea.getY(), 14.0f, 14.0f, 2.0f);
-            g.setFont(juce::Font(9.0f).boldened());
+            g.setFont(juce::Font(juce::FontOptions(9.0f).withStyle("Bold")));
             g.setColour(juce::Colours::black);
             g.drawText("S", sx - 1.0f, scopeArea.getY(), 14.0f, 14.0f, juce::Justification::centred, false);
             g.drawText("E", ex - 13.0f, scopeArea.getY(), 14.0f, 14.0f, juce::Justification::centred, false);
@@ -699,7 +699,7 @@ void RecorderComponent::paint(juce::Graphics& g)
                 g.setColour(OpenWavLookAndFeel::bgHeader.withAlpha(0.9f));
                 g.fillRoundedRectangle(badgeRect, 4.0f);
                 g.setColour(juce::Colours::orange);
-                g.setFont(juce::Font(9.5f).boldened());
+                g.setFont(juce::Font(juce::FontOptions(9.5f).withStyle("Bold")));
                 g.drawText(selText, badgeRect, juce::Justification::centred, false);
             }
         }
@@ -720,7 +720,7 @@ void RecorderComponent::paint(juce::Graphics& g)
     }
     else
     {
-        g.setFont(juce::Font(13.0f));
+        g.setFont(juce::Font(juce::FontOptions(13.0f)));
         g.setColour(OpenWavLookAndFeel::textSecondary);
         juce::String emptyMsg = isArmedWaitSignal
             ? "Armed: play or speak above -36 dB to start recording..."
@@ -746,11 +746,11 @@ void RecorderComponent::paint(juce::Graphics& g)
         g.drawRoundedRectangle(hudRect, 14.0f, 2.5f);
 
         auto numRect = hudRect.removeFromTop(72.0f);
-        g.setFont(juce::Font(48.0f).boldened());
+        g.setFont(juce::Font(juce::FontOptions(48.0f).withStyle("Bold")));
         g.setColour(OpenWavLookAndFeel::favoriteRed);
         g.drawText(juce::String(countdownValue), numRect, juce::Justification::centred, false);
 
-        g.setFont(juce::Font(11.5f).boldened());
+        g.setFont(juce::Font(juce::FontOptions(11.5f).withStyle("Bold")));
         g.setColour(OpenWavLookAndFeel::textPrimary);
         g.drawText("COUNT-IN...", hudRect, juce::Justification::centred, false);
     }
@@ -771,13 +771,13 @@ void RecorderComponent::paint(juce::Graphics& g)
     g.fillRoundedRectangle(clipRRect, 2.0f);
     g.setColour(clipRight ? OpenWavLookAndFeel::favoriteRed : OpenWavLookAndFeel::bgDark);
     g.fillRoundedRectangle(clipLRect, 2.0f);
-    g.setFont(juce::Font(8.5f).boldened());
+    g.setFont(juce::Font(juce::FontOptions(8.5f).withStyle("Bold")));
     g.setColour(OpenWavLookAndFeel::textSecondary);
     g.drawText("CLIP", clipRow, juce::Justification::centredLeft, false);
 
     // dB scale ticks
     const float dbMarks[4] = { 0.0f, -6.0f, -12.0f, -24.0f };
-    g.setFont(juce::Font(8.5f));
+    g.setFont(juce::Font(juce::FontOptions(8.5f)));
     g.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.75f));
     for (float db : dbMarks)
     {
@@ -821,7 +821,7 @@ void RecorderComponent::paint(juce::Graphics& g)
 
     auto eqArea = rightCard.reduced(12.0f);
 
-    g.setFont(juce::Font(11.5f).boldened());
+    g.setFont(juce::Font(juce::FontOptions(11.5f).withStyle("Bold")));
     g.setColour(OpenWavLookAndFeel::accentCyan);
     g.drawText("INPUT PARAMETRIC EQ (9-BAND)", eqArea.removeFromTop(18.0f), juce::Justification::left, true);
     eqArea.removeFromTop(4.0f);
@@ -848,7 +848,7 @@ void RecorderComponent::paint(juce::Graphics& g)
     float gridFreqs[3] = { 100.0f, 1000.0f, 10000.0f };
     const char* gridLabels[3] = { "100Hz", "1kHz", "10kHz" };
 
-    g.setFont(juce::Font(9.5f));
+    g.setFont(juce::Font(juce::FontOptions(9.5f)));
     for (int i = 0; i < 3; ++i)
     {
         auto p = getEqNodeScreenPos(gridFreqs[i], 0.0f, eqArea);
@@ -924,7 +924,7 @@ void RecorderComponent::paint(juce::Graphics& g)
         g.setColour(OpenWavLookAndFeel::accentCyan);
         g.drawEllipse(p.x - r, p.y - r, r * 2.0f, r * 2.0f, 1.8f);
 
-        g.setFont(juce::Font(9.5f).boldened());
+        g.setFont(juce::Font(juce::FontOptions(9.5f).withStyle("Bold")));
         g.setColour(isDragged ? OpenWavLookAndFeel::bgDark : OpenWavLookAndFeel::textPrimary);
         g.drawText(juce::String(i + 1), p.x - r, p.y - r, r * 2.0f, r * 2.0f, juce::Justification::centred, false);
     }
@@ -940,7 +940,7 @@ void RecorderComponent::paint(juce::Graphics& g)
         g.setColour(OpenWavLookAndFeel::bgHeader.withAlpha(0.9f));
         g.fillRoundedRectangle(pill, 4.0f);
         g.setColour(OpenWavLookAndFeel::accentCyan);
-        g.setFont(juce::Font(10.0f).boldened());
+        g.setFont(juce::Font(juce::FontOptions(10.0f).withStyle("Bold")));
         g.drawText(readout, pill, juce::Justification::centred, false);
     }
 }

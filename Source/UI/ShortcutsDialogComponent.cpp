@@ -107,7 +107,7 @@ void ShortcutsDialogComponent::ShortcutRowComponent::paint(juce::Graphics& g) {
     g.fillRoundedRectangle(catArea, 4.0f);
     g.setColour(OpenWavLookAndFeel::accentBlue);
     g.drawRoundedRectangle(catArea, 4.0f, 1.0f);
-    g.setFont(juce::Font(11.0f, juce::Font::bold));
+    g.setFont(juce::Font(juce::FontOptions(11.0f).withStyle("Bold")));
     g.drawText(actionCategory, catArea, juce::Justification::centred, true);
 
     // Action Name & Description
@@ -115,11 +115,11 @@ void ShortcutsDialogComponent::ShortcutRowComponent::paint(juce::Graphics& g) {
     int availableWidth = keycapButton.getX() - textX - 10;
     if (availableWidth > 0) {
         g.setColour(OpenWavLookAndFeel::textPrimary);
-        g.setFont(juce::Font(13.5f, juce::Font::bold));
+        g.setFont(juce::Font(juce::FontOptions(13.5f).withStyle("Bold")));
         g.drawText(actionName, textX, 7, availableWidth, 18, juce::Justification::centredLeft, true);
 
         g.setColour(OpenWavLookAndFeel::textSecondary);
-        g.setFont(juce::Font(11.0f, juce::Font::plain));
+        g.setFont(juce::Font(juce::FontOptions(11.0f)));
         g.drawText(actionDescription, textX, 26, availableWidth, 16, juce::Justification::centredLeft, true);
     }
 }
@@ -158,11 +158,11 @@ ShortcutsDialogComponent::ShortcutsDialogComponent() {
     setWantsKeyboardFocus(true);
 
     addAndMakeVisible(titleLabel);
-    titleLabel.setFont(juce::Font(20.0f, juce::Font::bold));
+    titleLabel.setFont(juce::Font(juce::FontOptions(20.0f).withStyle("Bold")));
     titleLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textPrimary);
 
     addAndMakeVisible(subtitleLabel);
-    subtitleLabel.setFont(juce::Font(12.5f, juce::Font::plain));
+    subtitleLabel.setFont(juce::Font(juce::FontOptions(12.5f)));
     subtitleLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
 
     addAndMakeVisible(searchEditor);

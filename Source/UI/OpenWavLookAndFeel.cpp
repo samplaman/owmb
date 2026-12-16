@@ -523,7 +523,7 @@ void OpenWavLookAndFeel::drawTableHeaderColumn(
     g.fillRect(0, 0, width, height);
   }
 
-  g.setFont(juce::Font(11.0f).boldened());
+  g.setFont(juce::Font(juce::FontOptions(11.0f).withStyle("Bold")));
   g.setColour(isMouseOver ? textPrimary : textSecondary);
   g.drawText(columnName.toUpperCase(), bounds, juce::Justification::centredLeft,
              true);

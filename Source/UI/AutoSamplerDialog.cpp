@@ -10,14 +10,14 @@ AutoSamplerDialog::AutoSamplerDialog(std::function<void(const SampleMapState& re
 {
     setSize(560, 495);
 
-    titleLabel.setFont(juce::Font(17.0f, juce::Font::bold));
+    titleLabel.setFont(juce::Font(juce::FontOptions(17.0f).withStyle("Bold")));
     titleLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
     if (targetLabel.isNotEmpty())
         titleLabel.setText("VST3 / AU Auto-Sampler - " + targetLabel, juce::dontSendNotification);
     addAndMakeVisible(titleLabel);
 
     auto styleLabel = [this](juce::Label& l) {
-        l.setFont(juce::Font(12.0f));
+        l.setFont(juce::Font(juce::FontOptions(12.0f)));
         l.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
         addAndMakeVisible(l);
     };
@@ -199,13 +199,13 @@ AutoSamplerDialog::AutoSamplerDialog(std::function<void(const SampleMapState& re
     captureReleaseToggle.setTooltip("Record the post-Note-Off release sound of the VST as separate Release Trigger zones");
     addAndMakeVisible(captureReleaseToggle);
 
-    estimateLabel.setFont(juce::Font(12.0f, juce::Font::bold));
+    estimateLabel.setFont(juce::Font(juce::FontOptions(12.0f).withStyle("Bold")));
     estimateLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
     addAndMakeVisible(estimateLabel);
 
     addAndMakeVisible(progressBar);
 
-    statusLabel.setFont(juce::Font(11.5f));
+    statusLabel.setFont(juce::Font(juce::FontOptions(11.5f)));
     statusLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     addAndMakeVisible(statusLabel);
 

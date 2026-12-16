@@ -47,25 +47,25 @@ AboutDialog::AboutDialog()
     }
 
     // Title
-    titleLabel.setFont(juce::Font(24.0f).boldened());
+    titleLabel.setFont(juce::Font(juce::FontOptions(24.0f).withStyle("Bold")));
     titleLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
     titleLabel.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(titleLabel);
 
     // Subtitle ("OpenWav Media Browser")
-    subtitleLabel.setFont(juce::Font(15.0f).boldened());
+    subtitleLabel.setFont(juce::Font(juce::FontOptions(15.0f).withStyle("Bold")));
     subtitleLabel.setColour(juce::Label::textColourId, juce::Colours::white);
     subtitleLabel.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(subtitleLabel);
 
     // Version
-    versionLabel.setFont(juce::Font(12.0f));
+    versionLabel.setFont(juce::Font(juce::FontOptions(12.0f)));
     versionLabel.setColour(juce::Label::textColourId, juce::Colour(0xFFCBD5E1));
     versionLabel.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(versionLabel);
 
     // Description
-    descriptionLabel.setFont(juce::Font(13.0f));
+    descriptionLabel.setFont(juce::Font(juce::FontOptions(13.0f)));
     descriptionLabel.setColour(juce::Label::textColourId, juce::Colour(0xFFF1F5F9));
     descriptionLabel.setJustificationType(juce::Justification::centred);
     descriptionLabel.setText("High-performance Audio Sample Library Manager, DSP Analyzer, & Cloud Integrator.", juce::dontSendNotification);
@@ -81,7 +81,7 @@ AboutDialog::AboutDialog()
     addAndMakeVisible(licenseButton);
 
     // Copyright
-    copyrightLabel.setFont(juce::Font(12.0f));
+    copyrightLabel.setFont(juce::Font(juce::FontOptions(12.0f)));
     copyrightLabel.setColour(juce::Label::textColourId, juce::Colour(0xFF94A3B8));
     copyrightLabel.setJustificationType(juce::Justification::centred);
     copyrightLabel.setText(juce::CharPointer_UTF8("Copyright \xc2\xa9 2026 OWMB Contributors"), juce::dontSendNotification);

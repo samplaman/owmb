@@ -151,7 +151,7 @@ void VelocityCurveComponent::paint(juce::Graphics& g)
     g.fillRect(graphArea);
 
     // Grid lines at 32, 64, 96 (25%, 50%, 75%)
-    g.setFont(juce::Font(8.0f));
+    g.setFont(juce::Font(juce::FontOptions(8.0f)));
     for (int v : { 32, 64, 96 })
     {
         float ratio = static_cast<float>(v) / 127.0f;
@@ -253,7 +253,7 @@ void VelocityCurveComponent::paint(juce::Graphics& g)
             // Small badge showing input and output
             int outV = juce::jlimit(0, 127, static_cast<int>(lastHitResponse * 127.0f + 0.5f));
             juce::String badge = juce::String(lastHitVel) + " -> " + juce::String(outV);
-            g.setFont(juce::Font(8.5f, juce::Font::bold));
+            g.setFont(juce::Font(juce::FontOptions(8.5f).withStyle("Bold")));
             g.setColour(OpenWavLookAndFeel::bgDark.withAlpha(0.85f * alpha));
             float badgeW = 38.0f;
             float badgeX = juce::jlimit(graphArea.getX(), graphArea.getRight() - badgeW, hitX - badgeW * 0.5f);
@@ -269,7 +269,7 @@ void VelocityCurveComponent::paint(juce::Graphics& g)
     g.drawRect(graphArea, 1.0f);
 
     // Coordinate axis tags
-    g.setFont(juce::Font(7.5f));
+    g.setFont(juce::Font(juce::FontOptions(7.5f)));
     g.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.5f));
     g.drawText("IN: 0", graphArea.getX(), graphArea.getBottom() + 1.0f, 24.0f, 9.0f, juce::Justification::left);
     g.drawText("127", graphArea.getRight() - 18.0f, graphArea.getBottom() + 1.0f, 18.0f, 9.0f, juce::Justification::right);
@@ -800,16 +800,16 @@ SampleMapComponent::SampleMapComponent(AudioEngine& engine)
     addAndMakeVisible(midiChannelButton);
 
     // ── Inspector Labels & Sliders ─────────────────────
-    inspectorTitle.setFont(juce::Font(14.0f).boldened());
+    inspectorTitle.setFont(juce::Font(juce::FontOptions(14.0f).withStyle("Bold")));
     inspectorTitle.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
     addAndMakeVisible(inspectorTitle);
 
-    sampleNameValue.setFont(juce::Font(12.0f).boldened());
+    sampleNameValue.setFont(juce::Font(juce::FontOptions(12.0f).withStyle("Bold")));
     sampleNameValue.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textPrimary);
     addAndMakeVisible(sampleNameValue);
 
     auto setupSlider = [this](juce::Slider& s, juce::Label& lbl, const juce::String& text, double minV, double maxV, double stepV, double defV) {
-        lbl.setFont(juce::Font(11.0f));
+        lbl.setFont(juce::Font(juce::FontOptions(11.0f)));
         lbl.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
         addAndMakeVisible(lbl);
 
@@ -830,7 +830,7 @@ SampleMapComponent::SampleMapComponent(AudioEngine& engine)
     setupSlider(tuneSlider, tuneTitle, "Fine Tune:", -100.0, 100.0, 1.0, 0.0);
     setupSlider(gainSlider, gainTitle, "Gain (dB):", -24.0, 12.0, 0.5, 0.0);
 
-    triggerModeTitle.setFont(juce::Font(11.0f));
+    triggerModeTitle.setFont(juce::Font(juce::FontOptions(11.0f)));
     triggerModeTitle.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     addChildComponent(triggerModeTitle);
 
@@ -1011,7 +1011,7 @@ SampleMapComponent::SampleMapComponent(AudioEngine& engine)
     setupPresetBtn(velFixedBtn, 4, "Fixed volume (0 velocity sensitivity / constant output)");
 
     // Sliders
-    velSensitivityLabel.setFont(juce::Font(10.5f));
+    velSensitivityLabel.setFont(juce::Font(juce::FontOptions(10.5f)));
     velSensitivityLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     addAndMakeVisible(velSensitivityLabel);
 
@@ -1023,7 +1023,7 @@ SampleMapComponent::SampleMapComponent(AudioEngine& engine)
     velSensitivitySlider.addListener(this);
     addAndMakeVisible(velSensitivitySlider);
 
-    velCurveLabel.setFont(juce::Font(10.5f));
+    velCurveLabel.setFont(juce::Font(juce::FontOptions(10.5f)));
     velCurveLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     addAndMakeVisible(velCurveLabel);
 
@@ -1035,7 +1035,7 @@ SampleMapComponent::SampleMapComponent(AudioEngine& engine)
     velCurveSlider.addListener(this);
     addAndMakeVisible(velCurveSlider);
 
-    velFloorLabel.setFont(juce::Font(10.5f));
+    velFloorLabel.setFont(juce::Font(juce::FontOptions(10.5f)));
     velFloorLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     addAndMakeVisible(velFloorLabel);
 
@@ -1056,7 +1056,7 @@ SampleMapComponent::SampleMapComponent(AudioEngine& engine)
     };
     addAndMakeVisible(velScopeButton);
 
-    velReadoutLabel.setFont(juce::Font(10.0f));
+    velReadoutLabel.setFont(juce::Font(juce::FontOptions(10.0f)));
     velReadoutLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
     velReadoutLabel.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(velReadoutLabel);
@@ -3670,20 +3670,51 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
         return -1;
     };
 
+    struct ParsedRawSample
+    {
+        juce::File file;
+        int detectedNote { -1 };
+        bool hasLoopPoints { false };
+        double loopInRatio { 0.0 };
+        double loopOutRatio { 1.0 };
+        double loopCrossfadeMs { 0.0 };
+    };
+
     std::set<int> detectedNotes;
     int pitchedCount = 0;
-    std::vector<std::pair<juce::File, int>> parsedFiles;
+    std::vector<ParsedRawSample> parsedFiles;
     parsedFiles.reserve(static_cast<size_t>(audioFiles.size()));
 
     for (const auto& af : audioFiles)
     {
+        ParsedRawSample entry;
+        entry.file = af;
         int note = tryDetectPitchNote(af.getFileNameWithoutExtension());
+
+        // Inspect embedded WAV/AIFF/media metadata; only apply loop points if they genuinely exist in the file
+        double metaLoopIn = 0.0, metaLoopOut = 1.0, metaLoopXfadeMs = 0.0;
+        bool metaHasLoopPts = false;
+        int metaRoot = -1;
+        if (AudioEngine::extractMetadataLoopAndRoot(af, nullptr, metaLoopIn, metaLoopOut, metaLoopXfadeMs, metaHasLoopPts, metaRoot))
+        {
+            if (note < 0 && metaRoot >= 0 && metaRoot <= 127)
+                note = metaRoot;
+            if (metaHasLoopPts)
+            {
+                entry.hasLoopPoints = true;
+                entry.loopInRatio = metaLoopIn;
+                entry.loopOutRatio = metaLoopOut;
+                entry.loopCrossfadeMs = metaLoopXfadeMs;
+            }
+        }
+
+        entry.detectedNote = note;
         if (note >= 0)
         {
             ++pitchedCount;
             detectedNotes.insert(note);
         }
-        parsedFiles.emplace_back(af, note);
+        parsedFiles.push_back(std::move(entry));
     }
 
     outState = SampleMapState{};
@@ -3695,17 +3726,25 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
 
     if (usePitchMapping)
     {
-        for (const auto& [af, note] : parsedFiles)
+        for (const auto& entry : parsedFiles)
         {
             SampleMapZoneState z;
-            z.filePath = af.getFullPathName();
-            z.sampleName = af.getFileName();
-            z.rootNote = (note >= 0) ? note : 60;
+            z.filePath = entry.file.getFullPathName();
+            z.sampleName = entry.file.getFileName();
+            z.rootNote = (entry.detectedNote >= 0) ? entry.detectedNote : 60;
             z.keyLow = z.rootNote;
             z.keyHigh = z.rootNote;
             z.velLow = 0;
             z.velHigh = 127;
-            z.roundRobinIndex = juce::jlimit(1, 8, parseRoundRobinFromFilename(af.getFileNameWithoutExtension()));
+            z.roundRobinIndex = juce::jlimit(1, 8, parseRoundRobinFromFilename(entry.file.getFileNameWithoutExtension()));
+            if (entry.hasLoopPoints)
+            {
+                z.loopInRatio = entry.loopInRatio;
+                z.loopOutRatio = entry.loopOutRatio;
+                z.loopCrossfadeMs = entry.loopCrossfadeMs;
+                z.loopMarkersSet = true;
+                z.isLooping = true;
+            }
             outState.zones.push_back(std::move(z));
         }
 
@@ -3738,18 +3777,26 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
     }
     else
     {
-        int currentKey = (audioFiles.size() == 1) ? 60 : 36; // Single sample across full range, multi-sample chromatic from C2
-        for (const auto& af : audioFiles)
+        int currentKey = (parsedFiles.size() == 1) ? 60 : 36; // Single sample across full range, multi-sample chromatic from C2
+        for (const auto& entry : parsedFiles)
         {
             SampleMapZoneState z;
-            z.filePath = af.getFullPathName();
-            z.sampleName = af.getFileName();
+            z.filePath = entry.file.getFullPathName();
+            z.sampleName = entry.file.getFileName();
             z.rootNote = currentKey;
-            z.keyLow = (audioFiles.size() == 1) ? 0 : currentKey;
-            z.keyHigh = (audioFiles.size() == 1) ? 127 : currentKey;
+            z.keyLow = (parsedFiles.size() == 1) ? 0 : currentKey;
+            z.keyHigh = (parsedFiles.size() == 1) ? 127 : currentKey;
             z.velLow = 0;
             z.velHigh = 127;
             z.roundRobinIndex = 1;
+            if (entry.hasLoopPoints)
+            {
+                z.loopInRatio = entry.loopInRatio;
+                z.loopOutRatio = entry.loopOutRatio;
+                z.loopCrossfadeMs = entry.loopCrossfadeMs;
+                z.loopMarkersSet = true;
+                z.isLooping = true;
+            }
             outState.zones.push_back(std::move(z));
             currentKey = juce::jmin(127, currentKey + 1);
         }
@@ -4141,8 +4188,8 @@ void SampleMapComponent::paintZoneGrid(juce::Graphics& g, juce::Rectangle<float>
 
     const juce::Rectangle<float> localArea(0.0f, 0.0f, area.getWidth(), area.getHeight());
     const juce::Rectangle<float> localInner = localArea.reduced(2.0f);
-    const juce::Font gridFont(9.0f);
-    const juce::Font zoneFont(10.0f, juce::Font::bold);
+    const juce::Font gridFont(juce::FontOptions(9.0f));
+    const juce::Font zoneFont(juce::FontOptions(10.0f).withStyle("Bold"));
 
     if (zoneGridCacheDirty || cachedZoneGridImage.isNull()
         || cachedGridW != cacheW || cachedGridH != cacheH
@@ -4355,7 +4402,7 @@ void SampleMapComponent::paintZoneGrid(juce::Graphics& g, juce::Rectangle<float>
         g.fillEllipse(dotX - 3.0f, dotY - 3.0f, 6.0f, 6.0f);
 
         // Little velocity label badge beside dot
-        g.setFont(juce::Font(9.0f).boldened());
+        g.setFont(juce::Font(juce::FontOptions(9.0f).withStyle("Bold")));
         g.setColour(juce::Colours::white.withAlpha(0.9f * alpha));
         g.drawText("v" + juce::String(dot.vel), dotX + 6.0f, dotY - 7.0f, 32.0f, 14.0f, juce::Justification::left);
     }

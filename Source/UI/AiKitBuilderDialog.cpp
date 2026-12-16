@@ -8,11 +8,11 @@ AiKitBuilderDialog::AiKitBuilderDialog(TagDatabaseManager& db,
                                        std::function<void(const AiKitBuildResult&)> onApplyCallback)
     : dbManager(db), onApply(std::move(onApplyCallback))
 {
-    titleLabel.setFont(juce::Font(16.0f).boldened());
+    titleLabel.setFont(juce::Font(juce::FontOptions(16.0f).withStyle("Bold")));
     titleLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
     addAndMakeVisible(titleLabel);
 
-    subtitleLabel.setFont(juce::Font(12.0f));
+    subtitleLabel.setFont(juce::Font(juce::FontOptions(12.0f)));
     subtitleLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     addAndMakeVisible(subtitleLabel);
 
@@ -35,7 +35,7 @@ AiKitBuilderDialog::AiKitBuilderDialog(TagDatabaseManager& db,
     setupPreset(presetBtn3, "Lush ambient pad instrument with slow attack, chorus, and hall reverb");
     setupPreset(presetBtn4, "Tight house drum kit with bright hats, delay, and subtle reverb");
 
-    apiKeyLabel.setFont(juce::Font(11.5f).boldened());
+    apiKeyLabel.setFont(juce::Font(juce::FontOptions(11.5f).withStyle("Bold")));
     apiKeyLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     addAndMakeVisible(apiKeyLabel);
 
@@ -46,7 +46,7 @@ AiKitBuilderDialog::AiKitBuilderDialog(TagDatabaseManager& db,
     apiKeyEditor.setColour(juce::TextEditor::outlineColourId, OpenWavLookAndFeel::borderColour);
     addAndMakeVisible(apiKeyEditor);
 
-    statusLabel.setFont(juce::Font(12.0f).boldened());
+    statusLabel.setFont(juce::Font(juce::FontOptions(12.0f).withStyle("Bold")));
     statusLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     addAndMakeVisible(statusLabel);
 

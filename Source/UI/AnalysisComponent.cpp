@@ -64,11 +64,11 @@ void AnalysisComponent::paint(juce::Graphics& g)
     // ── Title bar ──────────────────────────────────────
     auto titleArea = bounds.removeFromTop(48.0f);
     g.setColour(OpenWavLookAndFeel::accentCyan);
-    g.setFont(juce::Font(22.0f).boldened());
+    g.setFont(juce::Font(juce::FontOptions(22.0f).withStyle("Bold")));
     g.drawText(currentItem.fileName, titleArea, juce::Justification::centredLeft);
 
     g.setColour(OpenWavLookAndFeel::textSecondary);
-    g.setFont(juce::Font(12.0f));
+    g.setFont(juce::Font(juce::FontOptions(12.0f)));
     g.drawText(currentItem.cachedUppercaseExtension + "  |  " + formatFileSize(currentItem.fileSizeBytes),
                titleArea, juce::Justification::centredRight);
 
@@ -113,11 +113,11 @@ void AnalysisComponent::paintInfoSection(juce::Graphics& g, juce::Rectangle<floa
 
         // Card title
         g.setColour(OpenWavLookAndFeel::accentCyan);
-        g.setFont(juce::Font(14.0f).boldened());
+        g.setFont(juce::Font(juce::FontOptions(14.0f).withStyle("Bold")));
         g.drawText(title, inner.removeFromTop(24.0f), juce::Justification::centredLeft);
 
         // Rows
-        g.setFont(juce::Font(13.0f));
+        g.setFont(juce::Font(juce::FontOptions(13.0f)));
         for (const auto& [label, value] : rows)
         {
             auto rowArea = inner.removeFromTop(24.0f);
@@ -181,7 +181,7 @@ void AnalysisComponent::paintInfoSection(juce::Graphics& g, juce::Rectangle<floa
         auto inner = card.reduced(16.0f, 8.0f);
 
         g.setColour(OpenWavLookAndFeel::accentCyan);
-        g.setFont(juce::Font(14.0f).boldened());
+        g.setFont(juce::Font(juce::FontOptions(14.0f).withStyle("Bold")));
         g.drawText("Tags", inner.removeFromTop(24.0f), juce::Justification::centredLeft);
         inner.removeFromTop(4.0f);
 
@@ -194,7 +194,7 @@ void AnalysisComponent::paintInfoSection(juce::Graphics& g, juce::Rectangle<floa
 // ─────────────────────────────────────────────────────────
 void AnalysisComponent::paintTagsSection(juce::Graphics& g, juce::Rectangle<float> area) const
 {
-    g.setFont(juce::Font(12.0f));
+    g.setFont(juce::Font(juce::FontOptions(12.0f)));
     float x = area.getX();
     float y = area.getY();
     float maxX = area.getRight();
@@ -204,7 +204,7 @@ void AnalysisComponent::paintTagsSection(juce::Graphics& g, juce::Rectangle<floa
 
     for (const auto& tag : currentItem.tags)
     {
-        float textWidth = juce::Font(12.0f).getStringWidthFloat(tag);
+        float textWidth = juce::Font(juce::FontOptions(12.0f)).getStringWidthFloat(tag);
         float pillWidth = textWidth + 20.0f;
 
         if (x + pillWidth > maxX && x > area.getX())
@@ -243,7 +243,7 @@ void AnalysisComponent::paintRadarChart(juce::Graphics& g, juce::Rectangle<float
 
     // Title
     g.setColour(OpenWavLookAndFeel::accentCyan);
-    g.setFont(juce::Font(14.0f).boldened());
+    g.setFont(juce::Font(juce::FontOptions(14.0f).withStyle("Bold")));
     g.drawText("Acoustic Fingerprint", inner.removeFromTop(24.0f), juce::Justification::centredLeft);
     inner.removeFromTop(8.0f);
 
@@ -291,7 +291,7 @@ void AnalysisComponent::paintRadarChart(juce::Graphics& g, juce::Rectangle<float
     }
 
     // Axis lines + labels
-    g.setFont(juce::Font(11.0f));
+    g.setFont(juce::Font(juce::FontOptions(11.0f)));
     for (int i = 0; i < numAxes; ++i)
     {
         float angle = i * angleStep - juce::MathConstants<float>::halfPi;
@@ -352,7 +352,7 @@ void AnalysisComponent::paintRadarChart(juce::Graphics& g, juce::Rectangle<float
     float barHeight = 18.0f;
     float barGap = 8.0f;
 
-    g.setFont(juce::Font(12.0f));
+    g.setFont(juce::Font(juce::FontOptions(12.0f)));
     for (const auto& desc : descriptors)
     {
         if (barArea.getHeight() < barHeight + barGap)

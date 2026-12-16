@@ -70,7 +70,7 @@ void SimilarityGraphPopup::paint(juce::Graphics& g)
     
     // Axis Labels
     g.setColour(OpenWavLookAndFeel::textSecondary);
-    g.setFont(juce::Font(10.0f).boldened());
+    g.setFont(juce::Font(juce::FontOptions(10.0f).withStyle("Bold")));
     float labelOffset = radius + 12.0f;
     const juce::String labels[4] = { "HF", "DECAY", "ZCR", "CREST" };
     for (int i = 0; i < 4; ++i)

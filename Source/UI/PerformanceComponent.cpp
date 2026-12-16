@@ -218,7 +218,7 @@ RackKnobControl::RackKnobControl(const EffectParamInfo& info,
 
     // Title
     titleLabel.setText(info.name.toUpperCase(), juce::dontSendNotification);
-    titleLabel.setFont(juce::Font(10.0f).boldened());
+    titleLabel.setFont(juce::Font(juce::FontOptions(10.0f).withStyle("Bold")));
     titleLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     titleLabel.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(titleLabel);
@@ -253,7 +253,7 @@ RackKnobControl::RackKnobControl(const EffectParamInfo& info,
         addAndMakeVisible(knobSlider);
 
         // Value readout label
-        valueLabel.setFont(juce::Font(11.0f));
+        valueLabel.setFont(juce::Font(juce::FontOptions(11.0f)));
         valueLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textPrimary);
         valueLabel.setJustificationType(juce::Justification::centred);
         addAndMakeVisible(valueLabel);
@@ -366,7 +366,7 @@ RackUnitComponent::RackUnitComponent(std::shared_ptr<RackEffectBase> fx,
 {
     // Slot label
     slotLabel.setText(juce::String::formatted("#%02d", index + 1), juce::dontSendNotification);
-    slotLabel.setFont(juce::Font(11.0f).boldened());
+    slotLabel.setFont(juce::Font(juce::FontOptions(11.0f).withStyle("Bold")));
     slotLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     slotLabel.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(slotLabel);
@@ -381,7 +381,7 @@ RackUnitComponent::RackUnitComponent(std::shared_ptr<RackEffectBase> fx,
 
     // Effect title badge
     titleBadge.setText(effect ? effect->getName().toUpperCase() : "MODULE", juce::dontSendNotification);
-    titleBadge.setFont(juce::Font(12.0f).boldened());
+    titleBadge.setFont(juce::Font(juce::FontOptions(12.0f).withStyle("Bold")));
     titleBadge.setColour(juce::Label::textColourId, juce::Colours::white);
     titleBadge.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(titleBadge);
@@ -668,7 +668,7 @@ void RackUnitComponent::drawSampleSonicsLogo(juce::Graphics& g, const juce::Rect
                     0, 0, logoImg.getWidth(), logoImg.getHeight());
         g.restoreState();
 
-        g.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 10.0f, juce::Font::bold));
+        g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultSansSerifFontName(), 10.0f, juce::Font::bold)));
         g.setColour(juce::Colour(215, 220, 230).withAlpha(alpha));
         g.drawText("SAMPLESONICS", iconX + iconSize + 6.0f, headerY, 90.0f, headerH,
                    juce::Justification::centredLeft, false);
@@ -927,17 +927,17 @@ PerformanceComponent::PerformanceComponent(AudioEngine& engine)
 {
     // Rack Title & Count
     rackTitleLabel.setText("SAMPLE MAP FX RACK", juce::dontSendNotification);
-    rackTitleLabel.setFont(juce::Font(14.0f).boldened());
+    rackTitleLabel.setFont(juce::Font(juce::FontOptions(14.0f).withStyle("Bold")));
     rackTitleLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
     addAndMakeVisible(rackTitleLabel);
 
     targetSubtitleLabel.setText("Zones & MIDI Instrument", juce::dontSendNotification);
-    targetSubtitleLabel.setFont(juce::Font(10.5f).italicised());
+    targetSubtitleLabel.setFont(juce::Font(juce::FontOptions(10.5f).withStyle("Italic")));
     targetSubtitleLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     addAndMakeVisible(targetSubtitleLabel);
 
     unitCountLabel.setText("0 Units Active", juce::dontSendNotification);
-    unitCountLabel.setFont(juce::Font(11.0f));
+    unitCountLabel.setFont(juce::Font(juce::FontOptions(11.0f)));
     unitCountLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     addAndMakeVisible(unitCountLabel);
 
@@ -979,7 +979,7 @@ PerformanceComponent::PerformanceComponent(AudioEngine& engine)
     addAndMakeVisible(btnMasterBypass);
 
     // Master Gain
-    masterGainLabel.setFont(juce::Font(11.0f).boldened());
+    masterGainLabel.setFont(juce::Font(juce::FontOptions(11.0f).withStyle("Bold")));
     masterGainLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     masterGainLabel.setJustificationType(juce::Justification::centredRight);
     addAndMakeVisible(masterGainLabel);
@@ -1546,16 +1546,16 @@ void PerformanceComponent::drawEmptyRackPlaceholder(juce::Graphics& g, const juc
 
     // Text instructions
     g.setColour(juce::Colours::white);
-    g.setFont(juce::Font(16.0f).boldened());
+    g.setFont(juce::Font(juce::FontOptions(16.0f).withStyle("Bold")));
     g.drawText("Effects Rack is Empty", box.removeFromTop(70), juce::Justification::centred);
 
     g.setColour(OpenWavLookAndFeel::textSecondary);
-    g.setFont(juce::Font(13.0f));
+    g.setFont(juce::Font(juce::FontOptions(13.0f)));
     g.drawText("Click '+ Add Effect' above or select a Rack Preset to insert studio DSP modules.",
                box.removeFromTop(40), juce::Justification::centred);
 
     g.setColour(OpenWavLookAndFeel::accentCyan.withAlpha(0.8f));
-    g.setFont(juce::Font(12.0f).italicised());
+    g.setFont(juce::Font(juce::FontOptions(12.0f).withStyle("Italic")));
     g.drawText("Supports up to 16 real-time modules with zero latency.",
                box.removeFromTop(30), juce::Justification::centred);
 }

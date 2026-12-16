@@ -24,43 +24,43 @@ ScanProgressDialog::ScanProgressDialog(LibraryScanner& libraryScanner)
     setVisible(false);
 
     // Title
-    titleLabel.setFont(juce::Font(18.0f).boldened());
+    titleLabel.setFont(juce::Font(juce::FontOptions(18.0f).withStyle("Bold")));
     titleLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
     titleLabel.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(titleLabel);
 
     // Status Label
-    statusLabel.setFont(juce::Font(14.0f).boldened());
+    statusLabel.setFont(juce::Font(juce::FontOptions(14.0f).withStyle("Bold")));
     statusLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textPrimary);
     statusLabel.setJustificationType(juce::Justification::centred);
     statusLabel.setText("Preparing scan...", juce::dontSendNotification);
     addAndMakeVisible(statusLabel);
 
     // Current File Label
-    currentFileLabel.setFont(juce::Font(12.0f));
+    currentFileLabel.setFont(juce::Font(juce::FontOptions(12.0f)));
     currentFileLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     currentFileLabel.setJustificationType(juce::Justification::centred);
     currentFileLabel.setText("", juce::dontSendNotification);
     addAndMakeVisible(currentFileLabel);
 
     // Stats Labels - Elapsed
-    elapsedTimeTitleLabel.setFont(juce::Font(10.0f).boldened());
+    elapsedTimeTitleLabel.setFont(juce::Font(juce::FontOptions(10.0f).withStyle("Bold")));
     elapsedTimeTitleLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     elapsedTimeTitleLabel.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(elapsedTimeTitleLabel);
 
-    elapsedTimeValueLabel.setFont(juce::Font(18.0f).boldened());
+    elapsedTimeValueLabel.setFont(juce::Font(juce::FontOptions(18.0f).withStyle("Bold")));
     elapsedTimeValueLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
     elapsedTimeValueLabel.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(elapsedTimeValueLabel);
 
     // Stats Labels - Estimated
-    estimatedTimeTitleLabel.setFont(juce::Font(10.0f).boldened());
+    estimatedTimeTitleLabel.setFont(juce::Font(juce::FontOptions(10.0f).withStyle("Bold")));
     estimatedTimeTitleLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     estimatedTimeTitleLabel.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(estimatedTimeTitleLabel);
 
-    estimatedTimeValueLabel.setFont(juce::Font(18.0f).boldened());
+    estimatedTimeValueLabel.setFont(juce::Font(juce::FontOptions(18.0f).withStyle("Bold")));
     estimatedTimeValueLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textPrimary);
     estimatedTimeValueLabel.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(estimatedTimeValueLabel);
@@ -336,7 +336,7 @@ void ScanProgressDialog::paint(juce::Graphics& g)
     int displayPct = static_cast<int>(std::round(pct * 100.0f));
     juce::String pctStr = juce::String(displayPct) + "%";
 
-    g.setFont(juce::Font(13.0f).boldened());
+    g.setFont(juce::Font(juce::FontOptions(13.0f).withStyle("Bold")));
     g.setColour(juce::Colours::white);
     g.drawText(pctStr, progressTrack, juce::Justification::centred, false);
 

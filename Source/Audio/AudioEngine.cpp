@@ -3241,19 +3241,24 @@ bool AudioEngine::extractMetadataLoopAndRoot(const juce::File& file,
 
     // 1. WAV 'smpl' chunk loop points (Loop0Start .. Loop0End in sample frames)
     const int numSampleLoops = meta.getValue("NumSampleLoops", "0").getIntValue();
-    if (numSampleLoops > 0 && meta.containsKey("Loop0Start") && meta.containsKey("Loop0End"))
+    const juce::String rawLoop0Start = meta.getValue("Loop0Start", "").trim();
+    const juce::String rawLoop0End   = meta.getValue("Loop0End", "").trim();
+    if (numSampleLoops > 0 && rawLoop0Start.isNotEmpty() && rawLoop0End.isNotEmpty())
     {
-        int64_t startFrame = meta.getValue("Loop0Start", "0").getLargeIntValue();
-        int64_t endFrame   = meta.getValue("Loop0End", "0").getLargeIntValue() + 1; // RIFF smpl dwEnd is inclusive
-        startFrame = juce::jlimit<int64_t>(0, totalSamples - 1, startFrame);
-        endFrame   = juce::jlimit<int64_t>(0, totalSamples, endFrame);
-        if (endFrame > startFrame + 8)
+        const int64_t rawStart = rawLoop0Start.getLargeIntValue();
+        const int64_t rawEnd   = rawLoop0End.getLargeIntValue();
+        if (rawStart >= 0 && rawEnd > rawStart)
         {
-            resolvedLoopStartFrame = startFrame;
-            resolvedLoopEndFrame   = endFrame;
-            outLoopInRatio  = static_cast<double>(startFrame) / static_cast<double>(totalSamples);
-            outLoopOutRatio = static_cast<double>(endFrame) / static_cast<double>(totalSamples);
-            outHasLoopPoints = true;
+            int64_t startFrame = juce::jlimit<int64_t>(0, totalSamples - 1, rawStart);
+            int64_t endFrame   = juce::jlimit<int64_t>(0, totalSamples, rawEnd + 1); // RIFF smpl dwEnd is inclusive
+            if (endFrame > startFrame + 8)
+            {
+                resolvedLoopStartFrame = startFrame;
+                resolvedLoopEndFrame   = endFrame;
+                outLoopInRatio  = static_cast<double>(startFrame) / static_cast<double>(totalSamples);
+                outLoopOutRatio = static_cast<double>(endFrame) / static_cast<double>(totalSamples);
+                outHasLoopPoints = true;
+            }
         }
     }
 
@@ -3321,6 +3326,16 @@ bool AudioEngine::extractMetadataLoopAndRoot(const juce::File& file,
                lower.contains("loopfade");
     };
 
+    auto isExplicitLoopCue = [&](int regId, const juce::String& purpose) -> bool {
+        const auto pLower = purpose.trim().toLowerCase();
+        if (pLower.contains("loop"))
+            return true;
+        const auto labelLower = getCueTextForId(regId).trim().toLowerCase();
+        if (labelLower.isEmpty() || isXfadeLabel(labelLower))
+            return false;
+        return labelLower.contains("loop") || labelLower.contains("sustain");
+    };
+
     if (!outHasLoopPoints && numCueRegions > 0)
     {
         for (int rIdx = 0; rIdx < numCueRegions; ++rIdx)
@@ -3328,10 +3343,11 @@ bool AudioEngine::extractMetadataLoopAndRoot(const juce::File& file,
             const juce::String rPrefix = "CueRegion" + juce::String(rIdx);
             const int regId = meta.getValue(rPrefix + "Identifier", "-1").getIntValue();
             const int64_t regLen = meta.getValue(rPrefix + "SampleLength", "0").getLargeIntValue();
+            const juce::String purpose = meta.getValue(rPrefix + "Purpose", "");
             if (regId < 0 || regLen <= 8)
                 continue;
-            // Skip regions explicitly labeled solely as xfade (handled below as crossfade length)
-            if (numCueRegions > 1 && isXfadeLabel(getCueTextForId(regId)))
+            // Only apply CueRegion as loop points if its metadata explicitly marks it as a loop
+            if (!isExplicitLoopCue(regId, purpose))
                 continue;
 
             for (int i = 0; i < numCuePoints; ++i)

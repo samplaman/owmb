@@ -495,13 +495,13 @@ EditComponent::EditComponent(AudioEngine& engine)
     setWantsKeyboardFocus(true);
 
     // ── Sample name label ──────────────────────────────
-    sampleNameLabel.setFont(juce::Font(14.0f).boldened());
+    sampleNameLabel.setFont(juce::Font(juce::FontOptions(14.0f).withStyle("Bold")));
     sampleNameLabel.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(sampleNameLabel);
 
     // ── Time labels ────────────────────────────────────
     auto setupStaticLabel = [this](juce::Label& lbl) {
-        lbl.setFont(juce::Font(11.0f));
+        lbl.setFont(juce::Font(juce::FontOptions(11.0f)));
         lbl.setJustificationType(juce::Justification::centredRight);
         lbl.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
         addAndMakeVisible(lbl);
@@ -512,7 +512,7 @@ EditComponent::EditComponent(AudioEngine& engine)
     setupStaticLabel(loopOutLabel);
 
     auto setupTimeValueLabel = [this](juce::Label& lbl) {
-        lbl.setFont(juce::Font(11.0f));
+        lbl.setFont(juce::Font(juce::FontOptions(11.0f)));
         lbl.setJustificationType(juce::Justification::centredLeft);
         addAndMakeVisible(lbl);
     };
@@ -545,11 +545,11 @@ EditComponent::EditComponent(AudioEngine& engine)
     };
     addAndMakeVisible(fadeInSlider);
 
-    fadeInLabel.setFont(juce::Font(11.0f));
+    fadeInLabel.setFont(juce::Font(juce::FontOptions(11.0f)));
     fadeInLabel.setJustificationType(juce::Justification::centredRight);
     addAndMakeVisible(fadeInLabel);
 
-    fadeInMsLabel.setFont(juce::Font(11.0f));
+    fadeInMsLabel.setFont(juce::Font(juce::FontOptions(11.0f)));
     fadeInMsLabel.setText("0 ms", juce::dontSendNotification);
     fadeInMsLabel.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(fadeInMsLabel);
@@ -581,11 +581,11 @@ EditComponent::EditComponent(AudioEngine& engine)
     };
     addAndMakeVisible(fadeOutSlider);
 
-    fadeOutLabel.setFont(juce::Font(11.0f));
+    fadeOutLabel.setFont(juce::Font(juce::FontOptions(11.0f)));
     fadeOutLabel.setJustificationType(juce::Justification::centredRight);
     addAndMakeVisible(fadeOutLabel);
 
-    fadeOutMsLabel.setFont(juce::Font(11.0f));
+    fadeOutMsLabel.setFont(juce::Font(juce::FontOptions(11.0f)));
     fadeOutMsLabel.setText("0 ms", juce::dontSendNotification);
     fadeOutMsLabel.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(fadeOutMsLabel);
@@ -617,11 +617,11 @@ EditComponent::EditComponent(AudioEngine& engine)
     };
     addAndMakeVisible(crossfadeSlider);
 
-    crossfadeLabel.setFont(juce::Font(11.0f));
+    crossfadeLabel.setFont(juce::Font(juce::FontOptions(11.0f)));
     crossfadeLabel.setJustificationType(juce::Justification::centredRight);
     addAndMakeVisible(crossfadeLabel);
 
-    crossfadeMsLabel.setFont(juce::Font(11.0f));
+    crossfadeMsLabel.setFont(juce::Font(juce::FontOptions(11.0f)));
     crossfadeMsLabel.setText("0 ms", juce::dontSendNotification);
     crossfadeMsLabel.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(crossfadeMsLabel);
@@ -653,7 +653,7 @@ EditComponent::EditComponent(AudioEngine& engine)
     };
     addAndMakeVisible(zoomOutButton);
 
-    zoomLabel.setFont(juce::Font(11.0f));
+    zoomLabel.setFont(juce::Font(juce::FontOptions(11.0f)));
     zoomLabel.setJustificationType(juce::Justification::centredRight);
     addAndMakeVisible(zoomLabel);
 
@@ -1421,7 +1421,7 @@ void EditComponent::paintMarkers(juce::Graphics& g, juce::Rectangle<float> bound
         g.setColour(col.withAlpha(0.8f));
         g.drawRoundedRectangle(px, py, w, h, 3.0f, 1.0f);
         g.setColour(col);
-        g.setFont(juce::Font(9.5f).boldened());
+        g.setFont(juce::Font(juce::FontOptions(9.5f).withStyle("Bold")));
         g.drawText(text, juce::Rectangle<float>(px, py, w, h), juce::Justification::centred);
     };
 
@@ -1438,7 +1438,7 @@ void EditComponent::paintMarkers(juce::Graphics& g, juce::Rectangle<float> bound
         g.fillRoundedRectangle(dragPill, 3.0f);
         g.setColour(OpenWavLookAndFeel::accentCyan.withAlpha(pillHover ? 1.0f : 0.6f));
         g.drawRoundedRectangle(dragPill, 3.0f, 1.0f);
-        g.setFont(juce::Font(8.5f).boldened());
+        g.setFont(juce::Font(juce::FontOptions(8.5f).withStyle("Bold")));
         g.drawText("DRAG", dragPill, juce::Justification::centred);
     }
 
@@ -1450,7 +1450,7 @@ void EditComponent::paintMarkers(juce::Graphics& g, juce::Rectangle<float> bound
     g.drawVerticalLine(static_cast<int>(selStartX), bounds.getY(), bounds.getBottom());
     g.fillRoundedRectangle(selStartX - 5.0f, bounds.getY() - 2.0f, 10.0f, 12.0f, 3.0f);
     g.setColour(OpenWavLookAndFeel::bgDark);
-    g.setFont(juce::Font(8.0f).boldened());
+    g.setFont(juce::Font(juce::FontOptions(8.0f).withStyle("Bold")));
     g.drawText("S", juce::Rectangle<float>(selStartX - 5.0f, bounds.getY() - 2.0f, 10.0f, 12.0f),
                juce::Justification::centred);
 
@@ -1494,7 +1494,7 @@ void EditComponent::paintMarkers(juce::Graphics& g, juce::Rectangle<float> bound
                                             ? ("Loop " + juce::String(loopMs / 1000.0, 2) + "s")
                                             : ("Loop " + juce::String(static_cast<int>(std::round(loopMs))) + "ms");
                 g.setColour(OpenWavLookAndFeel::textPrimary.withAlpha(0.9f));
-                g.setFont(juce::Font(8.5f).boldened());
+                g.setFont(juce::Font(juce::FontOptions(8.5f).withStyle("Bold")));
                 g.drawText(loopText, juce::Rectangle<float>(loopInX + 12.0f, bounds.getBottom() - 12.0f, (loopOutX - loopInX) - 24.0f, 12.0f),
                            juce::Justification::centred, true);
             }
@@ -1583,7 +1583,7 @@ void EditComponent::paintMarkers(juce::Graphics& g, juce::Rectangle<float> bound
         g.drawVerticalLine(static_cast<int>(loopInX), bounds.getY(), bounds.getBottom());
         g.fillRoundedRectangle(loopInX - 1.0f, bounds.getBottom() - 14.0f, 12.0f, 14.0f, 2.0f);
         g.setColour(OpenWavLookAndFeel::bgDark);
-        g.setFont(juce::Font(8.0f).boldened());
+        g.setFont(juce::Font(juce::FontOptions(8.0f).withStyle("Bold")));
         g.drawText("L", juce::Rectangle<float>(loopInX - 1.0f, bounds.getBottom() - 14.0f, 12.0f, 14.0f),
                    juce::Justification::centred);
 
@@ -1817,7 +1817,7 @@ void EditComponent::paintTimeRuler(juce::Graphics& g, juce::Rectangle<float> bou
 
     double firstTick = std::ceil(visibleStartSecs / stepSecs) * stepSecs;
 
-    g.setFont(juce::Font(9.0f));
+    g.setFont(juce::Font(juce::FontOptions(9.0f)));
     g.setColour(OpenWavLookAndFeel::textSecondary);
 
     for (double t = firstTick; t <= visibleEndSecs; t += stepSecs)
@@ -1876,7 +1876,7 @@ void EditComponent::paintFadeHandles(juce::Graphics& g, juce::Rectangle<float> b
             g.setColour(OpenWavLookAndFeel::bgDark.withAlpha(0.88f));
             g.fillRoundedRectangle(pillX, fadeY - 8.0f, 60.0f, 16.0f, 3.0f);
             g.setColour(OpenWavLookAndFeel::accentCyan);
-            g.setFont(juce::Font(9.5f).boldened());
+            g.setFont(juce::Font(juce::FontOptions(9.5f).withStyle("Bold")));
             g.drawText(txt, juce::Rectangle<float>(pillX, fadeY - 8.0f, 60.0f, 16.0f), juce::Justification::centred);
         }
     }
@@ -1907,7 +1907,7 @@ void EditComponent::paintFadeHandles(juce::Graphics& g, juce::Rectangle<float> b
             g.setColour(OpenWavLookAndFeel::bgDark.withAlpha(0.88f));
             g.fillRoundedRectangle(pillX, fadeY - 8.0f, 62.0f, 16.0f, 3.0f);
             g.setColour(OpenWavLookAndFeel::accentCyan);
-            g.setFont(juce::Font(9.5f).boldened());
+            g.setFont(juce::Font(juce::FontOptions(9.5f).withStyle("Bold")));
             g.drawText(txt, juce::Rectangle<float>(pillX, fadeY - 8.0f, 62.0f, 16.0f), juce::Justification::centred);
         }
     }
@@ -2068,7 +2068,7 @@ void EditComponent::paintSpectrogram(juce::Graphics& g, juce::Rectangle<float> b
                     srcX, 0, srcW, imgH);
     }
 
-    g.setFont(juce::Font(9.0f).boldened());
+    g.setFont(juce::Font(juce::FontOptions(9.0f).withStyle("Bold")));
     g.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.85f));
     g.drawText("20kHz", bounds.getX() + 4, bounds.getY() + 2, 45, 12, juce::Justification::left);
     g.drawText("5kHz", bounds.getX() + 4, bounds.getY() + bounds.getHeight() * 0.25f, 45, 12, juce::Justification::left);
@@ -2275,7 +2275,7 @@ void EditComponent::paintSpectrogram(juce::Graphics& g, juce::Rectangle<float> b
                                                        spectralTimeEnd * totalDurationSecs,
                                                        spectralFreqLow, spectralFreqHigh);
 
-        g.setFont(juce::Font(10.0f).boldened());
+        g.setFont(juce::Font(juce::FontOptions(10.0f).withStyle("Bold")));
         int w = g.getCurrentFont().getStringWidth(specStr) + 16;
         auto pillRect = juce::Rectangle<float>(bounds.getX() + 10.0f, bounds.getY() + 8.0f, static_cast<float>(w), 18.0f);
         g.setColour(OpenWavLookAndFeel::bgDark.withAlpha(0.85f));
@@ -2574,7 +2574,7 @@ void EditComponent::paintSelectionInfoOverlay(juce::Graphics& g, juce::Rectangle
                                           selDurationSecs, selSamples, startR * totalDurationSecs, endR * totalDurationSecs);
     }
 
-    g.setFont(juce::Font(10.0f).boldened());
+    g.setFont(juce::Font(juce::FontOptions(10.0f).withStyle("Bold")));
     int strWidth = g.getCurrentFont().getStringWidth(infoStr) + 16;
     auto pillBounds = juce::Rectangle<float>(bounds.getRight() - strWidth - 10.0f, bounds.getY() + 22.0f, strWidth, 18.0f);
 

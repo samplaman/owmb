@@ -7,16 +7,16 @@ SliceConfigComponent::SliceConfigComponent(AudioEngine& engine, std::function<vo
     : audioEngine(engine), onApplyCallback(std::move(onApplySlices))
 {
     addAndMakeVisible(titleLabel);
-    titleLabel.setFont(juce::Font(16.0f).boldened());
+    titleLabel.setFont(juce::Font(juce::FontOptions(16.0f).withStyle("Bold")));
     titleLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
 
     addAndMakeVisible(sampleNameLabel);
-    sampleNameLabel.setFont(juce::Font(13.0f));
+    sampleNameLabel.setFont(juce::Font(juce::FontOptions(13.0f)));
     sampleNameLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     sampleNameLabel.setText("File: " + audioEngine.getCurrentFile().getFileName(), juce::dontSendNotification);
 
     addAndMakeVisible(sliceCountLabel);
-    sliceCountLabel.setFont(juce::Font(12.5f).boldened());
+    sliceCountLabel.setFont(juce::Font(juce::FontOptions(12.5f).withStyle("Bold")));
     sliceCountLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textPrimary);
 
     addAndMakeVisible(sliceCountSlider);
@@ -49,7 +49,7 @@ SliceConfigComponent::SliceConfigComponent(AudioEngine& engine, std::function<vo
     setupPreset(preset40Button, 40);
 
     addAndMakeVisible(modeLabel);
-    modeLabel.setFont(juce::Font(12.5f).boldened());
+    modeLabel.setFont(juce::Font(juce::FontOptions(12.5f).withStyle("Bold")));
     modeLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textPrimary);
 
     addAndMakeVisible(modeSelector);
@@ -65,7 +65,7 @@ SliceConfigComponent::SliceConfigComponent(AudioEngine& engine, std::function<vo
     };
 
     addAndMakeVisible(helperLabel);
-    helperLabel.setFont(juce::Font(11.0f));
+    helperLabel.setFont(juce::Font(juce::FontOptions(11.0f)));
     helperLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
     helperLabel.setJustificationType(juce::Justification::centred);
 
@@ -423,7 +423,7 @@ void SliceConfigComponent::paint(juce::Graphics& g)
         }
 
         // Slice number badge
-        g.setFont(juce::Font(9.0f).boldened());
+        g.setFont(juce::Font(juce::FontOptions(9.0f).withStyle("Bold")));
         g.setColour(isHovered ? OpenWavLookAndFeel::accentCyan : juce::Colours::black);
         g.fillRect(sx, wfRect.getY(), 14.0f, 12.0f);
         g.setColour(isHovered ? juce::Colours::black : juce::Colours::yellow);

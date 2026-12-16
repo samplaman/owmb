@@ -11,7 +11,7 @@ HeaderBarComponent::HeaderBarComponent(TagDatabaseManager& db, LibraryScanner& s
 
     // Title & Logo
     addAndMakeVisible(logoComponent);
-    titleLabel.setFont(juce::Font(18.0f).boldened());
+    titleLabel.setFont(juce::Font(juce::FontOptions(18.0f).withStyle("Bold")));
     titleLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
     titleLabel.setJustificationType(juce::Justification::centred);
     addChildComponent(titleLabel); // added but hidden if logo loads

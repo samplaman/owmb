@@ -172,7 +172,7 @@ void SlicesGridComponent::paint(juce::Graphics& g)
         }
 
         // Draw Card Bottom Label Area
-        g.setFont(juce::Font(10.0f).boldened());
+        g.setFont(juce::Font(juce::FontOptions(10.0f).withStyle("Bold")));
         if (isSelectedSlice)
             g.setColour(OpenWavLookAndFeel::accentCyan);
         else if (isHovered)
@@ -182,7 +182,7 @@ void SlicesGridComponent::paint(juce::Graphics& g)
 
         g.drawText("S" + juce::String(i + 1), labelRect.removeFromLeft(24.0f), juce::Justification::centredLeft, true);
 
-        g.setFont(juce::Font(9.0f).boldened());
+        g.setFont(juce::Font(juce::FontOptions(9.0f).withStyle("Bold")));
         if (isSelectedSlice)
             g.setColour(OpenWavLookAndFeel::accentCyan.brighter(0.2f));
         else if (isHovered)
@@ -543,7 +543,7 @@ WaveformTransportComponent::WaveformTransportComponent(AudioEngine& engine)
     addAndMakeVisible(timeLabel);
 
     // Sample Name Label
-    sampleNameLabel.setFont(juce::Font(13.0f).boldened());
+    sampleNameLabel.setFont(juce::Font(juce::FontOptions(13.0f).withStyle("Bold")));
     sampleNameLabel.setText("No sample loaded", juce::dontSendNotification);
     addAndMakeVisible(sampleNameLabel);
 
@@ -808,7 +808,7 @@ void WaveformTransportComponent::paint(juce::Graphics& g)
     }
     else
     {
-        g.setFont(juce::Font(13.0f));
+        g.setFont(juce::Font(juce::FontOptions(13.0f)));
         g.setColour(OpenWavLookAndFeel::textSecondary);
         g.drawText("Select a sample to preview playback", trackBounds, juce::Justification::centred, true);
     }
