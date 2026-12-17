@@ -9,7 +9,9 @@
 #include <cctype>
 #include <cmath>
 #include <map>
+#include <memory>
 #include <set>
+#include <tuple>
 #include <vector>
 
 namespace openwav
@@ -740,6 +742,264 @@ bool SfzParser::parseFile(const juce::File& sfzFile, SampleMapState& outState, j
         parsed.roundRobinMode = 1; // Random
 
     outState = std::move(parsed);
+    return true;
+}
+
+bool SfzParser::exportPresetWithSamples(const SampleMapState& state,
+                                        const juce::File& targetSfzFile,
+                                        AudioEngine* audioEngine,
+                                        juce::String& outError)
+{
+    if (state.zones.empty())
+    {
+        outError = "No sample zones mapped to export.";
+        return false;
+    }
+
+    juce::File sfzFile = targetSfzFile;
+    if (!sfzFile.hasFileExtension("sfz"))
+        sfzFile = sfzFile.withFileExtension("sfz");
+
+    const juce::String presetBase = sfzFile.getFileNameWithoutExtension().isNotEmpty()
+                                        ? sfzFile.getFileNameWithoutExtension()
+                                        : "OWMB_Instrument";
+    const juce::File parentDir = sfzFile.getParentDirectory();
+    if (!parentDir.createDirectory())
+    {
+        outError = "Could not create destination directory.";
+        return false;
+    }
+
+    const juce::String samplesFolderName = presetBase + " Samples";
+    const juce::File samplesDir = parentDir.getChildFile(samplesFolderName);
+    if (!samplesDir.createDirectory())
+    {
+        outError = "Could not create companion Samples folder.";
+        return false;
+    }
+
+    struct ExportedAudio
+    {
+        juce::String relativeFileName;
+        juce::int64 totalFrames { 0 };
+        double sampleRate { 44100.0 };
+    };
+
+    std::map<juce::String, ExportedAudio> exportedByPath;
+    std::set<juce::String> usedNames;
+
+    auto ensureSampleExported = [&](const SampleMapZoneState& z, size_t idx, ExportedAudio& outInfo) -> bool {
+        auto it = exportedByPath.find(z.filePath);
+        if (it != exportedByPath.end())
+        {
+            outInfo = it->second;
+            return true;
+        }
+
+        juce::File src(z.filePath);
+        juce::String stem = juce::File::createLegalFileName(
+            juce::File(z.sampleName.isNotEmpty() ? z.sampleName : src.getFileName()).getFileNameWithoutExtension());
+        if (stem.isEmpty())
+            stem = "sample_" + juce::String(static_cast<int>(idx + 1));
+
+        juce::String ext = src.existsAsFile() && src.getFileExtension().isNotEmpty()
+                               ? src.getFileExtension().toLowerCase()
+                               : ".wav";
+        const bool copyDirect = src.existsAsFile() && (ext == ".wav" || ext == ".flac" || ext == ".aif" || ext == ".aiff" || ext == ".ogg");
+        if (!copyDirect)
+            ext = ".wav";
+
+        juce::String outName = stem + ext;
+        int suffix = 2;
+        while (usedNames.count(outName.toLowerCase()) > 0)
+            outName = stem + "_" + juce::String(suffix++) + ext;
+        usedNames.insert(outName.toLowerCase());
+
+        juce::File destFile = samplesDir.getChildFile(outName);
+        if (copyDirect)
+        {
+            if (src != destFile && !src.copyFileTo(destFile))
+                return false;
+            if (auto reader = AudioEngine::createAudioReaderForFile(destFile))
+            {
+                outInfo.totalFrames = reader->lengthInSamples;
+                outInfo.sampleRate = (reader->sampleRate > 0.0) ? reader->sampleRate : 44100.0;
+            }
+        }
+        else
+        {
+            juce::AudioBuffer<float> buf;
+            double sr = 44100.0;
+            if (src.existsAsFile())
+            {
+                if (auto reader = AudioEngine::createAudioReaderForFile(src))
+                {
+                    if (reader->lengthInSamples > 0 && reader->numChannels > 0)
+                    {
+                        sr = (reader->sampleRate > 0.0) ? reader->sampleRate : 44100.0;
+                        buf.setSize(static_cast<int>(reader->numChannels), static_cast<int>(reader->lengthInSamples));
+                        reader->read(&buf, 0, static_cast<int>(reader->lengthInSamples), 0, true, true);
+                    }
+                }
+            }
+            if (buf.getNumSamples() == 0 && audioEngine != nullptr && z.filePath.isNotEmpty())
+                audioEngine->getCachedSampleCopy(z.filePath, buf, sr);
+            if (buf.getNumSamples() == 0 || buf.getNumChannels() == 0)
+                return false;
+
+            destFile.deleteFile();
+            juce::WavAudioFormat wavFormat;
+            std::unique_ptr<juce::FileOutputStream> fos(destFile.createOutputStream());
+            if (fos == nullptr || !fos->openedOk())
+                return false;
+            std::unique_ptr<juce::AudioFormatWriter> writer(
+                wavFormat.createWriterFor(fos.get(), sr, static_cast<unsigned int>(buf.getNumChannels()), 24, {}, 0));
+            if (writer == nullptr)
+                return false;
+            fos.release();
+            if (!writer->writeFromAudioSampleBuffer(buf, 0, buf.getNumSamples()))
+                return false;
+
+            outInfo.totalFrames = buf.getNumSamples();
+            outInfo.sampleRate = sr;
+        }
+
+        outInfo.relativeFileName = outName;
+        exportedByPath[z.filePath] = outInfo;
+        return true;
+    };
+
+    // Determine round-robin group counts per (keyLow, keyHigh, velLow, velHigh) bucket for Note-On zones
+    std::map<std::tuple<int, int, int, int>, std::set<int>> rrBuckets;
+    for (const auto& z : state.zones)
+    {
+        if (!z.isReleaseTrigger)
+            rrBuckets[{ z.keyLow, z.keyHigh, z.velLow, z.velHigh }].insert(juce::jlimit(1, 8, z.roundRobinIndex));
+    }
+
+    juce::String sfz;
+    sfz << "// Exported by OWMB (OpenWav)\n";
+    sfz << "// Instrument: " << presetBase << "\n\n";
+    sfz << "<control>\n";
+    sfz << "default_path=" << samplesFolderName << "/\n\n";
+
+    sfz << "<global>\n";
+    sfz << "ampeg_attack=" << juce::String(state.globalAttackMs / 1000.0f, 4) << "\n";
+    sfz << "ampeg_decay=" << juce::String(state.globalDecayMs / 1000.0f, 4) << "\n";
+    sfz << "ampeg_sustain=" << juce::String(juce::jlimit(0.0f, 100.0f, state.globalSustainLevel * 100.0f), 2) << "\n";
+    sfz << "ampeg_release=" << juce::String(state.globalReleaseMs / 1000.0f, 4) << "\n";
+    sfz << "amp_veltrack=" << juce::String(juce::jlimit(0.0f, 100.0f, state.velocitySensitivity * 100.0f), 2) << "\n";
+    if (!state.pitchTrackingEnabled)
+        sfz << "pitch_keytrack=0\n";
+    if (state.oneShotEnabled)
+        sfz << "loop_mode=one_shot\n";
+    sfz << "\n";
+
+    int exportedRegions = 0;
+    for (size_t i = 0; i < state.zones.size(); ++i)
+    {
+        const auto& z = state.zones[i];
+        ExportedAudio audio;
+        if (!ensureSampleExported(z, i, audio))
+            continue;
+
+        sfz << "<region> sample=" << audio.relativeFileName;
+        sfz << " pitch_keycenter=" << juce::jlimit(0, 127, z.rootNote);
+        sfz << " lokey=" << juce::jlimit(0, 127, z.keyLow);
+        sfz << " hikey=" << juce::jlimit(0, 127, z.keyHigh);
+        sfz << " lovel=" << juce::jlimit(0, 127, z.velLow);
+        sfz << " hivel=" << juce::jlimit(0, 127, z.velHigh);
+
+        if (std::abs(z.fineTuneCents) > 0.05f)
+            sfz << " tune=" << juce::roundToInt(z.fineTuneCents);
+        if (std::abs(z.gainDb) > 0.05f)
+            sfz << " volume=" << juce::String(z.gainDb, 2);
+
+        if (z.isReleaseTrigger)
+        {
+            sfz << " trigger=release";
+        }
+        else if (state.roundRobinMode != 2)
+        {
+            const auto& rrSet = rrBuckets[{ z.keyLow, z.keyHigh, z.velLow, z.velHigh }];
+            if (rrSet.size() > 1)
+            {
+                int pos = 1;
+                const int targetRr = juce::jlimit(1, 8, z.roundRobinIndex);
+                for (int rVal : rrSet)
+                {
+                    if (rVal == targetRr)
+                        break;
+                    ++pos;
+                }
+                const int totalRr = static_cast<int>(rrSet.size());
+                if (state.roundRobinMode == 1) // Random
+                {
+                    const float loR = static_cast<float>(pos - 1) / static_cast<float>(totalRr);
+                    const float hiR = static_cast<float>(pos) / static_cast<float>(totalRr);
+                    sfz << " lorand=" << juce::String(loR, 4) << " hirand=" << juce::String(hiR, 4);
+                }
+                else // Cycle
+                {
+                    sfz << " seq_length=" << totalRr << " seq_position=" << pos;
+                }
+            }
+        }
+
+        if (audio.totalFrames > 8)
+        {
+            const juce::int64 startFrame = juce::jlimit<juce::int64>(
+                0, audio.totalFrames - 1,
+                static_cast<juce::int64>(std::llround(z.sampleStartRatio * static_cast<double>(audio.totalFrames))));
+            const juce::int64 endFrame = juce::jlimit<juce::int64>(
+                startFrame + 1, audio.totalFrames,
+                static_cast<juce::int64>(std::llround(z.sampleEndRatio * static_cast<double>(audio.totalFrames))));
+
+            if (startFrame > 0)
+                sfz << " offset=" << juce::String(startFrame);
+            if (endFrame < audio.totalFrames)
+                sfz << " end=" << juce::String(endFrame - 1);
+
+            const bool zoneLoops = z.isLooping || state.loopingEnabled || (state.useLoopPoints && z.loopMarkersSet);
+            if (zoneLoops)
+            {
+                const juce::int64 ls = juce::jlimit<juce::int64>(
+                    0, audio.totalFrames - 2,
+                    static_cast<juce::int64>(std::llround(z.loopInRatio * static_cast<double>(audio.totalFrames))));
+                const juce::int64 le = juce::jlimit<juce::int64>(
+                    ls + 1, audio.totalFrames - 1,
+                    static_cast<juce::int64>(std::llround(z.loopOutRatio * static_cast<double>(audio.totalFrames))) - 1);
+                sfz << " loop_mode=loop_continuous loop_start=" << juce::String(ls) << " loop_end=" << juce::String(le);
+                if (z.loopCrossfadeMs > 0.1)
+                    sfz << " loop_crossfade=" << juce::String(z.loopCrossfadeMs / 1000.0, 4);
+            }
+        }
+
+        if (std::abs(z.attackMs - state.globalAttackMs) > 0.5f)
+            sfz << " ampeg_attack=" << juce::String(z.attackMs / 1000.0f, 4);
+        if (std::abs(z.decayMs - state.globalDecayMs) > 0.5f)
+            sfz << " ampeg_decay=" << juce::String(z.decayMs / 1000.0f, 4);
+        if (std::abs(z.sustainLevel - state.globalSustainLevel) > 0.005f)
+            sfz << " ampeg_sustain=" << juce::String(juce::jlimit(0.0f, 100.0f, z.sustainLevel * 100.0f), 2);
+        if (std::abs(z.releaseMs - state.globalReleaseMs) > 0.5f)
+            sfz << " ampeg_release=" << juce::String(z.releaseMs / 1000.0f, 4);
+
+        sfz << "\n";
+        ++exportedRegions;
+    }
+
+    if (exportedRegions == 0)
+    {
+        outError = "Could not export any audio samples for SFZ.";
+        return false;
+    }
+
+    if (!sfzFile.replaceWithText(sfz))
+    {
+        outError = "Failed to write SFZ file: " + sfzFile.getFullPathName();
+        return false;
+    }
+
     return true;
 }
 

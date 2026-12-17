@@ -5,6 +5,10 @@
 #include "../Models/SfzParser.h"
 #include "../Models/DecentSamplerFormat.h"
 #include "../Models/Exs24Format.h"
+#include "../Models/SoundFont2Format.h"
+#include "../Models/AbletonAdvFormat.h"
+#include "../Models/MpcXpmFormat.h"
+#include "../Models/BitwigMultisampleFormat.h"
 #include "AutoSamplerDialog.h"
 #include "ToastOverlay.h"
 #include <algorithm>
@@ -510,19 +514,19 @@ SampleMapComponent::SampleMapComponent(AudioEngine& engine)
     addAndMakeVisible(clearMapButton);
     clearMapButton.addListener(this);
 
-    setupIconBtn(saveMapButton, "Save Sample Map (.owmap / .xml) or Export DecentSampler / Logic EXS24 (.exs)");
+    setupIconBtn(saveMapButton, "Save Sample Map (.owmap) or Export SFZ / SF2 / EXS24 / Ableton / MPC / Bitwig / DecentSampler");
     addAndMakeVisible(saveMapButton);
     saveMapButton.addListener(this);
 
-    setupIconBtn(loadMapButton, "Load Sample Map / DecentSampler (.dspreset, .dslibrary) / Logic EXS24 (.exs) / SFZ / ZIP");
+    setupIconBtn(loadMapButton, "Load Sample Map (.owmap, .dspreset, .sfz, .sf2, .exs, .adv, .xpm, .multisample, .zip)");
     addAndMakeVisible(loadMapButton);
     loadMapButton.addListener(this);
 
-    setupIconBtn(urlImportButton, "Download Instrument / DecentSampler / EXS24 / SFZ / ZIP from URL or GitHub Repo (owner/repo)");
+    setupIconBtn(urlImportButton, "Download Instrument (SFZ / SF2 / EXS24 / DecentSampler / MPC / Ableton / Bitwig / ZIP) from URL or GitHub");
     addAndMakeVisible(urlImportButton);
     urlImportButton.addListener(this);
 
-    setupIconBtn(exportZipButton, "Export Sample Map & Audio Bundle (.zip, DecentSampler .dslibrary, or Logic EXS24 .exs)");
+    setupIconBtn(exportZipButton, "Export Instrument Bundle (.zip, .dslibrary, .sf2, .multisample, .sfz, .exs, .adv, .xpm)");
     addAndMakeVisible(exportZipButton);
     exportZipButton.addListener(this);
 
@@ -1519,7 +1523,10 @@ bool SampleMapComponent::isInterestedInFileDrag(const juce::StringArray& files)
             file.hasFileExtension("xml") ||
             file.hasFileExtension("samplemap") || file.hasFileExtension("owmap") ||
             file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary") ||
-            file.hasFileExtension("sfz") || file.hasFileExtension("exs") || file.hasFileExtension("zip"))
+            file.hasFileExtension("sfz") || file.hasFileExtension("sf2") ||
+            file.hasFileExtension("exs") || file.hasFileExtension("adv") ||
+            file.hasFileExtension("adg") || file.hasFileExtension("xpm") ||
+            file.hasFileExtension("multisample") || file.hasFileExtension("zip"))
             return true;
     }
     return false;
@@ -1549,7 +1556,10 @@ void SampleMapComponent::filesDropped(const juce::StringArray& files, int /*x*/,
         {
             if (file.hasFileExtension("xml") || file.hasFileExtension("samplemap") || file.hasFileExtension("owmap")
                 || file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary")
-                || file.hasFileExtension("sfz") || file.hasFileExtension("exs") || file.hasFileExtension("zip"))
+                || file.hasFileExtension("sfz") || file.hasFileExtension("sf2")
+                || file.hasFileExtension("exs") || file.hasFileExtension("adv")
+                || file.hasFileExtension("adg") || file.hasFileExtension("xpm")
+                || file.hasFileExtension("multisample") || file.hasFileExtension("zip"))
             {
                 if (loadSampleMapFile(file))
                 {
@@ -1594,7 +1604,10 @@ void SampleMapComponent::itemDropped(const juce::DragAndDropTarget::SourceDetail
         {
             if (file.hasFileExtension("xml") || file.hasFileExtension("samplemap") || file.hasFileExtension("owmap")
                 || file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary")
-                || file.hasFileExtension("sfz") || file.hasFileExtension("exs") || file.hasFileExtension("zip"))
+                || file.hasFileExtension("sfz") || file.hasFileExtension("sf2")
+                || file.hasFileExtension("exs") || file.hasFileExtension("adv")
+                || file.hasFileExtension("adg") || file.hasFileExtension("xpm")
+                || file.hasFileExtension("multisample") || file.hasFileExtension("zip"))
             {
                 if (loadSampleMapFile(file))
                 {
@@ -2441,7 +2454,13 @@ void SampleMapComponent::showSaveMapMenu()
     m.addSeparator();
     m.addItem(2, "Export DecentSampler Preset (.dspreset + Samples/)...", !zones.empty());
     m.addItem(3, "Export DecentSampler Library Package (.dslibrary)...", !zones.empty());
+    m.addSeparator();
+    m.addItem(5, "Export SFZ Instrument (.sfz + Samples/)...", !zones.empty());
+    m.addItem(6, "Export SoundFont 2 (.sf2)...", !zones.empty());
     m.addItem(4, "Export Logic EXS24 Instrument (.exs + Samples/)...", !zones.empty());
+    m.addItem(7, "Export Ableton Sampler Preset (.adv + Samples/)...", !zones.empty());
+    m.addItem(8, "Export Akai MPC Keygroup (.xpm + WAVs)...", !zones.empty());
+    m.addItem(9, "Export Bitwig / Studio One Multisample (.multisample)...", !zones.empty());
 
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&saveMapButton),
         [this](int res) {
@@ -2449,6 +2468,11 @@ void SampleMapComponent::showSaveMapMenu()
             else if (res == 2) exportDecentSamplerPreset();
             else if (res == 3) exportDecentSamplerLibrary();
             else if (res == 4) exportExs24Preset();
+            else if (res == 5) exportSfzPreset();
+            else if (res == 6) exportSoundFont2Preset();
+            else if (res == 7) exportAbletonAdvPreset();
+            else if (res == 8) exportMpcXpmPreset();
+            else if (res == 9) exportBitwigMultisamplePreset();
         });
 }
 
@@ -2459,7 +2483,13 @@ void SampleMapComponent::showExportBundleMenu()
     m.addItem(1, "Export Universal .zip Bundle (OWMB + DecentSampler .dspreset + Samples/)...", !zones.empty());
     m.addItem(2, "Export DecentSampler Library Package (.dslibrary)...", !zones.empty());
     m.addItem(3, "Export DecentSampler Folder Preset (.dspreset + Samples/)...", !zones.empty());
+    m.addSeparator();
+    m.addItem(5, "Export SFZ Instrument (.sfz + Samples/)...", !zones.empty());
+    m.addItem(6, "Export SoundFont 2 (.sf2)...", !zones.empty());
     m.addItem(4, "Export Logic EXS24 Instrument (.exs + Samples/)...", !zones.empty());
+    m.addItem(7, "Export Ableton Sampler Preset (.adv + Samples/)...", !zones.empty());
+    m.addItem(8, "Export Akai MPC Keygroup (.xpm + WAVs)...", !zones.empty());
+    m.addItem(9, "Export Bitwig / Studio One Multisample (.multisample)...", !zones.empty());
 
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&exportZipButton),
         [this](int res) {
@@ -2467,6 +2497,11 @@ void SampleMapComponent::showExportBundleMenu()
             else if (res == 2) exportDecentSamplerLibrary();
             else if (res == 3) exportDecentSamplerPreset();
             else if (res == 4) exportExs24Preset();
+            else if (res == 5) exportSfzPreset();
+            else if (res == 6) exportSoundFont2Preset();
+            else if (res == 7) exportAbletonAdvPreset();
+            else if (res == 8) exportMpcXpmPreset();
+            else if (res == 9) exportBitwigMultisamplePreset();
         });
 }
 
@@ -2659,12 +2694,327 @@ void SampleMapComponent::exportExs24Preset()
     });
 }
 
+void SampleMapComponent::exportSfzPreset()
+{
+    if (zones.empty())
+    {
+        ToastOverlay::show("No zones mapped to export as .sfz", true);
+        return;
+    }
+
+    juce::String defaultBase = "MyInstrument";
+    if (activeRackSlotName.isNotEmpty())
+        defaultBase = juce::File::createLegalFileName(activeRackSlotName);
+    else if (instrumentView.getState().instrumentName.isNotEmpty()
+             && instrumentView.getState().instrumentName != "Custom Instrument")
+        defaultBase = juce::File::createLegalFileName(instrumentView.getState().instrumentName);
+    else if (zones[0].sampleName.isNotEmpty())
+        defaultBase = juce::File::createLegalFileName(juce::File(zones[0].sampleName).getFileNameWithoutExtension());
+    if (defaultBase.isEmpty())
+        defaultBase = "MyInstrument";
+
+    auto chooser = std::make_shared<juce::FileChooser>(
+        "Export SFZ Instrument (.sfz + Samples/)",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(defaultBase + ".sfz"),
+        "*.sfz");
+
+    juce::Component::SafePointer<SampleMapComponent> safeThis(this);
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode
+                             | juce::FileBrowserComponent::canSelectFiles
+                             | juce::FileBrowserComponent::warnAboutOverwriting,
+                         [safeThis, chooser](const juce::FileChooser& fc) {
+        if (safeThis == nullptr) return;
+        auto target = fc.getResult();
+        if (target == juce::File()) return;
+        if (!target.hasFileExtension("sfz"))
+            target = target.withFileExtension("sfz");
+
+        auto capturedState = safeThis->getState();
+        AudioEngine* enginePtr = &safeThis->audioEngine;
+        ToastOverlay::show("Exporting SFZ instrument & samples...");
+
+        juce::Thread::launch([target, capturedState, enginePtr]() mutable {
+            juce::String err;
+            const bool ok = SfzParser::exportPresetWithSamples(capturedState, target, enginePtr, err);
+            const int zoneCount = static_cast<int>(capturedState.zones.size());
+            juce::MessageManager::callAsync([ok, target, zoneCount, err] {
+                if (ok)
+                {
+                    ToastOverlay::show("Exported SFZ instrument: " + target.getFileName());
+                    juce::AlertWindow::showMessageBoxAsync(
+                        juce::AlertWindow::InfoIcon,
+                        "SFZ Export Complete",
+                        "Successfully exported " + juce::String(zoneCount)
+                            + " zone(s) (with key/velocity layers, Round-Robin, loops, release triggers, and ADSR) to:\n"
+                            + target.getFullPathName());
+                }
+                else
+                {
+                    ToastOverlay::show("SFZ export failed: " + err, true);
+                }
+            });
+        });
+    });
+}
+
+void SampleMapComponent::exportSoundFont2Preset()
+{
+    if (zones.empty())
+    {
+        ToastOverlay::show("No zones mapped to export as .sf2", true);
+        return;
+    }
+
+    juce::String defaultBase = "MyInstrument";
+    if (activeRackSlotName.isNotEmpty())
+        defaultBase = juce::File::createLegalFileName(activeRackSlotName);
+    else if (instrumentView.getState().instrumentName.isNotEmpty()
+             && instrumentView.getState().instrumentName != "Custom Instrument")
+        defaultBase = juce::File::createLegalFileName(instrumentView.getState().instrumentName);
+    else if (zones[0].sampleName.isNotEmpty())
+        defaultBase = juce::File::createLegalFileName(juce::File(zones[0].sampleName).getFileNameWithoutExtension());
+    if (defaultBase.isEmpty())
+        defaultBase = "MyInstrument";
+
+    auto chooser = std::make_shared<juce::FileChooser>(
+        "Export SoundFont 2 (.sf2)",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(defaultBase + ".sf2"),
+        "*.sf2");
+
+    juce::Component::SafePointer<SampleMapComponent> safeThis(this);
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode
+                             | juce::FileBrowserComponent::canSelectFiles
+                             | juce::FileBrowserComponent::warnAboutOverwriting,
+                         [safeThis, chooser](const juce::FileChooser& fc) {
+        if (safeThis == nullptr) return;
+        auto target = fc.getResult();
+        if (target == juce::File()) return;
+        if (!target.hasFileExtension("sf2"))
+            target = target.withFileExtension("sf2");
+
+        auto capturedState = safeThis->getState();
+        AudioEngine* enginePtr = &safeThis->audioEngine;
+        ToastOverlay::show("Building SoundFont 2 (.sf2)...");
+
+        juce::Thread::launch([target, capturedState, enginePtr]() mutable {
+            juce::String err;
+            const bool ok = SoundFont2Format::exportPresetWithSamples(capturedState, target, enginePtr, err);
+            const int zoneCount = static_cast<int>(capturedState.zones.size());
+            juce::MessageManager::callAsync([ok, target, zoneCount, err] {
+                if (ok)
+                {
+                    ToastOverlay::show("Exported SoundFont 2: " + target.getFileName());
+                    juce::AlertWindow::showMessageBoxAsync(
+                        juce::AlertWindow::InfoIcon,
+                        "SoundFont 2 Export Complete",
+                        "Successfully exported " + juce::String(zoneCount)
+                            + " zone(s) into self-contained SoundFont 2.01 bank:\n"
+                            + target.getFullPathName());
+                }
+                else
+                {
+                    ToastOverlay::show("SoundFont 2 export failed: " + err, true);
+                }
+            });
+        });
+    });
+}
+
+void SampleMapComponent::exportAbletonAdvPreset()
+{
+    if (zones.empty())
+    {
+        ToastOverlay::show("No zones mapped to export as .adv", true);
+        return;
+    }
+
+    juce::String defaultBase = "MyInstrument";
+    if (activeRackSlotName.isNotEmpty())
+        defaultBase = juce::File::createLegalFileName(activeRackSlotName);
+    else if (instrumentView.getState().instrumentName.isNotEmpty()
+             && instrumentView.getState().instrumentName != "Custom Instrument")
+        defaultBase = juce::File::createLegalFileName(instrumentView.getState().instrumentName);
+    else if (zones[0].sampleName.isNotEmpty())
+        defaultBase = juce::File::createLegalFileName(juce::File(zones[0].sampleName).getFileNameWithoutExtension());
+    if (defaultBase.isEmpty())
+        defaultBase = "MyInstrument";
+
+    auto chooser = std::make_shared<juce::FileChooser>(
+        "Export Ableton Live Sampler Preset (.adv + Samples/)",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(defaultBase + ".adv"),
+        "*.adv");
+
+    juce::Component::SafePointer<SampleMapComponent> safeThis(this);
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode
+                             | juce::FileBrowserComponent::canSelectFiles
+                             | juce::FileBrowserComponent::warnAboutOverwriting,
+                         [safeThis, chooser](const juce::FileChooser& fc) {
+        if (safeThis == nullptr) return;
+        auto target = fc.getResult();
+        if (target == juce::File()) return;
+        if (!target.hasFileExtension("adv"))
+            target = target.withFileExtension("adv");
+
+        auto capturedState = safeThis->getState();
+        AudioEngine* enginePtr = &safeThis->audioEngine;
+        ToastOverlay::show("Exporting Ableton Sampler .adv & WAV samples...");
+
+        juce::Thread::launch([target, capturedState, enginePtr]() mutable {
+            juce::String err;
+            const bool ok = AbletonAdvFormat::exportPresetWithSamples(capturedState, target, enginePtr, err);
+            const int zoneCount = static_cast<int>(capturedState.zones.size());
+            juce::MessageManager::callAsync([ok, target, zoneCount, err] {
+                if (ok)
+                {
+                    ToastOverlay::show("Exported Ableton .adv preset: " + target.getFileName());
+                    juce::AlertWindow::showMessageBoxAsync(
+                        juce::AlertWindow::InfoIcon,
+                        "Ableton Sampler Export Complete",
+                        "Successfully exported " + juce::String(zoneCount)
+                            + " zone(s) to Ableton Live Sampler preset:\n"
+                            + target.getFullPathName());
+                }
+                else
+                {
+                    ToastOverlay::show("Ableton .adv export failed: " + err, true);
+                }
+            });
+        });
+    });
+}
+
+void SampleMapComponent::exportMpcXpmPreset()
+{
+    if (zones.empty())
+    {
+        ToastOverlay::show("No zones mapped to export as .xpm", true);
+        return;
+    }
+
+    juce::String defaultBase = "MyInstrument";
+    if (activeRackSlotName.isNotEmpty())
+        defaultBase = juce::File::createLegalFileName(activeRackSlotName);
+    else if (instrumentView.getState().instrumentName.isNotEmpty()
+             && instrumentView.getState().instrumentName != "Custom Instrument")
+        defaultBase = juce::File::createLegalFileName(instrumentView.getState().instrumentName);
+    else if (zones[0].sampleName.isNotEmpty())
+        defaultBase = juce::File::createLegalFileName(juce::File(zones[0].sampleName).getFileNameWithoutExtension());
+    if (defaultBase.isEmpty())
+        defaultBase = "MyInstrument";
+
+    auto chooser = std::make_shared<juce::FileChooser>(
+        "Export Akai MPC Keygroup Program (.xpm + WAVs)",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(defaultBase + ".xpm"),
+        "*.xpm");
+
+    juce::Component::SafePointer<SampleMapComponent> safeThis(this);
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode
+                             | juce::FileBrowserComponent::canSelectFiles
+                             | juce::FileBrowserComponent::warnAboutOverwriting,
+                         [safeThis, chooser](const juce::FileChooser& fc) {
+        if (safeThis == nullptr) return;
+        auto target = fc.getResult();
+        if (target == juce::File()) return;
+        if (!target.hasFileExtension("xpm"))
+            target = target.withFileExtension("xpm");
+
+        auto capturedState = safeThis->getState();
+        AudioEngine* enginePtr = &safeThis->audioEngine;
+        ToastOverlay::show("Exporting Akai MPC .xpm & WAV files...");
+
+        juce::Thread::launch([target, capturedState, enginePtr]() mutable {
+            juce::String err;
+            const bool ok = MpcXpmFormat::exportPresetWithSamples(capturedState, target, enginePtr, err);
+            const int zoneCount = static_cast<int>(capturedState.zones.size());
+            juce::MessageManager::callAsync([ok, target, zoneCount, err] {
+                if (ok)
+                {
+                    ToastOverlay::show("Exported MPC Keygroup: " + target.getFileName());
+                    juce::AlertWindow::showMessageBoxAsync(
+                        juce::AlertWindow::InfoIcon,
+                        "Akai MPC Export Complete",
+                        "Successfully exported " + juce::String(zoneCount)
+                            + " zone(s) to Akai MPC Keygroup program:\n"
+                            + target.getFullPathName());
+                }
+                else
+                {
+                    ToastOverlay::show("MPC .xpm export failed: " + err, true);
+                }
+            });
+        });
+    });
+}
+
+void SampleMapComponent::exportBitwigMultisamplePreset()
+{
+    if (zones.empty())
+    {
+        ToastOverlay::show("No zones mapped to export as .multisample", true);
+        return;
+    }
+
+    juce::String defaultBase = "MyInstrument";
+    if (activeRackSlotName.isNotEmpty())
+        defaultBase = juce::File::createLegalFileName(activeRackSlotName);
+    else if (instrumentView.getState().instrumentName.isNotEmpty()
+             && instrumentView.getState().instrumentName != "Custom Instrument")
+        defaultBase = juce::File::createLegalFileName(instrumentView.getState().instrumentName);
+    else if (zones[0].sampleName.isNotEmpty())
+        defaultBase = juce::File::createLegalFileName(juce::File(zones[0].sampleName).getFileNameWithoutExtension());
+    if (defaultBase.isEmpty())
+        defaultBase = "MyInstrument";
+
+    auto chooser = std::make_shared<juce::FileChooser>(
+        "Export Bitwig / Studio One Multisample (.multisample)",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(defaultBase + ".multisample"),
+        "*.multisample");
+
+    juce::Component::SafePointer<SampleMapComponent> safeThis(this);
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode
+                             | juce::FileBrowserComponent::canSelectFiles
+                             | juce::FileBrowserComponent::warnAboutOverwriting,
+                         [safeThis, chooser](const juce::FileChooser& fc) {
+        if (safeThis == nullptr) return;
+        auto target = fc.getResult();
+        if (target == juce::File()) return;
+        if (!target.hasFileExtension("multisample"))
+            target = target.withFileExtension("multisample");
+
+        auto capturedState = safeThis->getState();
+        AudioEngine* enginePtr = &safeThis->audioEngine;
+        ToastOverlay::show("Packaging Bitwig .multisample archive...");
+
+        juce::Thread::launch([target, capturedState, enginePtr]() mutable {
+            juce::String err;
+            const bool ok = BitwigMultisampleFormat::exportPresetWithSamples(capturedState, target, enginePtr, err);
+            const int zoneCount = static_cast<int>(capturedState.zones.size());
+            juce::MessageManager::callAsync([ok, target, zoneCount, err] {
+                if (ok)
+                {
+                    ToastOverlay::show("Exported .multisample: " + target.getFileName());
+                    juce::AlertWindow::showMessageBoxAsync(
+                        juce::AlertWindow::InfoIcon,
+                        "Multisample Export Complete",
+                        "Successfully packaged " + juce::String(zoneCount)
+                            + " zone(s) into self-contained Bitwig / Studio One archive:\n"
+                            + target.getFullPathName());
+                }
+                else
+                {
+                    ToastOverlay::show("Multisample export failed: " + err, true);
+                }
+            });
+        });
+    });
+}
+
 void SampleMapComponent::saveSampleMapToFile()
 {
     auto chooser = std::make_shared<juce::FileChooser>(
         "Save Sample Map",
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("MySampleMap.owmap"),
-        "*.owmap;*.samplemap;*.xml;*.dspreset;*.dslibrary;*.exs");
+        "*.owmap;*.samplemap;*.xml;*.dspreset;*.dslibrary;*.sfz;*.sf2;*.exs;*.adv;*.xpm;*.multisample");
 
     chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
                          [this, chooser](const juce::FileChooser& fc) {
@@ -2703,6 +3053,51 @@ void SampleMapComponent::saveSampleMapToFile()
                 ToastOverlay::show("EXS24 export failed: " + err, true);
             return;
         }
+        if (result.hasFileExtension("sfz"))
+        {
+            juce::String err;
+            if (SfzParser::exportPresetWithSamples(currentState, result, &audioEngine, err))
+                ToastOverlay::show("Exported SFZ instrument: " + result.getFileName());
+            else
+                ToastOverlay::show("SFZ export failed: " + err, true);
+            return;
+        }
+        if (result.hasFileExtension("sf2"))
+        {
+            juce::String err;
+            if (SoundFont2Format::exportPresetWithSamples(currentState, result, &audioEngine, err))
+                ToastOverlay::show("Exported SoundFont 2: " + result.getFileName());
+            else
+                ToastOverlay::show("SoundFont 2 export failed: " + err, true);
+            return;
+        }
+        if (result.hasFileExtension("adv"))
+        {
+            juce::String err;
+            if (AbletonAdvFormat::exportPresetWithSamples(currentState, result, &audioEngine, err))
+                ToastOverlay::show("Exported Ableton .adv preset: " + result.getFileName());
+            else
+                ToastOverlay::show("Ableton export failed: " + err, true);
+            return;
+        }
+        if (result.hasFileExtension("xpm"))
+        {
+            juce::String err;
+            if (MpcXpmFormat::exportPresetWithSamples(currentState, result, &audioEngine, err))
+                ToastOverlay::show("Exported MPC .xpm Keygroup: " + result.getFileName());
+            else
+                ToastOverlay::show("MPC export failed: " + err, true);
+            return;
+        }
+        if (result.hasFileExtension("multisample"))
+        {
+            juce::String err;
+            if (BitwigMultisampleFormat::exportPresetWithSamples(currentState, result, &audioEngine, err))
+                ToastOverlay::show("Exported Bitwig .multisample: " + result.getFileName());
+            else
+                ToastOverlay::show("Multisample export failed: " + err, true);
+            return;
+        }
 
         currentState.saveToFile(result);
         ToastOverlay::show("Saved Sample Map: " + result.getFileName());
@@ -2712,9 +3107,9 @@ void SampleMapComponent::saveSampleMapToFile()
 void SampleMapComponent::loadSampleMapFromFile()
 {
     auto chooser = std::make_shared<juce::FileChooser>(
-        "Load Sample Map, DecentSampler, EXS24, or SFZ",
+        "Load Sample Map / Instrument Preset",
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
-        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.exs;*.xml;*.sfz;*.zip");
+        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.xml;*.zip");
 
     juce::Component::SafePointer<SampleMapComponent> safeThis(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -2784,7 +3179,7 @@ void SampleMapComponent::loadSampleMapFromUrlDialog()
     auto* aw = new juce::AlertWindow(
         "Download Instrument from URL / Repo",
         "Enter a direct instrument .zip URL (web, CDN, Dropbox, Google Drive, GitHub Releases),\n"
-        "a .sfz / .exs / .owmap / .samplemap / .xml URL, or a GitHub repo (owner/repo):",
+        "a .sfz / .sf2 / .exs / .adv / .xpm / .multisample / .owmap URL, or a GitHub repo (owner/repo):",
         juce::AlertWindow::NoIcon);
 
     auto saved = loadSavedRepos();
@@ -2878,7 +3273,12 @@ void SampleMapComponent::downloadAndImportInstrument(const juce::String& rawInpu
                                 || input.endsWithIgnoreCase(".dslibrary")
                                 || input.endsWithIgnoreCase(".dspreset")
                                 || input.endsWithIgnoreCase(".sfz")
+                                || input.endsWithIgnoreCase(".sf2")
                                 || input.endsWithIgnoreCase(".exs")
+                                || input.endsWithIgnoreCase(".adv")
+                                || input.endsWithIgnoreCase(".adg")
+                                || input.endsWithIgnoreCase(".xpm")
+                                || input.endsWithIgnoreCase(".multisample")
                                 || input.endsWithIgnoreCase(".owmap")
                                 || input.endsWithIgnoreCase(".samplemap")
                                 || input.endsWithIgnoreCase(".xml");
@@ -2987,7 +3387,7 @@ void SampleMapComponent::downloadAndImportInstrument(const juce::String& rawInpu
             }
 
             juce::Array<juce::File> instrumentFiles;
-            searchRoot.findChildFiles(instrumentFiles, juce::File::findFiles, true, "*.sfz;*.exs;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml");
+            searchRoot.findChildFiles(instrumentFiles, juce::File::findFiles, true, "*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml");
 
             // Filter out non-instrument XMLs like pom.xml if .sfz/.owmap/.samplemap exist
             juce::Array<juce::File> preferred;
@@ -3074,7 +3474,7 @@ void SampleMapComponent::downloadAndImportInstrument(const juce::String& rawInpu
             }
 
             // Detect ZIP magic bytes (PK\x03\x04) even if URL had no .zip extension
-            if (!outFile.hasFileExtension("zip"))
+            if (!outFile.hasFileExtension("zip;dslibrary;multisample"))
             {
                 juce::FileInputStream fin(outFile);
                 char magic[4] = {};
@@ -3105,7 +3505,7 @@ void SampleMapComponent::downloadAndImportInstrument(const juce::String& rawInpu
                     zip.uncompressEntry(i, extractDir, true);
 
                 juce::Array<juce::File> instrumentFiles;
-                extractDir.findChildFiles(instrumentFiles, juce::File::findFiles, true, "*.sfz;*.exs;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml");
+                extractDir.findChildFiles(instrumentFiles, juce::File::findFiles, true, "*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml");
                 juce::Array<juce::File> preferred;
                 for (const auto& f : instrumentFiles)
                 {
@@ -3196,9 +3596,29 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
         return SfzParser::parseFile(file, outState, outError);
     }
 
+    if (file.hasFileExtension("sf2"))
+    {
+        return SoundFont2Format::parseFile(file, outState, outError);
+    }
+
     if (file.hasFileExtension("exs"))
     {
         return Exs24Format::parseFile(file, outState, outError);
+    }
+
+    if (file.hasFileExtension("adv") || file.hasFileExtension("adg"))
+    {
+        return AbletonAdvFormat::parseFile(file, outState, outError);
+    }
+
+    if (file.hasFileExtension("xpm"))
+    {
+        return MpcXpmFormat::parseFile(file, outState, outError);
+    }
+
+    if (file.hasFileExtension("multisample"))
+    {
+        return BitwigMultisampleFormat::parseFile(file, outState, outError);
     }
 
     if (file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary"))
@@ -3272,11 +3692,13 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
             return true;
         }
 
-        // 2. Check .owmap / .samplemap / .sfz / .exs / valid SampleMap XML (ignoring DSInfo.xml & macOS resource forks)
+        // 2. Check .owmap / .samplemap / .sfz / .exs / .sf2 / .adv / .xpm / .multisample / valid SampleMap XML
         juce::Array<juce::File> candidateFiles;
-        importBaseDir.findChildFiles(candidateFiles, juce::File::findFiles, true, "*.owmap;*.samplemap;*.sfz;*.exs;*.xml");
+        importBaseDir.findChildFiles(candidateFiles, juce::File::findFiles, true,
+                                     "*.owmap;*.samplemap;*.sfz;*.exs;*.sf2;*.adv;*.adg;*.xpm;*.multisample;*.xml");
         juce::Array<juce::File> sfzPresets;
         juce::Array<juce::File> exsPresets;
+        juce::Array<juce::File> otherPresets;
         juce::File chosenFile;
 
         for (const auto& cf : candidateFiles)
@@ -3288,6 +3710,8 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
                 sfzPresets.add(cf);
             else if (cf.hasFileExtension("exs"))
                 exsPresets.add(cf);
+            else if (cf.hasFileExtension("sf2;adv;adg;xpm;multisample"))
+                otherPresets.add(cf);
 
             if (cf.hasFileExtension("owmap") || cf.hasFileExtension("samplemap") || cf.getFileName().equalsIgnoreCase("SampleMap.xml"))
             {
@@ -3296,17 +3720,21 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
             }
         }
 
-        std::sort(sfzPresets.begin(), sfzPresets.end(), [](const juce::File& a, const juce::File& b) {
-            return a.getFileNameWithoutExtension().compareNatural(b.getFileNameWithoutExtension()) < 0;
-        });
-        std::sort(exsPresets.begin(), exsPresets.end(), [](const juce::File& a, const juce::File& b) {
-            return a.getFileNameWithoutExtension().compareNatural(b.getFileNameWithoutExtension()) < 0;
-        });
+        auto sortNatural = [](juce::Array<juce::File>& arr) {
+            std::sort(arr.begin(), arr.end(), [](const juce::File& a, const juce::File& b) {
+                return a.getFileNameWithoutExtension().compareNatural(b.getFileNameWithoutExtension()) < 0;
+            });
+        };
+        sortNatural(sfzPresets);
+        sortNatural(exsPresets);
+        sortNatural(otherPresets);
 
         if (chosenFile == juce::File() && !sfzPresets.isEmpty())
             chosenFile = sfzPresets.getFirst();
         if (chosenFile == juce::File() && !exsPresets.isEmpty())
             chosenFile = exsPresets.getFirst();
+        if (chosenFile == juce::File() && !otherPresets.isEmpty())
+            chosenFile = otherPresets.getFirst();
 
         if (chosenFile == juce::File())
         {
@@ -3325,35 +3753,32 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
 
         if (chosenFile == juce::File())
         {
-            outError = "No SampleMap, DecentSampler preset, EXS24 (.exs), or SFZ found in ZIP archive.";
+            outError = "No supported instrument preset (.owmap, .dspreset, .sfz, .sf2, .exs, .adv, .xpm, .multisample) found in ZIP archive.";
             return false;
         }
 
         if (!parseSampleMapFromFile(chosenFile, outState, outError))
             return false;
 
-        if (chosenFile.hasFileExtension("sfz") && sfzPresets.size() > 1)
-        {
+        auto attachBundled = [&](const juce::Array<juce::File>& list) {
+            if (list.size() <= 1)
+                return;
             outState.instrument.bundledPresetPaths.clear();
             outState.instrument.activeBundledPresetIndex = 0;
-            for (int i = 0; i < sfzPresets.size(); ++i)
+            for (int i = 0; i < list.size(); ++i)
             {
-                outState.instrument.bundledPresetPaths.add(sfzPresets[i].getFullPathName());
-                if (sfzPresets[i] == chosenFile)
+                outState.instrument.bundledPresetPaths.add(list[i].getFullPathName());
+                if (list[i] == chosenFile)
                     outState.instrument.activeBundledPresetIndex = i;
             }
-        }
-        else if (chosenFile.hasFileExtension("exs") && exsPresets.size() > 1)
-        {
-            outState.instrument.bundledPresetPaths.clear();
-            outState.instrument.activeBundledPresetIndex = 0;
-            for (int i = 0; i < exsPresets.size(); ++i)
-            {
-                outState.instrument.bundledPresetPaths.add(exsPresets[i].getFullPathName());
-                if (exsPresets[i] == chosenFile)
-                    outState.instrument.activeBundledPresetIndex = i;
-            }
-        }
+        };
+
+        if (chosenFile.hasFileExtension("sfz"))
+            attachBundled(sfzPresets);
+        else if (chosenFile.hasFileExtension("exs"))
+            attachBundled(exsPresets);
+        else if (chosenFile.hasFileExtension("sf2;adv;adg;xpm;multisample"))
+            attachBundled(otherPresets);
         return true;
     }
 
@@ -3661,12 +4086,14 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
         }
     }
 
-    // 2. OWMB .owmap / .samplemap / .sfz / .exs / SampleMap XML
+    // 2. OWMB .owmap / .samplemap / .sfz / .exs / .sf2 / .adv / .xpm / .multisample / SampleMap XML
     juce::Array<juce::File> candidateFiles;
-    dir.findChildFiles(candidateFiles, juce::File::findFiles, true, "*.owmap;*.samplemap;*.sfz;*.exs;*.xml");
+    dir.findChildFiles(candidateFiles, juce::File::findFiles, true,
+                       "*.owmap;*.samplemap;*.sfz;*.exs;*.sf2;*.adv;*.adg;*.xpm;*.multisample;*.xml");
 
     juce::Array<juce::File> sfzPresets;
     juce::Array<juce::File> exsPresets;
+    juce::Array<juce::File> otherPresets;
     juce::File chosenFile;
 
     for (const auto& cf : candidateFiles)
@@ -3678,6 +4105,8 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
             sfzPresets.add(cf);
         else if (cf.hasFileExtension("exs"))
             exsPresets.add(cf);
+        else if (cf.hasFileExtension("sf2;adv;adg;xpm;multisample"))
+            otherPresets.add(cf);
 
         if (cf.hasFileExtension("owmap") || cf.hasFileExtension("samplemap") || cf.getFileName().equalsIgnoreCase("SampleMap.xml"))
         {
@@ -3686,17 +4115,21 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
         }
     }
 
-    std::sort(sfzPresets.begin(), sfzPresets.end(), [](const juce::File& a, const juce::File& b) {
-        return a.getFileNameWithoutExtension().compareNatural(b.getFileNameWithoutExtension()) < 0;
-    });
-    std::sort(exsPresets.begin(), exsPresets.end(), [](const juce::File& a, const juce::File& b) {
-        return a.getFileNameWithoutExtension().compareNatural(b.getFileNameWithoutExtension()) < 0;
-    });
+    auto sortNatural = [](juce::Array<juce::File>& arr) {
+        std::sort(arr.begin(), arr.end(), [](const juce::File& a, const juce::File& b) {
+            return a.getFileNameWithoutExtension().compareNatural(b.getFileNameWithoutExtension()) < 0;
+        });
+    };
+    sortNatural(sfzPresets);
+    sortNatural(exsPresets);
+    sortNatural(otherPresets);
 
     if (chosenFile == juce::File() && !sfzPresets.isEmpty())
         chosenFile = sfzPresets.getFirst();
     if (chosenFile == juce::File() && !exsPresets.isEmpty())
         chosenFile = exsPresets.getFirst();
+    if (chosenFile == juce::File() && !otherPresets.isEmpty())
+        chosenFile = otherPresets.getFirst();
 
     if (chosenFile == juce::File())
     {
@@ -3717,28 +4150,24 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
     {
         if (parseSampleMapFromFile(chosenFile, outState, outError))
         {
-            if (chosenFile.hasFileExtension("sfz") && sfzPresets.size() > 1)
-            {
+            auto attachBundled = [&](const juce::Array<juce::File>& list) {
+                if (list.size() <= 1)
+                    return;
                 outState.instrument.bundledPresetPaths.clear();
                 outState.instrument.activeBundledPresetIndex = 0;
-                for (int i = 0; i < sfzPresets.size(); ++i)
+                for (int i = 0; i < list.size(); ++i)
                 {
-                    outState.instrument.bundledPresetPaths.add(sfzPresets[i].getFullPathName());
-                    if (sfzPresets[i] == chosenFile)
+                    outState.instrument.bundledPresetPaths.add(list[i].getFullPathName());
+                    if (list[i] == chosenFile)
                         outState.instrument.activeBundledPresetIndex = i;
                 }
-            }
-            else if (chosenFile.hasFileExtension("exs") && exsPresets.size() > 1)
-            {
-                outState.instrument.bundledPresetPaths.clear();
-                outState.instrument.activeBundledPresetIndex = 0;
-                for (int i = 0; i < exsPresets.size(); ++i)
-                {
-                    outState.instrument.bundledPresetPaths.add(exsPresets[i].getFullPathName());
-                    if (exsPresets[i] == chosenFile)
-                        outState.instrument.activeBundledPresetIndex = i;
-                }
-            }
+            };
+            if (chosenFile.hasFileExtension("sfz"))
+                attachBundled(sfzPresets);
+            else if (chosenFile.hasFileExtension("exs"))
+                attachBundled(exsPresets);
+            else if (chosenFile.hasFileExtension("sf2;adv;adg;xpm;multisample"))
+                attachBundled(otherPresets);
             outSummary = chosenFile.getFileName() + " (" + juce::String(outState.zones.size()) + " zones)";
             return true;
         }
@@ -3757,7 +4186,7 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
 
     if (audioFiles.isEmpty())
     {
-        outError = "No instrument preset (.sfz, .exs, .owmap, .dspreset) or audio samples found in library.";
+        outError = "No instrument preset (.sfz, .sf2, .exs, .adv, .xpm, .multisample, .owmap, .dspreset) or audio samples found in library.";
         return false;
     }
 
@@ -3972,7 +4401,7 @@ bool SampleMapComponent::loadSampleMapFile(const juce::File& file)
     juce::String parseErr;
     if (!parseSampleMapFromFile(file, parsedState, parseErr))
     {
-        if (file.hasFileExtension("sfz") || file.hasFileExtension("exs") || file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary"))
+        if (file.hasFileExtension("sfz;sf2;exs;adv;adg;xpm;multisample;dspreset;dslibrary"))
         {
             juce::AlertWindow::showMessageBoxAsync(
                 juce::AlertWindow::WarningIcon,
@@ -4823,9 +5252,17 @@ void SampleMapComponent::mouseDown(const juce::MouseEvent& e)
                     menu.addItem(2, "Auto Pitch Map");
                     menu.addItem(3, "Auto Chromatic Map");
                     menu.addItem(5, "Export Zones as .mid Pattern...");
-                    menu.addItem(6, "Export DecentSampler Preset (.dspreset)...");
-                    menu.addItem(7, "Export DecentSampler Library (.dslibrary)...");
-                    menu.addItem(8, "Export Logic EXS24 Instrument (.exs)...");
+                    juce::PopupMenu exportSub;
+                    exportSub.addItem(6, "DecentSampler Preset (.dspreset)...");
+                    exportSub.addItem(7, "DecentSampler Library (.dslibrary)...");
+                    exportSub.addSeparator();
+                    exportSub.addItem(9, "SFZ Instrument (.sfz + Samples/)...");
+                    exportSub.addItem(10, "SoundFont 2 (.sf2)...");
+                    exportSub.addItem(8, "Logic EXS24 Instrument (.exs)...");
+                    exportSub.addItem(11, "Ableton Sampler Preset (.adv)...");
+                    exportSub.addItem(12, "Akai MPC Keygroup (.xpm)...");
+                    exportSub.addItem(13, "Bitwig / Studio One Multisample (.multisample)...");
+                    menu.addSubMenu("Export Instrument As", exportSub);
                     menu.addSeparator();
                     menu.addItem(4, "Reveal in Finder");
 
@@ -4857,6 +5294,26 @@ void SampleMapComponent::mouseDown(const juce::MouseEvent& e)
                         else if (result == 8)
                         {
                             exportExs24Preset();
+                        }
+                        else if (result == 9)
+                        {
+                            exportSfzPreset();
+                        }
+                        else if (result == 10)
+                        {
+                            exportSoundFont2Preset();
+                        }
+                        else if (result == 11)
+                        {
+                            exportAbletonAdvPreset();
+                        }
+                        else if (result == 12)
+                        {
+                            exportMpcXpmPreset();
+                        }
+                        else if (result == 13)
+                        {
+                            exportBitwigMultisamplePreset();
                         }
                         else if (result == 4)
                         {

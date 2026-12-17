@@ -118,7 +118,12 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
       { "ACTION", "Export Sample Map as .mid", "Export mapped zones as MIDI pattern", "", [this] { sampleMapComponent.exportZonesAsMidiPattern(); } },
       { "ACTION", "Export DecentSampler (.dspreset)", "Export Sample Map + RR groups as .dspreset", "", [this] { sampleMapComponent.exportDecentSamplerPreset(); } },
       { "ACTION", "Export DecentSampler (.dslibrary)", "Package Sample Map + Samples as .dslibrary", "", [this] { sampleMapComponent.exportDecentSamplerLibrary(); } },
+      { "ACTION", "Export SFZ Instrument (.sfz)", "Export Sample Map + RR groups as SFZ + Samples/", "", [this] { sampleMapComponent.exportSfzPreset(); } },
+      { "ACTION", "Export SoundFont 2 (.sf2)", "Export self-contained SoundFont 2.01 (.sf2) bank", "", [this] { sampleMapComponent.exportSoundFont2Preset(); } },
       { "ACTION", "Export Logic EXS24 (.exs)", "Export Sample Map + RR groups as Logic EXS24 .exs", "", [this] { sampleMapComponent.exportExs24Preset(); } },
+      { "ACTION", "Export Ableton Sampler (.adv)", "Export Sample Map as Ableton Live Sampler .adv", "", [this] { sampleMapComponent.exportAbletonAdvPreset(); } },
+      { "ACTION", "Export Akai MPC Keygroup (.xpm)", "Export Sample Map as Akai MPC .xpm + WAVs", "", [this] { sampleMapComponent.exportMpcXpmPreset(); } },
+      { "ACTION", "Export Bitwig Multisample (.multisample)", "Package Sample Map as Bitwig / Studio One .multisample", "", [this] { sampleMapComponent.exportBitwigMultisamplePreset(); } },
       { "ACTION", "Add WaveScript DSP Module", "Insert a live user-coded DSP module into Effects Rack", "", [this] {
             audioProcessor.getAudioEngine().getPerformanceRack().addEffect(PerformanceEffectType::ScriptDSP);
             performanceComponent.refreshRack();

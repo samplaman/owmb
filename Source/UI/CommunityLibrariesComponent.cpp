@@ -71,7 +71,7 @@ bool directoryHasLoadableContent(const juce::File& dir)
 
     juce::Array<juce::File> files;
     dir.findChildFiles(files, juce::File::findFiles, true,
-                       "*.sfz;*.exs;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml;*.wav;*.flac;*.aif;*.aiff;*.mp3;*.ogg;*.m4a;*.caf");
+                       "*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml;*.wav;*.flac;*.aif;*.aiff;*.mp3;*.ogg;*.m4a;*.caf");
     for (const auto& f : files)
     {
         const auto fn = f.getFileName();
@@ -2167,8 +2167,9 @@ void CommunityLibrariesComponent::downloadOrLoadLibrary(const juce::String& slug
         const bool isZipMagic = (magicRead >= 4 && magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4);
         const bool is7zMagic  = (magicRead >= 6 && magic[0] == '7' && magic[1] == 'z'
                                  && magic[2] == 0xBC && magic[3] == 0xAF && magic[4] == 0x27 && magic[5] == 0x1C);
-        const bool isArchive  = isZipMagic || is7zMagic
-                             || tempFile.hasFileExtension("zip;7z;dslibrary;tar;gz;tgz;xz;bz2");
+        const bool isMultisample = tempFile.hasFileExtension("multisample");
+        const bool isArchive  = !isMultisample && (isZipMagic || is7zMagic
+                             || tempFile.hasFileExtension("zip;7z;dslibrary;tar;gz;tgz;xz;bz2"));
 
         getCommunityLibrariesRootDir().createDirectory();
         juce::File stagingDir = getCommunityLibrariesRootDir().getChildFile(safeSlug + ".staging");
@@ -2186,7 +2187,7 @@ void CommunityLibrariesComponent::downloadOrLoadLibrary(const juce::String& slug
         {
             // Direct single instrument or audio file
             juce::String targetFileName = safeSlug;
-            if (tempFile.hasFileExtension("sfz;exs;dspreset;owmap;samplemap;xml;wav;flac;aif;aiff;mp3;ogg"))
+            if (tempFile.hasFileExtension("sfz;sf2;exs;adv;adg;xpm;multisample;dspreset;owmap;samplemap;xml;wav;flac;aif;aiff;mp3;ogg"))
                 targetFileName += tempFile.getFileExtension();
             else
                 targetFileName += detectAudioExtensionFromHeader(magic, static_cast<size_t>(std::max(0, magicRead)));

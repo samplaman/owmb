@@ -118,6 +118,14 @@ target_sources(OpenWav PRIVATE
     Source/Models/DecentSamplerFormat.cpp
     Source/Models/Exs24Format.h
     Source/Models/Exs24Format.cpp
+    Source/Models/SoundFont2Format.h
+    Source/Models/SoundFont2Format.cpp
+    Source/Models/AbletonAdvFormat.h
+    Source/Models/AbletonAdvFormat.cpp
+    Source/Models/MpcXpmFormat.h
+    Source/Models/MpcXpmFormat.cpp
+    Source/Models/BitwigMultisampleFormat.h
+    Source/Models/BitwigMultisampleFormat.cpp
     Source/Database/TagDatabaseManager.h
     Source/Database/TagDatabaseManager.cpp
     Source/Scanner/LibraryScanner.h

@@ -167,6 +167,11 @@ public:
     void exportDecentSamplerPreset();
     void exportDecentSamplerLibrary();
     void exportExs24Preset();
+    void exportSfzPreset();
+    void exportSoundFont2Preset();
+    void exportAbletonAdvPreset();
+    void exportMpcXpmPreset();
+    void exportBitwigMultisamplePreset();
     void loadSampleMapFromFile();
     void loadSampleMapFromUrlDialog();
     void downloadAndImportInstrument(const juce::String& urlOrRepo);
