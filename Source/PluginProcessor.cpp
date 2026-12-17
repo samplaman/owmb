@@ -7,20 +7,23 @@ namespace openwav
 
 namespace
 {
-SampleEditSettings makeZoneEditSettings(const SampleMapZoneState& z)
+SampleEditSettings makeZoneEditSettings(const SampleMapZoneState& z, bool allowLoopPoints)
 {
     SampleEditSettings es;
     es.sampleStartRatio = z.sampleStartRatio;
     es.sampleEndRatio = z.sampleEndRatio;
-    es.loopInRatio = z.loopInRatio;
-    es.loopOutRatio = z.loopOutRatio;
-    es.loopCrossfadeMs = z.loopCrossfadeMs;
+    if (allowLoopPoints)
+    {
+        es.loopInRatio = z.loopInRatio;
+        es.loopOutRatio = z.loopOutRatio;
+        es.loopCrossfadeMs = z.loopCrossfadeMs;
+        es.loopMarkersSet = z.loopMarkersSet;
+        es.isLooping = z.isLooping;
+    }
     es.fadeInMs = z.fadeInMs;
     es.fadeOutMs = z.fadeOutMs;
     es.fadeInCurveType = z.fadeInCurveType;
     es.fadeOutCurveType = z.fadeOutCurveType;
-    es.loopMarkersSet = z.loopMarkersSet;
-    es.isLooping = z.isLooping;
     return es;
 }
 } // namespace
@@ -89,9 +92,11 @@ void OpenWavAudioProcessor::setSampleMapState(const SampleMapState& s)
             activeSlot.midiChannel = juce::jlimit(0, 16, s.midiChannel);
             activeSlot.outputBus = juce::jlimit(0, AudioEngine::MaxOutputBuses - 1, s.outputBus);
             activeSlot.triggerOnNoteOff = s.triggerOnNoteOff;
+            activeSlot.useLoopPoints = s.useLoopPoints;
             activeSlot.sampleMap.midiChannel = activeSlot.midiChannel;
             activeSlot.sampleMap.outputBus = activeSlot.outputBus;
             activeSlot.sampleMap.triggerOnNoteOff = activeSlot.triggerOnNoteOff;
+            activeSlot.sampleMap.useLoopPoints = activeSlot.useLoopPoints;
         }
         noteRoundRobinCounters.clear();
         lastRandomZoneIndex.clear();
@@ -126,6 +131,7 @@ void OpenWavAudioProcessor::setSamplerRackState(const SamplerRackState& r, bool 
             sampleMapState.midiChannel = juce::jlimit(0, 16, r.slots[static_cast<size_t>(activeIdx)].midiChannel);
             sampleMapState.outputBus = juce::jlimit(0, AudioEngine::MaxOutputBuses - 1, r.slots[static_cast<size_t>(activeIdx)].outputBus);
             sampleMapState.triggerOnNoteOff = r.slots[static_cast<size_t>(activeIdx)].triggerOnNoteOff;
+            sampleMapState.useLoopPoints = r.slots[static_cast<size_t>(activeIdx)].useLoopPoints;
             fullPluginState.sampleMap = sampleMapState;
         }
         rackNoteRoundRobinCounters.clear();
@@ -369,13 +375,14 @@ bool OpenWavAudioProcessor::triggerSingleRackSlotNoteOn(int slotIndex, const Sam
             const float combinedGainDb = chosenZone->gainDb + slot.gainDb;
             const int adjustedRoot = chosenZone->rootNote - (mappedNote - midiNoteNumber);
 
-            const SampleEditSettings zoneEdit = makeZoneEditSettings(*chosenZone);
+            const bool allowLoopPts = slot.useLoopPoints;
+            const SampleEditSettings zoneEdit = makeZoneEditSettings(*chosenZone, allowLoopPts);
             audioEngine.playZoneVoice(fileToLoad, midiNoteNumber, adjustedRoot, chosenZone->fineTuneCents,
                                       combinedGainDb, effectiveVelocity,
                                       chosenZone->attackMs / 1000.0f, chosenZone->decayMs / 1000.0f,
                                       chosenZone->sustainLevel, chosenZone->releaseMs / 1000.0f,
                                       isInternalMidiFile ? false : map.oneShotEnabled,
-                                      chosenZone->isLooping || (!isInternalMidiFile && map.loopingEnabled),
+                                      (allowLoopPts && chosenZone->isLooping) || (!isInternalMidiFile && map.loopingEnabled),
                                       false, targetBus, slotIndex, slot.pan,
                                       &zoneEdit,
                                       map.pitchTrackingEnabled ? 1 : 0,
@@ -409,7 +416,7 @@ void OpenWavAudioProcessor::triggerSingleRackSlotNoteOff(int slotIndex, const Sa
             const float combinedGainDb = z.gainDb + slot.gainDb;
             const int adjustedRoot = z.rootNote - (mappedNote - midiNoteNumber);
 
-            const SampleEditSettings relEdit = makeZoneEditSettings(z);
+            const SampleEditSettings relEdit = makeZoneEditSettings(z, false);
             audioEngine.playZoneVoice(fileToLoad, midiNoteNumber, adjustedRoot, z.fineTuneCents,
                                       combinedGainDb, effectiveVelocity,
                                       z.attackMs / 1000.0f, z.decayMs / 1000.0f,
@@ -486,7 +493,7 @@ void OpenWavAudioProcessor::triggerSingleRackSlotNoteOff(int slotIndex, const Sa
                     const int targetBus = juce::jlimit(0, AudioEngine::MaxOutputBuses - 1, slot.outputBus);
                     const float combinedGainDb = chosenZone->gainDb + slot.gainDb;
                     const int adjustedRoot = chosenZone->rootNote - (mappedNote - midiNoteNumber);
-                    const SampleEditSettings zoneEdit = makeZoneEditSettings(*chosenZone);
+                    const SampleEditSettings zoneEdit = makeZoneEditSettings(*chosenZone, false);
 
                     audioEngine.playZoneVoice(fileToLoad, midiNoteNumber, adjustedRoot, chosenZone->fineTuneCents,
                                               combinedGainDb, effectiveVelocity,
@@ -854,11 +861,12 @@ void OpenWavAudioProcessor::triggerNoteOnInternal(int midiChannel, int midiNoteN
                     juce::File fileToLoad(chosenZone->filePath);
                     float effectiveVelocity = currentSampleMap.computeVelocityResponse(velocity, chosenZone->velocitySensitivity);
                     const int instrumentBus = juce::jlimit(0, AudioEngine::MaxOutputBuses - 1, currentSampleMap.outputBus);
-                    const SampleEditSettings zoneEdit = makeZoneEditSettings(*chosenZone);
+                    const bool allowLoopPts = currentSampleMap.useLoopPoints;
+                    const SampleEditSettings zoneEdit = makeZoneEditSettings(*chosenZone, allowLoopPts);
                     audioEngine.playZoneVoice(fileToLoad, midiNoteNumber, chosenZone->rootNote, chosenZone->fineTuneCents, chosenZone->gainDb, effectiveVelocity,
                                               chosenZone->attackMs / 1000.0f, chosenZone->decayMs / 1000.0f, chosenZone->sustainLevel, chosenZone->releaseMs / 1000.0f,
                                               isInternalMidiFile ? false : currentSampleMap.oneShotEnabled,
-                                              chosenZone->isLooping || (!isInternalMidiFile && currentSampleMap.loopingEnabled),
+                                              (allowLoopPts && chosenZone->isLooping) || (!isInternalMidiFile && currentSampleMap.loopingEnabled),
                                               true, instrumentBus, -1, 0.0f,
                                               &zoneEdit,
                                               currentSampleMap.pitchTrackingEnabled ? 1 : 0,
@@ -981,7 +989,7 @@ void OpenWavAudioProcessor::triggerNoteOffInternal(int midiChannel, int midiNote
                 juce::File fileToLoad(z.filePath);
                 float effectiveVelocity = currentSampleMap.computeVelocityResponse(relVel, z.velocitySensitivity);
                 const int instrumentBus = juce::jlimit(0, AudioEngine::MaxOutputBuses - 1, currentSampleMap.outputBus);
-                const SampleEditSettings relEdit = makeZoneEditSettings(z);
+                const SampleEditSettings relEdit = makeZoneEditSettings(z, false);
                 audioEngine.playZoneVoice(fileToLoad, midiNoteNumber, z.rootNote, z.fineTuneCents, z.gainDb, effectiveVelocity,
                                           z.attackMs / 1000.0f, z.decayMs / 1000.0f, z.sustainLevel, z.releaseMs / 1000.0f,
                                           true, false, true, instrumentBus, -1, 0.0f,
@@ -1002,7 +1010,7 @@ void OpenWavAudioProcessor::triggerNoteOffInternal(int midiChannel, int midiNote
                     juce::File fileToLoad(z.filePath);
                     float effectiveVelocity = currentSampleMap.computeVelocityResponse(relVel, z.velocitySensitivity);
                     const int instrumentBus = juce::jlimit(0, AudioEngine::MaxOutputBuses - 1, currentSampleMap.outputBus);
-                    const SampleEditSettings zoneEdit = makeZoneEditSettings(z);
+                    const SampleEditSettings zoneEdit = makeZoneEditSettings(z, false);
                     audioEngine.playZoneVoice(fileToLoad, midiNoteNumber, z.rootNote, z.fineTuneCents, z.gainDb, effectiveVelocity,
                                               z.attackMs / 1000.0f, z.decayMs / 1000.0f, z.sustainLevel, z.releaseMs / 1000.0f,
                                               true, false, true, instrumentBus, -1, 0.0f,

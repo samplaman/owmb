@@ -1114,6 +1114,7 @@ struct SampleMapState
     bool loopingEnabled { false };
     bool randomLoopPosition { false };
     bool triggerOnNoteOff { false };
+    bool useLoopPoints { false };
     int roundRobinMode { 0 }; // 0 = Cycle, 1 = Random, 2 = Off
     int midiChannel { 0 };    // 0 = Omni (All Channels)
     int outputBus { 0 };      // Per-instrument output track: 0 = Out 1-2 (Main) .. 7 = Out 15-16
@@ -1202,6 +1203,7 @@ struct SampleMapState
         obj->setProperty("loopingEnabled", loopingEnabled);
         obj->setProperty("randomLoopPosition", randomLoopPosition);
         obj->setProperty("triggerOnNoteOff", triggerOnNoteOff);
+        obj->setProperty("useLoopPoints", useLoopPoints);
         obj->setProperty("roundRobinMode", roundRobinMode);
         obj->setProperty("midiChannel", midiChannel);
         obj->setProperty("outputBus", outputBus);
@@ -1243,6 +1245,7 @@ struct SampleMapState
         if (obj->hasProperty("loopingEnabled")) s.loopingEnabled = static_cast<bool>(obj->getProperty("loopingEnabled"));
         if (obj->hasProperty("randomLoopPosition")) s.randomLoopPosition = static_cast<bool>(obj->getProperty("randomLoopPosition"));
         if (obj->hasProperty("triggerOnNoteOff")) s.triggerOnNoteOff = static_cast<bool>(obj->getProperty("triggerOnNoteOff"));
+        if (obj->hasProperty("useLoopPoints")) s.useLoopPoints = static_cast<bool>(obj->getProperty("useLoopPoints"));
         if (obj->hasProperty("roundRobinMode")) s.roundRobinMode = static_cast<int>(obj->getProperty("roundRobinMode"));
         if (obj->hasProperty("midiChannel")) s.midiChannel = static_cast<int>(obj->getProperty("midiChannel"));
         else s.midiChannel = 0;
@@ -1277,6 +1280,7 @@ struct SampleMapState
         xml->setAttribute("loopingEnabled", loopingEnabled ? 1 : 0);
         xml->setAttribute("randomLoopPosition", randomLoopPosition ? 1 : 0);
         xml->setAttribute("triggerOnNoteOff", triggerOnNoteOff ? 1 : 0);
+        xml->setAttribute("useLoopPoints", useLoopPoints ? 1 : 0);
         xml->setAttribute("roundRobinMode", roundRobinMode);
         xml->setAttribute("midiChannel", midiChannel);
         xml->setAttribute("outputBus", outputBus);
@@ -1319,6 +1323,7 @@ struct SampleMapState
         s.loopingEnabled = xml.getBoolAttribute("loopingEnabled", false);
         s.randomLoopPosition = xml.getBoolAttribute("randomLoopPosition", false);
         s.triggerOnNoteOff = xml.getBoolAttribute("triggerOnNoteOff", false);
+        s.useLoopPoints = xml.getBoolAttribute("useLoopPoints", false);
         s.roundRobinMode = xml.getIntAttribute("roundRobinMode", 0);
         s.midiChannel = xml.getIntAttribute("midiChannel", 0);
         s.outputBus = juce::jlimit(0, 7, xml.getIntAttribute("outputBus", 0));
@@ -1632,6 +1637,7 @@ struct SamplerRackSlotState
     bool muted { false };
     bool soloed { false };
     bool triggerOnNoteOff { false };
+    bool useLoopPoints { false };
     bool collapsed { false };
     int midiChannel { 0 };        // 0 = Omni, 1..16 = Ch 1..16
     int outputBus { 0 };          // Per-instrument output track: 0 = Out 1-2 (Main) .. 7 = Out 15-16
@@ -1650,6 +1656,7 @@ struct SamplerRackSlotState
         obj->setProperty("muted", muted);
         obj->setProperty("soloed", soloed);
         obj->setProperty("triggerOnNoteOff", triggerOnNoteOff);
+        obj->setProperty("useLoopPoints", useLoopPoints);
         obj->setProperty("collapsed", collapsed);
         obj->setProperty("midiChannel", midiChannel);
         obj->setProperty("outputBus", outputBus);
@@ -1674,6 +1681,7 @@ struct SamplerRackSlotState
         if (obj->hasProperty("muted")) s.muted = static_cast<bool>(obj->getProperty("muted"));
         if (obj->hasProperty("soloed")) s.soloed = static_cast<bool>(obj->getProperty("soloed"));
         if (obj->hasProperty("triggerOnNoteOff")) s.triggerOnNoteOff = static_cast<bool>(obj->getProperty("triggerOnNoteOff"));
+        if (obj->hasProperty("useLoopPoints")) s.useLoopPoints = static_cast<bool>(obj->getProperty("useLoopPoints"));
         if (obj->hasProperty("collapsed")) s.collapsed = static_cast<bool>(obj->getProperty("collapsed"));
         if (obj->hasProperty("midiChannel")) s.midiChannel = juce::jlimit(0, 16, static_cast<int>(obj->getProperty("midiChannel")));
         if (obj->hasProperty("outputBus")) s.outputBus = juce::jlimit(0, 7, static_cast<int>(obj->getProperty("outputBus")));

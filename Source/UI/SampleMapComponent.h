@@ -329,6 +329,7 @@ private:
     bool loopingSetting { false };
     bool randomLoopSetting { false };
     bool triggerOnNoteOffSetting { false };
+    bool useLoopPointsSetting { false };
 
     int midiChannelSetting { 0 };
     int instrumentOutputBus { 0 };

@@ -165,6 +165,19 @@ SamplerRackUnitComponent::SamplerRackUnitComponent(SamplerRackComponent& ownerRa
     };
     addAndMakeVisible(noteOffBtn);
 
+    loopPtsBtn.setClickingTogglesState(true);
+    loopPtsBtn.setTooltip("Loop Points: enable or disable embedded WAV/SFZ/zone loop points for this sampler (default: OFF)");
+    loopPtsBtn.setColour(juce::TextButton::buttonOnColourId, OpenWavLookAndFeel::accentCyan.withAlpha(0.75f));
+    loopPtsBtn.setColour(juce::TextButton::textColourOnId, juce::Colours::black);
+    loopPtsBtn.onClick = [this] {
+        if (isSyncing) return;
+        currentSlot.useLoopPoints = loopPtsBtn.getToggleState();
+        currentSlot.sampleMap.useLoopPoints = currentSlot.useLoopPoints;
+        owner.updateSlotState(slotIdx, currentSlot, false);
+        repaint();
+    };
+    addAndMakeVisible(loopPtsBtn);
+
     loadMapBtn.setTooltip("Load a .owmap, .samplemap, .xml, .sfz, or .zip instrument into this slot");
     loadMapBtn.onClick = [this] { owner.loadMapFileIntoSlot(slotIdx); };
     addAndMakeVisible(loadMapBtn);
@@ -340,6 +353,7 @@ void SamplerRackUnitComponent::syncFromSlot(const SamplerRackSlotState& slotStat
     muteBtn.setToggleState(currentSlot.muted, juce::dontSendNotification);
     soloBtn.setToggleState(currentSlot.soloed, juce::dontSendNotification);
     noteOffBtn.setToggleState(currentSlot.triggerOnNoteOff, juce::dontSendNotification);
+    loopPtsBtn.setToggleState(currentSlot.useLoopPoints, juce::dontSendNotification);
     editMapBtn.setToggleState(activeInEditor, juce::dontSendNotification);
 
     moveUpBtn.setEnabled(slotIdx > 0);
@@ -629,6 +643,8 @@ void SamplerRackUnitComponent::resized()
     muteBtn.setBounds(header.removeFromRight(26).reduced(0, 3));
     header.removeFromRight(4);
     noteOffBtn.setBounds(header.removeFromRight(42).reduced(0, 3));
+    header.removeFromRight(4);
+    loopPtsBtn.setBounds(header.removeFromRight(58).reduced(0, 3));
     header.removeFromRight(6);
 
     const int outW = juce::jlimit(100, 146, header.getWidth() / 3);
@@ -821,6 +837,7 @@ void SamplerRackComponent::setState(const SamplerRackState& state)
         sl.sampleMap.midiChannel = sl.midiChannel;
         sl.sampleMap.outputBus = sl.outputBus;
         sl.sampleMap.triggerOnNoteOff = sl.triggerOnNoteOff;
+        sl.sampleMap.useLoopPoints = sl.useLoopPoints;
     }
     if (rackState.slots.empty()
         || rackState.activeEditSlotIndex < 0
@@ -844,9 +861,11 @@ int SamplerRackComponent::foldSampleMapIntoRack(const SampleMapState& mapState, 
         sl.midiChannel = juce::jlimit(0, 16, mapState.midiChannel);
         sl.outputBus = juce::jlimit(0, AudioEngine::MaxOutputBuses - 1, mapState.outputBus);
         sl.triggerOnNoteOff = mapState.triggerOnNoteOff;
+        sl.useLoopPoints = mapState.useLoopPoints;
         sl.sampleMap.midiChannel = sl.midiChannel;
         sl.sampleMap.outputBus = sl.outputBus;
         sl.sampleMap.triggerOnNoteOff = sl.triggerOnNoteOff;
+        sl.sampleMap.useLoopPoints = sl.useLoopPoints;
         if (preferredName.isNotEmpty())
             sl.name = preferredName;
         else if (sl.name.startsWith("Sampler ") && !mapState.zones.empty())
@@ -864,12 +883,14 @@ int SamplerRackComponent::foldSampleMapIntoRack(const SampleMapState& mapState, 
         sl.midiChannel = juce::jlimit(0, 16, mapState.midiChannel);
         sl.outputBus = juce::jlimit(0, AudioEngine::MaxOutputBuses - 1, mapState.outputBus);
         sl.triggerOnNoteOff = mapState.triggerOnNoteOff;
+        sl.useLoopPoints = mapState.useLoopPoints;
         sl.collapsed = true;
         sl.accentHex = kSlotAccentPalette[foldedIdx % 8];
         sl.sampleMap = mapState;
         sl.sampleMap.midiChannel = sl.midiChannel;
         sl.sampleMap.outputBus = sl.outputBus;
         sl.sampleMap.triggerOnNoteOff = sl.triggerOnNoteOff;
+        sl.sampleMap.useLoopPoints = sl.useLoopPoints;
         rackState.slots.push_back(std::move(sl));
     }
 
@@ -911,9 +932,11 @@ void SamplerRackComponent::updateActiveSlotSampleMap(const SampleMapState& mapSt
     sl.midiChannel = juce::jlimit(0, 16, mapState.midiChannel);
     sl.outputBus = juce::jlimit(0, AudioEngine::MaxOutputBuses - 1, mapState.outputBus);
     sl.triggerOnNoteOff = mapState.triggerOnNoteOff;
+    sl.useLoopPoints = mapState.useLoopPoints;
     sl.sampleMap.midiChannel = sl.midiChannel;
     sl.sampleMap.outputBus = sl.outputBus;
     sl.sampleMap.triggerOnNoteOff = sl.triggerOnNoteOff;
+    sl.sampleMap.useLoopPoints = sl.useLoopPoints;
     if (mapState.instrument.bundledPresetPaths.size() > 1
         && mapState.instrument.instrumentName.isNotEmpty()
         && mapState.instrument.instrumentName != "Custom Instrument")
@@ -941,6 +964,7 @@ bool SamplerRackComponent::updateSlotSampleMapById(const juce::String& slotId, c
             sl.sampleMap.midiChannel = juce::jlimit(0, 16, sl.midiChannel);
             sl.sampleMap.outputBus = juce::jlimit(0, AudioEngine::MaxOutputBuses - 1, sl.outputBus);
             sl.sampleMap.triggerOnNoteOff = sl.triggerOnNoteOff;
+            sl.sampleMap.useLoopPoints = sl.useLoopPoints;
             for (auto& z : sl.sampleMap.zones)
                 z.outputBus = sl.sampleMap.outputBus;
 
@@ -972,10 +996,12 @@ void SamplerRackComponent::addEmptySlot(const SampleMapState& initialMap, const 
     sl.outputBus = (newIdx < AudioEngine::MaxOutputBuses) ? newIdx : 0;
     sl.accentHex = kSlotAccentPalette[newIdx % 8];
     sl.triggerOnNoteOff = initialMap.triggerOnNoteOff;
+    sl.useLoopPoints = initialMap.useLoopPoints;
     sl.sampleMap = initialMap;
     sl.sampleMap.midiChannel = sl.midiChannel;
     sl.sampleMap.outputBus = sl.outputBus;
     sl.sampleMap.triggerOnNoteOff = sl.triggerOnNoteOff;
+    sl.sampleMap.useLoopPoints = sl.useLoopPoints;
 
     rackState.slots.push_back(std::move(sl));
     // Keep activeEditSlotIndex untouched so adding a new independent sampler
@@ -1118,6 +1144,7 @@ void SamplerRackComponent::loadMapFileIntoSlot(int index)
                 parsed.midiChannel = sl.midiChannel;
                 parsed.outputBus = sl.outputBus;
                 parsed.triggerOnNoteOff = sl.triggerOnNoteOff;
+                parsed.useLoopPoints = sl.useLoopPoints;
                 sl.sampleMap = parsed;
                 sl.name = file.getFileNameWithoutExtension();
                 safeThis->audioProcessor.setSamplerRackState(safeThis->rackState, true);
@@ -1135,6 +1162,7 @@ void SamplerRackComponent::loadMapFileIntoSlot(int index)
             singleMap.midiChannel = sl.midiChannel;
             singleMap.outputBus = sl.outputBus;
             singleMap.triggerOnNoteOff = sl.triggerOnNoteOff;
+            singleMap.useLoopPoints = sl.useLoopPoints;
             SampleMapZoneState z;
             z.filePath = file.getFullPathName();
             z.sampleName = file.getFileName();
@@ -1188,6 +1216,7 @@ void SamplerRackComponent::switchSlotBundledPreset(int index, int presetIndex)
     parsed.midiChannel = sl.midiChannel;
     parsed.outputBus = sl.outputBus;
     parsed.triggerOnNoteOff = sl.triggerOnNoteOff;
+    parsed.useLoopPoints = sl.useLoopPoints;
     parsed.instrument.bundledPresetPaths = existingPaths;
     parsed.instrument.activeBundledPresetIndex = presetIndex;
 
@@ -1216,6 +1245,7 @@ void SamplerRackComponent::openSlotInSampleMapEditor(int index)
     sl.sampleMap.midiChannel = juce::jlimit(0, 16, sl.midiChannel);
     sl.sampleMap.outputBus = juce::jlimit(0, AudioEngine::MaxOutputBuses - 1, sl.outputBus);
     sl.sampleMap.triggerOnNoteOff = sl.triggerOnNoteOff;
+    sl.sampleMap.useLoopPoints = sl.useLoopPoints;
     rackState.activeEditSlotIndex = index;
     audioProcessor.setSamplerRackState(rackState, false);
     refreshUnits();
@@ -1264,6 +1294,7 @@ void SamplerRackComponent::updateSlotState(int index, const SamplerRackSlotState
     sl.sampleMap.midiChannel = sl.midiChannel;
     sl.sampleMap.outputBus = sl.outputBus;
     sl.sampleMap.triggerOnNoteOff = sl.triggerOnNoteOff;
+    sl.sampleMap.useLoopPoints = sl.useLoopPoints;
     audioProcessor.setSamplerRackState(rackState, false);
 
     if (rebuildLayout)

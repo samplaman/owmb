@@ -343,20 +343,23 @@ void VelocityCurveComponent::mouseExit(const juce::MouseEvent&)
 
 namespace
 {
-SampleEditSettings makeZoneEditSettings(const SampleMapZone& z)
+SampleEditSettings makeZoneEditSettings(const SampleMapZone& z, bool allowLoopPoints)
 {
     SampleEditSettings es;
     es.sampleStartRatio = z.sampleStartRatio;
     es.sampleEndRatio = z.sampleEndRatio;
-    es.loopInRatio = z.loopInRatio;
-    es.loopOutRatio = z.loopOutRatio;
-    es.loopCrossfadeMs = z.loopCrossfadeMs;
+    if (allowLoopPoints)
+    {
+        es.loopInRatio = z.loopInRatio;
+        es.loopOutRatio = z.loopOutRatio;
+        es.loopCrossfadeMs = z.loopCrossfadeMs;
+        es.loopMarkersSet = z.loopMarkersSet;
+        es.isLooping = z.isLooping;
+    }
     es.fadeInMs = z.fadeInMs;
     es.fadeOutMs = z.fadeOutMs;
     es.fadeInCurveType = z.fadeInCurveType;
     es.fadeOutCurveType = z.fadeOutCurveType;
-    es.loopMarkersSet = z.loopMarkersSet;
-    es.isLooping = z.isLooping;
     return es;
 }
 } // namespace
@@ -659,13 +662,14 @@ SampleMapComponent::SampleMapComponent(AudioEngine& engine)
         const int preservedMidiCh = midiChannelSetting;
         const int preservedOutputBus = instrumentOutputBus;
         const bool preservedTriggerOnNoteOff = triggerOnNoteOffSetting;
+        const bool preservedUseLoopPoints = useLoopPointsSetting;
         const juce::String targetLabel = (targetSlotIndex >= 0)
             ? ("Sampler #" + juce::String(targetSlotIndex + 1)
                + (activeRackSlotName.isNotEmpty() ? (": " + activeRackSlotName) : ""))
             : juce::String();
 
         AutoSamplerDialog::showAsync(this,
-            [safeThis, targetSlotId, preservedMidiCh, preservedOutputBus, preservedTriggerOnNoteOff](const SampleMapState& capturedState) {
+            [safeThis, targetSlotId, preservedMidiCh, preservedOutputBus, preservedTriggerOnNoteOff, preservedUseLoopPoints](const SampleMapState& capturedState) {
                 if (safeThis == nullptr)
                     return;
 
@@ -673,6 +677,7 @@ SampleMapComponent::SampleMapComponent(AudioEngine& engine)
                 scopedState.midiChannel = juce::jlimit(0, 16, preservedMidiCh);
                 scopedState.outputBus = juce::jlimit(0, AudioEngine::MaxOutputBuses - 1, preservedOutputBus);
                 scopedState.triggerOnNoteOff = preservedTriggerOnNoteOff;
+                scopedState.useLoopPoints = preservedUseLoopPoints;
                 for (auto& z : scopedState.zones)
                     z.outputBus = scopedState.outputBus;
 
@@ -2231,6 +2236,7 @@ void SampleMapComponent::clearSampleMapAndGui(bool notifyStateChanged)
     loopingSetting = false;
     randomLoopSetting = false;
     triggerOnNoteOffSetting = false;
+    useLoopPointsSetting = false;
 
     if (activeRackSlotIndex < 0)
     {
@@ -3360,6 +3366,7 @@ bool SampleMapComponent::switchBundledPreset(int presetIndex, const juce::File& 
     const int savedMidiCh = midiChannelSetting;
     const int savedOutBus = instrumentOutputBus;
     const bool savedNoteOff = triggerOnNoteOffSetting;
+    const bool savedUseLoopPoints = useLoopPointsSetting;
 
     SampleMapState parsedState;
     juce::String parseErr;
@@ -3372,6 +3379,7 @@ bool SampleMapComponent::switchBundledPreset(int presetIndex, const juce::File& 
     parsedState.midiChannel = savedMidiCh;
     parsedState.outputBus = savedOutBus;
     parsedState.triggerOnNoteOff = savedNoteOff;
+    parsedState.useLoopPoints = savedUseLoopPoints;
 
     if (existingPaths.size() > 1)
     {
@@ -4514,11 +4522,11 @@ void SampleMapComponent::triggerKeybedNote(int note, float velocity, int velInt)
                     loadedPrimary = true;
                 }
 
-                const SampleEditSettings zoneEdit = makeZoneEditSettings(z);
+                const SampleEditSettings zoneEdit = makeZoneEditSettings(z, useLoopPointsSetting);
                 audioEngine.playZoneVoice(fileToLoad, note, z.rootNote, z.fineTuneCents, z.gainDb, effectiveVelocity,
                                           z.attackMs / 1000.0f, z.decayMs / 1000.0f, z.sustainLevel, z.releaseMs / 1000.0f,
                                           oneShotSetting,
-                                          z.isLooping || loopingSetting,
+                                          (useLoopPointsSetting && z.isLooping) || loopingSetting,
                                           true, instrumentOutputBus, activeRackSlotIndex, 0.0f,
                                           &zoneEdit,
                                           pitchTrackingSetting ? 1 : 0,
@@ -4793,11 +4801,11 @@ void SampleMapComponent::mouseDown(const juce::MouseEvent& e)
                 if (fileToLoad.existsAsFile())
                 {
                     audioEngine.loadFile(fileToLoad, false, true);
-                    const SampleEditSettings zoneEdit = makeZoneEditSettings(activeZone);
+                    const SampleEditSettings zoneEdit = makeZoneEditSettings(activeZone, useLoopPointsSetting);
                     audioEngine.playZoneVoice(fileToLoad, activeZone.rootNote, activeZone.rootNote, activeZone.fineTuneCents, activeZone.gainDb, 0.8f,
                                               activeZone.attackMs / 1000.0f, activeZone.decayMs / 1000.0f, activeZone.sustainLevel, activeZone.releaseMs / 1000.0f,
                                               oneShotSetting,
-                                              activeZone.isLooping || loopingSetting,
+                                              (useLoopPointsSetting && activeZone.isLooping) || loopingSetting,
                                               true, instrumentOutputBus, activeRackSlotIndex, 0.0f,
                                               &zoneEdit,
                                               pitchTrackingSetting ? 1 : 0,
@@ -4955,7 +4963,7 @@ void SampleMapComponent::mouseDrag(const juce::MouseEvent& e)
                         if (fileToLoad.existsAsFile())
                         {
                             float effectiveVelocity = computeEffectiveVelocity(relVel, &z);
-                            const SampleEditSettings relEdit = makeZoneEditSettings(z);
+                            const SampleEditSettings relEdit = makeZoneEditSettings(z, false);
                             audioEngine.playZoneVoice(fileToLoad, auditionNote, z.rootNote, z.fineTuneCents, z.gainDb, effectiveVelocity,
                                                       z.attackMs / 1000.0f, z.decayMs / 1000.0f, z.sustainLevel, z.releaseMs / 1000.0f,
                                                       true, false, true, instrumentOutputBus, activeRackSlotIndex, 0.0f,
@@ -5119,7 +5127,7 @@ void SampleMapComponent::mouseUp(const juce::MouseEvent& /*e*/)
                 if (fileToLoad.existsAsFile())
                 {
                     float effectiveVelocity = computeEffectiveVelocity(relVel, &z);
-                    const SampleEditSettings relEdit = makeZoneEditSettings(z);
+                    const SampleEditSettings relEdit = makeZoneEditSettings(z, false);
                     audioEngine.playZoneVoice(fileToLoad, auditionNote, z.rootNote, z.fineTuneCents, z.gainDb, effectiveVelocity,
                                               z.attackMs / 1000.0f, z.decayMs / 1000.0f, z.sustainLevel, z.releaseMs / 1000.0f,
                                               true, false, true, instrumentOutputBus, activeRackSlotIndex, 0.0f,
@@ -5708,6 +5716,7 @@ SampleMapState SampleMapComponent::getState() const
     s.loopingEnabled = loopingSetting;
     s.randomLoopPosition = randomLoopSetting;
     s.triggerOnNoteOff = triggerOnNoteOffSetting;
+    s.useLoopPoints = useLoopPointsSetting;
     s.roundRobinMode = roundRobinMode;
     s.midiChannel = midiChannelSetting;
     s.outputBus = instrumentOutputBus;
@@ -5800,6 +5809,7 @@ void SampleMapComponent::setState(const SampleMapState& state)
     loopingSetting = state.loopingEnabled;
     randomLoopSetting = state.randomLoopPosition;
     triggerOnNoteOffSetting = state.triggerOnNoteOff;
+    useLoopPointsSetting = state.useLoopPoints;
 
     if (activeRackSlotIndex < 0)
     {
