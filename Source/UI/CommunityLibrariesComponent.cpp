@@ -71,7 +71,7 @@ bool directoryHasLoadableContent(const juce::File& dir)
 
     juce::Array<juce::File> files;
     dir.findChildFiles(files, juce::File::findFiles, true,
-                       "*.sfz;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml;*.wav;*.flac;*.aif;*.aiff;*.mp3;*.ogg;*.m4a;*.caf");
+                       "*.sfz;*.exs;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml;*.wav;*.flac;*.aif;*.aiff;*.mp3;*.ogg;*.m4a;*.caf");
     for (const auto& f : files)
     {
         const auto fn = f.getFileName();
@@ -2186,7 +2186,7 @@ void CommunityLibrariesComponent::downloadOrLoadLibrary(const juce::String& slug
         {
             // Direct single instrument or audio file
             juce::String targetFileName = safeSlug;
-            if (tempFile.hasFileExtension("sfz;dspreset;owmap;samplemap;xml;wav;flac;aif;aiff;mp3;ogg"))
+            if (tempFile.hasFileExtension("sfz;exs;dspreset;owmap;samplemap;xml;wav;flac;aif;aiff;mp3;ogg"))
                 targetFileName += tempFile.getFileExtension();
             else
                 targetFileName += detectAudioExtensionFromHeader(magic, static_cast<size_t>(std::max(0, magicRead)));

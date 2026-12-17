@@ -178,7 +178,7 @@ SamplerRackUnitComponent::SamplerRackUnitComponent(SamplerRackComponent& ownerRa
     };
     addAndMakeVisible(loopPtsBtn);
 
-    loadMapBtn.setTooltip("Load a .owmap, .samplemap, .xml, .sfz, or .zip instrument into this slot");
+    loadMapBtn.setTooltip("Load a .owmap, .samplemap, .xml, .dspreset, .exs, .sfz, or .zip instrument into this slot");
     loadMapBtn.onClick = [this] { owner.loadMapFileIntoSlot(slotIdx); };
     addAndMakeVisible(loadMapBtn);
 
@@ -564,7 +564,7 @@ void SamplerRackUnitComponent::paint(juce::Graphics& g)
         {
             g.setColour(OpenWavLookAndFeel::textSecondary);
             g.setFont(OpenWavLookAndFeel::getBodyFont(11.0f, false));
-            g.drawText("Empty Instrument - Click to Load (.owmap / .sfz / .zip) or click Edit Map",
+            g.drawText("Empty Instrument - Click to Load (.owmap / .sfz / .exs / .zip) or click Edit Map",
                        zoneArea.reduced(8.0f, 0.0f), juce::Justification::centred, true);
         }
         else
@@ -737,7 +737,7 @@ SamplerRackComponent::SamplerRackComponent(OpenWavAudioProcessor& processor, Aud
     addAndMakeVisible(addSamplerBtn);
 
     loadMapFilesBtn.setComponentID("iconOnlyBtn");
-    loadMapFilesBtn.setTooltip("Load one or more .owmap, .samplemap, .xml, .sfz, or .zip instruments into the Sampler Rack");
+    loadMapFilesBtn.setTooltip("Load one or more .owmap, .samplemap, .xml, .dspreset, .exs, .sfz, or .zip instruments into the Sampler Rack");
     loadMapFilesBtn.onClick = [this] { promptLoadMultipleMapFiles(); };
     addAndMakeVisible(loadMapFilesBtn);
 
@@ -1017,7 +1017,7 @@ bool SamplerRackComponent::createSlotFromFile(const juce::File& file)
     if (!file.existsAsFile() || static_cast<int>(rackState.slots.size()) >= AudioEngine::MaxSamplerRackSlots)
         return false;
 
-    if (file.hasFileExtension("owmap;samplemap;xml;dspreset;dslibrary;sfz;zip"))
+    if (file.hasFileExtension("owmap;samplemap;xml;dspreset;dslibrary;sfz;exs;zip"))
     {
         SampleMapState parsed;
         juce::String err;
@@ -1063,7 +1063,7 @@ void SamplerRackComponent::showAddSamplerMenu()
 {
     juce::PopupMenu m;
     m.addItem(1, "New Empty Sampler Instrument");
-    m.addItem(2, "Load SampleMap / SFZ / ZIP File...");
+    m.addItem(2, "Load SampleMap / DecentSampler / EXS24 / SFZ / ZIP File...");
     m.addItem(3, "Import Current Sample Map Editor");
     m.addItem(4, "Create Instrument from Loaded Audio File", audioEngine.getCurrentFile().existsAsFile());
 
@@ -1095,9 +1095,9 @@ void SamplerRackComponent::showAddSamplerMenu()
 void SamplerRackComponent::promptLoadMultipleMapFiles()
 {
     auto chooser = std::make_shared<juce::FileChooser>(
-        "Load Sample Map / DecentSampler / SFZ / ZIP Instruments into Sampler Rack",
+        "Load Sample Map / DecentSampler / EXS24 / SFZ / ZIP Instruments into Sampler Rack",
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
-        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.xml;*.sfz;*.zip;*.wav;*.flac;*.aiff;*.mp3");
+        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.exs;*.xml;*.sfz;*.zip;*.wav;*.flac;*.aiff;*.mp3");
 
     juce::Component::SafePointer<SamplerRackComponent> safeThis(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode
@@ -1116,9 +1116,9 @@ void SamplerRackComponent::loadMapFileIntoSlot(int index)
         return;
 
     auto chooser = std::make_shared<juce::FileChooser>(
-        "Load Sample Map / DecentSampler / SFZ / ZIP into Slot #" + juce::String(index + 1),
+        "Load Sample Map / DecentSampler / EXS24 / SFZ / ZIP into Slot #" + juce::String(index + 1),
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
-        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.xml;*.sfz;*.zip;*.wav;*.flac;*.aiff;*.mp3");
+        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.exs;*.xml;*.sfz;*.zip;*.wav;*.flac;*.aiff;*.mp3");
 
     juce::Component::SafePointer<SamplerRackComponent> safeThis(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -1129,7 +1129,7 @@ void SamplerRackComponent::loadMapFileIntoSlot(int index)
             return;
 
         auto& sl = safeThis->rackState.slots[static_cast<size_t>(index)];
-        if (file.hasFileExtension("owmap;samplemap;dspreset;dslibrary;xml;sfz;zip"))
+        if (file.hasFileExtension("owmap;samplemap;dspreset;dslibrary;exs;xml;sfz;zip"))
         {
             SampleMapState parsed;
             juce::String err;
@@ -1432,7 +1432,7 @@ bool SamplerRackComponent::isInterestedInFileDrag(const juce::StringArray& files
     for (const auto& f : files)
     {
         juce::File file(f);
-        if (file.hasFileExtension("owmap;samplemap;dspreset;dslibrary;xml;sfz;zip;wav;mp3;flac;aif;aiff;aifc;ogg;m4a;caf;aac"))
+        if (file.hasFileExtension("owmap;samplemap;dspreset;dslibrary;exs;xml;sfz;zip;wav;mp3;flac;aif;aiff;aifc;ogg;m4a;caf;aac"))
             return true;
     }
     return false;
@@ -1469,7 +1469,7 @@ void SamplerRackComponent::paint(juce::Graphics& g)
 void SamplerRackComponent::paintOverChildren(juce::Graphics& g)
 {
     if (isFileDragOver)
-        OpenWavLookAndFeel::drawDropOverlay(g, getLocalBounds(), "Drop SampleMap (.owmap / .sfz / .zip) or Audio Files to Add Instrument");
+        OpenWavLookAndFeel::drawDropOverlay(g, getLocalBounds(), "Drop SampleMap (.owmap / .sfz / .exs / .zip) or Audio Files to Add Instrument");
 }
 
 void SamplerRackComponent::resized()
@@ -1582,7 +1582,7 @@ void SamplerRackComponent::drawEmptyRackPlaceholder(juce::Graphics& g, const juc
 
     g.setColour(OpenWavLookAndFeel::textSecondary);
     g.setFont(OpenWavLookAndFeel::getBodyFont(12.5f, false));
-    g.drawFittedText("Click '+ Add Sampler', drop .owmap / .sfz / .zip instruments here, or click 'Fold to Rack' inside the Sample Map Editor.",
+    g.drawFittedText("Click '+ Add Sampler', drop .owmap / .sfz / .exs / .zip instruments here, or click 'Fold to Rack' inside the Sample Map Editor.",
                      box.removeFromTop(46).reduced(24.0f, 0.0f).toNearestInt(),
                      juce::Justification::centred, 2);
 

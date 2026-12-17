@@ -118,6 +118,7 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
       { "ACTION", "Export Sample Map as .mid", "Export mapped zones as MIDI pattern", "", [this] { sampleMapComponent.exportZonesAsMidiPattern(); } },
       { "ACTION", "Export DecentSampler (.dspreset)", "Export Sample Map + RR groups as .dspreset", "", [this] { sampleMapComponent.exportDecentSamplerPreset(); } },
       { "ACTION", "Export DecentSampler (.dslibrary)", "Package Sample Map + Samples as .dslibrary", "", [this] { sampleMapComponent.exportDecentSamplerLibrary(); } },
+      { "ACTION", "Export Logic EXS24 (.exs)", "Export Sample Map + RR groups as Logic EXS24 .exs", "", [this] { sampleMapComponent.exportExs24Preset(); } },
       { "ACTION", "Add WaveScript DSP Module", "Insert a live user-coded DSP module into Effects Rack", "", [this] {
             audioProcessor.getAudioEngine().getPerformanceRack().addEffect(PerformanceEffectType::ScriptDSP);
             performanceComponent.refreshRack();

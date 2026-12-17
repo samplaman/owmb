@@ -166,6 +166,7 @@ public:
     void showExportBundleMenu();
     void exportDecentSamplerPreset();
     void exportDecentSamplerLibrary();
+    void exportExs24Preset();
     void loadSampleMapFromFile();
     void loadSampleMapFromUrlDialog();
     void downloadAndImportInstrument(const juce::String& urlOrRepo);

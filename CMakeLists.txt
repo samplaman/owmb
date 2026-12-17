@@ -116,6 +116,8 @@ target_sources(OpenWav PRIVATE
     Source/Models/SfzParser.cpp
     Source/Models/DecentSamplerFormat.h
     Source/Models/DecentSamplerFormat.cpp
+    Source/Models/Exs24Format.h
+    Source/Models/Exs24Format.cpp
     Source/Database/TagDatabaseManager.h
     Source/Database/TagDatabaseManager.cpp
     Source/Scanner/LibraryScanner.h

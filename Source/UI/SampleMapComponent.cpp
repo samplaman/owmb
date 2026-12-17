@@ -4,6 +4,7 @@
 #include "ShortcutManager.h"
 #include "../Models/SfzParser.h"
 #include "../Models/DecentSamplerFormat.h"
+#include "../Models/Exs24Format.h"
 #include "AutoSamplerDialog.h"
 #include "ToastOverlay.h"
 #include <algorithm>
@@ -509,19 +510,19 @@ SampleMapComponent::SampleMapComponent(AudioEngine& engine)
     addAndMakeVisible(clearMapButton);
     clearMapButton.addListener(this);
 
-    setupIconBtn(saveMapButton, "Save Sample Map (.owmap / .xml) or Export DecentSampler (.dspreset / .dslibrary)");
+    setupIconBtn(saveMapButton, "Save Sample Map (.owmap / .xml) or Export DecentSampler / Logic EXS24 (.exs)");
     addAndMakeVisible(saveMapButton);
     saveMapButton.addListener(this);
 
-    setupIconBtn(loadMapButton, "Load Sample Map / DecentSampler (.dspreset, .dslibrary) / SFZ / ZIP");
+    setupIconBtn(loadMapButton, "Load Sample Map / DecentSampler (.dspreset, .dslibrary) / Logic EXS24 (.exs) / SFZ / ZIP");
     addAndMakeVisible(loadMapButton);
     loadMapButton.addListener(this);
 
-    setupIconBtn(urlImportButton, "Download Instrument / DecentSampler / SFZ / ZIP from URL or GitHub Repo (owner/repo)");
+    setupIconBtn(urlImportButton, "Download Instrument / DecentSampler / EXS24 / SFZ / ZIP from URL or GitHub Repo (owner/repo)");
     addAndMakeVisible(urlImportButton);
     urlImportButton.addListener(this);
 
-    setupIconBtn(exportZipButton, "Export Sample Map & Audio Bundle (.zip Universal Bundle or DecentSampler .dslibrary)");
+    setupIconBtn(exportZipButton, "Export Sample Map & Audio Bundle (.zip, DecentSampler .dslibrary, or Logic EXS24 .exs)");
     addAndMakeVisible(exportZipButton);
     exportZipButton.addListener(this);
 
@@ -1518,7 +1519,7 @@ bool SampleMapComponent::isInterestedInFileDrag(const juce::StringArray& files)
             file.hasFileExtension("xml") ||
             file.hasFileExtension("samplemap") || file.hasFileExtension("owmap") ||
             file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary") ||
-            file.hasFileExtension("sfz") || file.hasFileExtension("zip"))
+            file.hasFileExtension("sfz") || file.hasFileExtension("exs") || file.hasFileExtension("zip"))
             return true;
     }
     return false;
@@ -1548,7 +1549,7 @@ void SampleMapComponent::filesDropped(const juce::StringArray& files, int /*x*/,
         {
             if (file.hasFileExtension("xml") || file.hasFileExtension("samplemap") || file.hasFileExtension("owmap")
                 || file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary")
-                || file.hasFileExtension("sfz") || file.hasFileExtension("zip"))
+                || file.hasFileExtension("sfz") || file.hasFileExtension("exs") || file.hasFileExtension("zip"))
             {
                 if (loadSampleMapFile(file))
                 {
@@ -1593,7 +1594,7 @@ void SampleMapComponent::itemDropped(const juce::DragAndDropTarget::SourceDetail
         {
             if (file.hasFileExtension("xml") || file.hasFileExtension("samplemap") || file.hasFileExtension("owmap")
                 || file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary")
-                || file.hasFileExtension("sfz") || file.hasFileExtension("zip"))
+                || file.hasFileExtension("sfz") || file.hasFileExtension("exs") || file.hasFileExtension("zip"))
             {
                 if (loadSampleMapFile(file))
                 {
@@ -2440,12 +2441,14 @@ void SampleMapComponent::showSaveMapMenu()
     m.addSeparator();
     m.addItem(2, "Export DecentSampler Preset (.dspreset + Samples/)...", !zones.empty());
     m.addItem(3, "Export DecentSampler Library Package (.dslibrary)...", !zones.empty());
+    m.addItem(4, "Export Logic EXS24 Instrument (.exs + Samples/)...", !zones.empty());
 
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&saveMapButton),
         [this](int res) {
             if (res == 1) saveSampleMapToFile();
             else if (res == 2) exportDecentSamplerPreset();
             else if (res == 3) exportDecentSamplerLibrary();
+            else if (res == 4) exportExs24Preset();
         });
 }
 
@@ -2456,12 +2459,14 @@ void SampleMapComponent::showExportBundleMenu()
     m.addItem(1, "Export Universal .zip Bundle (OWMB + DecentSampler .dspreset + Samples/)...", !zones.empty());
     m.addItem(2, "Export DecentSampler Library Package (.dslibrary)...", !zones.empty());
     m.addItem(3, "Export DecentSampler Folder Preset (.dspreset + Samples/)...", !zones.empty());
+    m.addItem(4, "Export Logic EXS24 Instrument (.exs + Samples/)...", !zones.empty());
 
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&exportZipButton),
         [this](int res) {
             if (res == 1) exportSampleMapToZip();
             else if (res == 2) exportDecentSamplerLibrary();
             else if (res == 3) exportDecentSamplerPreset();
+            else if (res == 4) exportExs24Preset();
         });
 }
 
@@ -2591,12 +2596,75 @@ void SampleMapComponent::exportDecentSamplerLibrary()
     });
 }
 
+void SampleMapComponent::exportExs24Preset()
+{
+    if (zones.empty())
+    {
+        ToastOverlay::show("No zones mapped to export as .exs", true);
+        return;
+    }
+
+    juce::String defaultBase = "MyInstrument";
+    if (activeRackSlotName.isNotEmpty())
+        defaultBase = juce::File::createLegalFileName(activeRackSlotName);
+    else if (instrumentView.getState().instrumentName.isNotEmpty()
+             && instrumentView.getState().instrumentName != "Custom Instrument")
+        defaultBase = juce::File::createLegalFileName(instrumentView.getState().instrumentName);
+    else if (zones[0].sampleName.isNotEmpty())
+        defaultBase = juce::File::createLegalFileName(juce::File(zones[0].sampleName).getFileNameWithoutExtension());
+    if (defaultBase.isEmpty())
+        defaultBase = "MyInstrument";
+
+    auto chooser = std::make_shared<juce::FileChooser>(
+        "Export Logic EXS24 Instrument (.exs + Samples/)",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(defaultBase + ".exs"),
+        "*.exs");
+
+    juce::Component::SafePointer<SampleMapComponent> safeThis(this);
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode
+                             | juce::FileBrowserComponent::canSelectFiles
+                             | juce::FileBrowserComponent::warnAboutOverwriting,
+                         [safeThis, chooser](const juce::FileChooser& fc) {
+        if (safeThis == nullptr) return;
+        auto target = fc.getResult();
+        if (target == juce::File()) return;
+        if (!target.hasFileExtension("exs"))
+            target = target.withFileExtension("exs");
+
+        auto capturedState = safeThis->getState();
+        AudioEngine* enginePtr = &safeThis->audioEngine;
+        ToastOverlay::show("Exporting Logic EXS24 .exs & WAV samples...");
+
+        juce::Thread::launch([target, capturedState, enginePtr]() mutable {
+            juce::String err;
+            const bool ok = Exs24Format::exportPresetWithSamples(capturedState, target, enginePtr, err);
+            const int zoneCount = static_cast<int>(capturedState.zones.size());
+            juce::MessageManager::callAsync([ok, target, zoneCount, err] {
+                if (ok)
+                {
+                    ToastOverlay::show("Exported EXS24 instrument: " + target.getFileName());
+                    juce::AlertWindow::showMessageBoxAsync(
+                        juce::AlertWindow::InfoIcon,
+                        "EXS24 Export Complete",
+                        "Successfully exported " + juce::String(zoneCount)
+                            + " zone(s) (with key/velocity ranges, Round-Robin groups, tuning, loops, and ADSR) to:\n"
+                            + target.getFullPathName());
+                }
+                else
+                {
+                    ToastOverlay::show("EXS24 export failed: " + err, true);
+                }
+            });
+        });
+    });
+}
+
 void SampleMapComponent::saveSampleMapToFile()
 {
     auto chooser = std::make_shared<juce::FileChooser>(
         "Save Sample Map",
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("MySampleMap.owmap"),
-        "*.owmap;*.samplemap;*.xml;*.dspreset;*.dslibrary");
+        "*.owmap;*.samplemap;*.xml;*.dspreset;*.dslibrary;*.exs");
 
     chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
                          [this, chooser](const juce::FileChooser& fc) {
@@ -2626,6 +2694,15 @@ void SampleMapComponent::saveSampleMapToFile()
                 ToastOverlay::show("Export failed: " + err, true);
             return;
         }
+        if (result.hasFileExtension("exs"))
+        {
+            juce::String err;
+            if (Exs24Format::exportPresetWithSamples(currentState, result, &audioEngine, err))
+                ToastOverlay::show("Exported EXS24 instrument: " + result.getFileName());
+            else
+                ToastOverlay::show("EXS24 export failed: " + err, true);
+            return;
+        }
 
         currentState.saveToFile(result);
         ToastOverlay::show("Saved Sample Map: " + result.getFileName());
@@ -2635,9 +2712,9 @@ void SampleMapComponent::saveSampleMapToFile()
 void SampleMapComponent::loadSampleMapFromFile()
 {
     auto chooser = std::make_shared<juce::FileChooser>(
-        "Load Sample Map, DecentSampler Preset, or SFZ",
+        "Load Sample Map, DecentSampler, EXS24, or SFZ",
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
-        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.xml;*.sfz;*.zip");
+        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.exs;*.xml;*.sfz;*.zip");
 
     juce::Component::SafePointer<SampleMapComponent> safeThis(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -2707,7 +2784,7 @@ void SampleMapComponent::loadSampleMapFromUrlDialog()
     auto* aw = new juce::AlertWindow(
         "Download Instrument from URL / Repo",
         "Enter a direct instrument .zip URL (web, CDN, Dropbox, Google Drive, GitHub Releases),\n"
-        "a .sfz / .owmap / .samplemap / .xml URL, or a GitHub repo (owner/repo):",
+        "a .sfz / .exs / .owmap / .samplemap / .xml URL, or a GitHub repo (owner/repo):",
         juce::AlertWindow::NoIcon);
 
     auto saved = loadSavedRepos();
@@ -2801,6 +2878,7 @@ void SampleMapComponent::downloadAndImportInstrument(const juce::String& rawInpu
                                 || input.endsWithIgnoreCase(".dslibrary")
                                 || input.endsWithIgnoreCase(".dspreset")
                                 || input.endsWithIgnoreCase(".sfz")
+                                || input.endsWithIgnoreCase(".exs")
                                 || input.endsWithIgnoreCase(".owmap")
                                 || input.endsWithIgnoreCase(".samplemap")
                                 || input.endsWithIgnoreCase(".xml");
@@ -2909,7 +2987,7 @@ void SampleMapComponent::downloadAndImportInstrument(const juce::String& rawInpu
             }
 
             juce::Array<juce::File> instrumentFiles;
-            searchRoot.findChildFiles(instrumentFiles, juce::File::findFiles, true, "*.sfz;*.owmap;*.samplemap;*.xml");
+            searchRoot.findChildFiles(instrumentFiles, juce::File::findFiles, true, "*.sfz;*.exs;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml");
 
             // Filter out non-instrument XMLs like pom.xml if .sfz/.owmap/.samplemap exist
             juce::Array<juce::File> preferred;
@@ -3027,7 +3105,7 @@ void SampleMapComponent::downloadAndImportInstrument(const juce::String& rawInpu
                     zip.uncompressEntry(i, extractDir, true);
 
                 juce::Array<juce::File> instrumentFiles;
-                extractDir.findChildFiles(instrumentFiles, juce::File::findFiles, true, "*.sfz;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml");
+                extractDir.findChildFiles(instrumentFiles, juce::File::findFiles, true, "*.sfz;*.exs;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml");
                 juce::Array<juce::File> preferred;
                 for (const auto& f : instrumentFiles)
                 {
@@ -3118,6 +3196,11 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
         return SfzParser::parseFile(file, outState, outError);
     }
 
+    if (file.hasFileExtension("exs"))
+    {
+        return Exs24Format::parseFile(file, outState, outError);
+    }
+
     if (file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary"))
     {
         return DecentSamplerFormat::parseFile(file, outState, outError);
@@ -3189,10 +3272,11 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
             return true;
         }
 
-        // 2. Check .owmap / .samplemap / .sfz / valid SampleMap XML (ignoring DSInfo.xml & macOS resource forks)
+        // 2. Check .owmap / .samplemap / .sfz / .exs / valid SampleMap XML (ignoring DSInfo.xml & macOS resource forks)
         juce::Array<juce::File> candidateFiles;
-        importBaseDir.findChildFiles(candidateFiles, juce::File::findFiles, true, "*.owmap;*.samplemap;*.sfz;*.xml");
+        importBaseDir.findChildFiles(candidateFiles, juce::File::findFiles, true, "*.owmap;*.samplemap;*.sfz;*.exs;*.xml");
         juce::Array<juce::File> sfzPresets;
+        juce::Array<juce::File> exsPresets;
         juce::File chosenFile;
 
         for (const auto& cf : candidateFiles)
@@ -3202,6 +3286,8 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
 
             if (cf.hasFileExtension("sfz"))
                 sfzPresets.add(cf);
+            else if (cf.hasFileExtension("exs"))
+                exsPresets.add(cf);
 
             if (cf.hasFileExtension("owmap") || cf.hasFileExtension("samplemap") || cf.getFileName().equalsIgnoreCase("SampleMap.xml"))
             {
@@ -3213,9 +3299,14 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
         std::sort(sfzPresets.begin(), sfzPresets.end(), [](const juce::File& a, const juce::File& b) {
             return a.getFileNameWithoutExtension().compareNatural(b.getFileNameWithoutExtension()) < 0;
         });
+        std::sort(exsPresets.begin(), exsPresets.end(), [](const juce::File& a, const juce::File& b) {
+            return a.getFileNameWithoutExtension().compareNatural(b.getFileNameWithoutExtension()) < 0;
+        });
 
         if (chosenFile == juce::File() && !sfzPresets.isEmpty())
             chosenFile = sfzPresets.getFirst();
+        if (chosenFile == juce::File() && !exsPresets.isEmpty())
+            chosenFile = exsPresets.getFirst();
 
         if (chosenFile == juce::File())
         {
@@ -3234,7 +3325,7 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
 
         if (chosenFile == juce::File())
         {
-            outError = "No SampleMap, DecentSampler preset, or SFZ found in ZIP archive.";
+            outError = "No SampleMap, DecentSampler preset, EXS24 (.exs), or SFZ found in ZIP archive.";
             return false;
         }
 
@@ -3249,6 +3340,17 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
             {
                 outState.instrument.bundledPresetPaths.add(sfzPresets[i].getFullPathName());
                 if (sfzPresets[i] == chosenFile)
+                    outState.instrument.activeBundledPresetIndex = i;
+            }
+        }
+        else if (chosenFile.hasFileExtension("exs") && exsPresets.size() > 1)
+        {
+            outState.instrument.bundledPresetPaths.clear();
+            outState.instrument.activeBundledPresetIndex = 0;
+            for (int i = 0; i < exsPresets.size(); ++i)
+            {
+                outState.instrument.bundledPresetPaths.add(exsPresets[i].getFullPathName());
+                if (exsPresets[i] == chosenFile)
                     outState.instrument.activeBundledPresetIndex = i;
             }
         }
@@ -3559,11 +3661,12 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
         }
     }
 
-    // 2. OWMB .owmap / .samplemap / .sfz / SampleMap XML
+    // 2. OWMB .owmap / .samplemap / .sfz / .exs / SampleMap XML
     juce::Array<juce::File> candidateFiles;
-    dir.findChildFiles(candidateFiles, juce::File::findFiles, true, "*.owmap;*.samplemap;*.sfz;*.xml");
+    dir.findChildFiles(candidateFiles, juce::File::findFiles, true, "*.owmap;*.samplemap;*.sfz;*.exs;*.xml");
 
     juce::Array<juce::File> sfzPresets;
+    juce::Array<juce::File> exsPresets;
     juce::File chosenFile;
 
     for (const auto& cf : candidateFiles)
@@ -3573,6 +3676,8 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
 
         if (cf.hasFileExtension("sfz"))
             sfzPresets.add(cf);
+        else if (cf.hasFileExtension("exs"))
+            exsPresets.add(cf);
 
         if (cf.hasFileExtension("owmap") || cf.hasFileExtension("samplemap") || cf.getFileName().equalsIgnoreCase("SampleMap.xml"))
         {
@@ -3584,9 +3689,14 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
     std::sort(sfzPresets.begin(), sfzPresets.end(), [](const juce::File& a, const juce::File& b) {
         return a.getFileNameWithoutExtension().compareNatural(b.getFileNameWithoutExtension()) < 0;
     });
+    std::sort(exsPresets.begin(), exsPresets.end(), [](const juce::File& a, const juce::File& b) {
+        return a.getFileNameWithoutExtension().compareNatural(b.getFileNameWithoutExtension()) < 0;
+    });
 
     if (chosenFile == juce::File() && !sfzPresets.isEmpty())
         chosenFile = sfzPresets.getFirst();
+    if (chosenFile == juce::File() && !exsPresets.isEmpty())
+        chosenFile = exsPresets.getFirst();
 
     if (chosenFile == juce::File())
     {
@@ -3618,6 +3728,17 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
                         outState.instrument.activeBundledPresetIndex = i;
                 }
             }
+            else if (chosenFile.hasFileExtension("exs") && exsPresets.size() > 1)
+            {
+                outState.instrument.bundledPresetPaths.clear();
+                outState.instrument.activeBundledPresetIndex = 0;
+                for (int i = 0; i < exsPresets.size(); ++i)
+                {
+                    outState.instrument.bundledPresetPaths.add(exsPresets[i].getFullPathName());
+                    if (exsPresets[i] == chosenFile)
+                        outState.instrument.activeBundledPresetIndex = i;
+                }
+            }
             outSummary = chosenFile.getFileName() + " (" + juce::String(outState.zones.size()) + " zones)";
             return true;
         }
@@ -3636,7 +3757,7 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
 
     if (audioFiles.isEmpty())
     {
-        outError = "No instrument preset (.sfz, .owmap, .dspreset) or audio samples found in library.";
+        outError = "No instrument preset (.sfz, .exs, .owmap, .dspreset) or audio samples found in library.";
         return false;
     }
 
@@ -3851,7 +3972,7 @@ bool SampleMapComponent::loadSampleMapFile(const juce::File& file)
     juce::String parseErr;
     if (!parseSampleMapFromFile(file, parsedState, parseErr))
     {
-        if (file.hasFileExtension("sfz") || file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary"))
+        if (file.hasFileExtension("sfz") || file.hasFileExtension("exs") || file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary"))
         {
             juce::AlertWindow::showMessageBoxAsync(
                 juce::AlertWindow::WarningIcon,
@@ -4704,6 +4825,7 @@ void SampleMapComponent::mouseDown(const juce::MouseEvent& e)
                     menu.addItem(5, "Export Zones as .mid Pattern...");
                     menu.addItem(6, "Export DecentSampler Preset (.dspreset)...");
                     menu.addItem(7, "Export DecentSampler Library (.dslibrary)...");
+                    menu.addItem(8, "Export Logic EXS24 Instrument (.exs)...");
                     menu.addSeparator();
                     menu.addItem(4, "Reveal in Finder");
 
@@ -4731,6 +4853,10 @@ void SampleMapComponent::mouseDown(const juce::MouseEvent& e)
                         else if (result == 7)
                         {
                             exportDecentSamplerLibrary();
+                        }
+                        else if (result == 8)
+                        {
+                            exportExs24Preset();
                         }
                         else if (result == 4)
                         {
