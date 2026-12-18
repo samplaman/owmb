@@ -432,6 +432,7 @@ void AudioEngine::drainCommandsOnAudioThread()
                     if ((!slot.isZoneVoice || slot.matchesEditorSample) && !slot.isMetronome)
                     {
                         slot.loopCrossfadeMs = cmd.doubleVal1;
+                        slot.cachedLoopCorr = -2.0f;
                     }
                 }
                 break;
@@ -518,6 +519,10 @@ void AudioEngine::drainCommandsOnAudioThread()
                         || (!slot.isOneShot && hasCustomLoopPoints);
                     slot.activeLoopStartSample = -1;
                     slot.nextLoopStartSample = -1;
+                    slot.cachedLoopCorr = -2.0f;
+                    slot.cachedXfadeStart = -1;
+                    slot.cachedXfadeEnd = -1;
+                    slot.cachedXfadeLen = -1;
                     slot.rngState = static_cast<uint32_t>(slot.startOrder * 2654435761u)
                                   ^ static_cast<uint32_t>((cmd.intVal1 + 17) * 2246822519u)
                                   ^ 0x9E3779B9u;
@@ -702,6 +707,10 @@ void AudioEngine::startPlaybackInternal(double startRatio)
     slot.loopOutRatio = loopOutRatioAtomic.load(std::memory_order_relaxed);
     slot.activeLoopStartSample = -1;
     slot.nextLoopStartSample = -1;
+    slot.cachedLoopCorr = -2.0f;
+    slot.cachedXfadeStart = -1;
+    slot.cachedXfadeEnd = -1;
+    slot.cachedXfadeLen = -1;
     slot.rngState = static_cast<uint32_t>(slot.startOrder * 2654435761u) ^ 0xA5A5F00Du;
     if (slot.rngState == 0) slot.rngState = 0x6D2B79F5u;
     slot.loopCrossfadeMs = loopCrossfadeMsAtomic.load(std::memory_order_relaxed);
@@ -1079,28 +1088,80 @@ void AudioEngine::processNextAudioBlock(juce::AudioBuffer<float>& outputBuffer,
             slot.nextLoopStartSample = -1;
         }
 
-        // Loop crossfade length (preserves exact loopCrossfadeMs; ensures click-free 15ms minimum when randomizing unlabeled loops)
+        // Loop crossfade length & mode:
+        // Prefer phase-locked pre-loop crossfading (blending [loopEnd - xfade .. loopEnd] with
+        // [loopStart - xfade .. loopStart] and wrapping cleanly to loopStart) whenever pre-loop
+        // lead-in audio exists so loop length and waveform phase stay 100% intact (no comb-filtering
+        // or timbre jump on SF2 / sustained sampler loops).
+        double bufSr = (slot.bufferSampleRate > 0.0) ? slot.bufferSampleRate : 44100.0;
         int xfadeLen = 0;
+        bool usePreLoopXfade = false;
         if (slot.isLooping && loopLen >= 64)
         {
-            double sr = engineSampleRateAtomic.load(std::memory_order_relaxed);
-            if (sr <= 0.0) sr = 44100.0;
-            int desiredXfade = static_cast<int>((slot.loopCrossfadeMs / 1000.0) * sr);
+            int desiredXfade = static_cast<int>((slot.loopCrossfadeMs / 1000.0) * bufSr);
             if (desiredXfade == 0)
             {
                 if (randLoop)
-                    desiredXfade = static_cast<int>(0.015 * sr);
+                    desiredXfade = static_cast<int>(0.015 * bufSr);
                 else if (slot.isZoneVoice && !slot.matchesEditorSample)
-                    desiredXfade = static_cast<int>(0.005 * sr);
+                    desiredXfade = static_cast<int>(0.005 * bufSr);
             }
-            xfadeLen = std::min(desiredXfade, loopLen / 2);
+
+            const int availablePreRoll = std::max(0, loopStartSample - startSample);
+            if (!randLoop && availablePreRoll >= 16 && desiredXfade > 0)
+            {
+                usePreLoopXfade = true;
+                xfadeLen = std::min(desiredXfade, std::min(loopLen / 2, availablePreRoll));
+            }
+            else
+            {
+                xfadeLen = std::min(desiredXfade, loopLen / 2);
+            }
+        }
+
+        // Compute/cache normalized waveform correlation across the crossfade window once per voice
+        // so crossfade weights maintain exact 0 dB loudness for both phase-locked tonal loops (r ~ 1)
+        // and evolving/uncorrelated pad or string loops (r ~ 0).
+        float xfadeCorr = 0.0f;
+        if (slot.isLooping && xfadeLen > 0)
+        {
+            if (slot.cachedLoopCorr < -1.5f
+                || slot.cachedXfadeStart != loopStartSample
+                || slot.cachedXfadeEnd != loopEndSample
+                || slot.cachedXfadeLen != xfadeLen)
+            {
+                const int outBase = std::max(0, loopEndSample - xfadeLen);
+                const int inBase = usePreLoopXfade
+                    ? std::max(0, loopStartSample - xfadeLen)
+                    : std::max(0, (randLoop ? nextPassLoopStart : loopStartSample));
+                const int probeSteps = std::min(64, xfadeLen);
+                double dotAB = 0.0, energyA = 0.0, energyB = 0.0;
+                for (int p = 0; p < probeSteps; ++p)
+                {
+                    const int k = (probeSteps > 1) ? ((p * (xfadeLen - 1)) / (probeSteps - 1)) : 0;
+                    const int idxA = juce::jlimit(0, voiceLength - 1, outBase + k);
+                    const int idxB = juce::jlimit(0, voiceLength - 1, inBase + k);
+                    const double sa = static_cast<double>(voiceBuf.getSample(0, idxA));
+                    const double sb = static_cast<double>(voiceBuf.getSample(0, idxB));
+                    dotAB += sa * sb;
+                    energyA += sa * sa;
+                    energyB += sb * sb;
+                }
+                const double denom = std::sqrt(energyA * energyB);
+                slot.cachedLoopCorr = (denom > 1e-9)
+                    ? juce::jlimit(0.0f, 1.0f, static_cast<float>(dotAB / denom))
+                    : 0.5f;
+                slot.cachedXfadeStart = loopStartSample;
+                slot.cachedXfadeEnd = loopEndSample;
+                slot.cachedXfadeLen = xfadeLen;
+            }
+            xfadeCorr = slot.cachedLoopCorr;
         }
 
         if (pos < startSample) pos = startSample;
 
         bool hasAdsr = !slot.isMetronome;
 
-        double bufSr = (slot.bufferSampleRate > 0.0) ? slot.bufferSampleRate : 44100.0;
         int fadeInSamples = static_cast<int>((slot.fadeInMs / 1000.0) * bufSr);
         int fadeOutSamples = static_cast<int>((slot.fadeOutMs / 1000.0) * bufSr);
 
@@ -1147,7 +1208,9 @@ void AudioEngine::processNextAudioBlock(juce::AudioBuffer<float>& outputBuffer,
                             activeRandomLoopEndAtomic.store(static_cast<double>(loopEndSample) / static_cast<double>(voiceLength), std::memory_order_relaxed);
                         }
                     }
-                    pos = loopStartSample + xfadeLen + overshoot;
+                    pos = usePreLoopXfade
+                        ? (loopStartSample + overshoot)
+                        : (loopStartSample + xfadeLen + overshoot);
                     if (pos >= loopEndSample) pos = loopStartSample;
                 }
                 else
@@ -1183,12 +1246,18 @@ void AudioEngine::processNextAudioBlock(juce::AudioBuffer<float>& outputBuffer,
             if (slot.isLooping && xfadeLen > 0 && curPos >= (loopEndSample - xfadeLen))
             {
                 double delta = curPos - (loopEndSample - xfadeLen);
-                double t = juce::jlimit(0.0, 1.0, delta / static_cast<double>(xfadeLen));
-                float theta = static_cast<float>(t * juce::MathConstants<double>::halfPi);
-                float wOut = std::cos(theta);
-                float wIn = std::sin(theta);
+                float u = static_cast<float>(juce::jlimit(0.0, 1.0, delta / static_cast<double>(xfadeLen)));
+                float s = 0.5f - 0.5f * std::cos(u * juce::MathConstants<float>::pi);
+                float a = 1.0f - s;
+                float b = s;
+                float normInv = 1.0f / std::sqrt(std::max(1e-6f, a * a + b * b + 2.0f * xfadeCorr * a * b));
+                float wOut = a * normInv;
+                float wIn = b * normInv;
 
-                double inPos = (randLoop ? nextPassLoopStart : loopStartSample) + delta;
+                double inPos = usePreLoopXfade
+                    ? (static_cast<double>(loopStartSample - xfadeLen) + delta)
+                    : (static_cast<double>(randLoop ? nextPassLoopStart : loopStartSample) + delta);
+                if (inPos < 0.0) inPos = 0.0;
                 if (inPos >= voiceLength) inPos = voiceLength - 1;
 
                 for (int ch = 0; ch < destChannels; ++ch)

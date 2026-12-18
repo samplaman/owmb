@@ -105,6 +105,10 @@ struct RealtimeVoiceSlot
     int fadeOutCurveType { 0 };
     int activeLoopStartSample { -1 };
     int nextLoopStartSample { -1 };
+    float cachedLoopCorr { -2.0f };
+    int cachedXfadeStart { -1 };
+    int cachedXfadeEnd { -1 };
+    int cachedXfadeLen { -1 };
     int outputBus { 0 };
     int rackSlotIndex { -1 };
     float voicePan { 0.0f };

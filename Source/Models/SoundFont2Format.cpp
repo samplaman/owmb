@@ -867,6 +867,20 @@ bool SoundFont2Format::parseFile(const juce::File& sf2File,
                 {
                     z.loopInRatio = juce::jlimit(0.0, 0.999, static_cast<double>(ls) / static_cast<double>(totalFrames));
                     z.loopOutRatio = juce::jlimit(z.loopInRatio + 0.001, 1.0, static_cast<double>(le) / static_cast<double>(totalFrames));
+
+                    // Compute an automatic phase-locked loop crossfade duration sized to the loop region
+                    // and available pre-loop lead-in so sustained SF2 loops transition seamlessly without
+                    // timbre jumps, clicks, or level bumps.
+                    const double sr = (lRec.sampleRate > 0) ? static_cast<double>(lRec.sampleRate) : 44100.0;
+                    const double loopDurMs = (static_cast<double>(le - ls) / sr) * 1000.0;
+                    const double preLoopMs = (static_cast<double>(ls) / sr) * 1000.0;
+                    double targetXfadeMs = (loopDurMs >= 20.0)
+                        ? juce::jlimit(4.0, 45.0, loopDurMs * 0.25)
+                        : juce::jlimit(0.5, 4.0, loopDurMs * 0.15);
+                    if (preLoopMs >= 2.0)
+                        targetXfadeMs = std::min(targetXfadeMs, preLoopMs * 0.85);
+                    z.loopCrossfadeMs = juce::jlimit(0.5, 45.0, targetXfadeMs);
+
                     z.loopMarkersSet = true;
                     z.isLooping = true;
                 }
