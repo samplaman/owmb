@@ -87,6 +87,8 @@ float timecentsToMs(int tc, float fallbackMs)
     if (tc > 12000)
         return fallbackMs;
     const double sec = std::pow(2.0, static_cast<double>(tc) / 1200.0);
+    if (!std::isfinite(sec))
+        return fallbackMs;
     return static_cast<float>(sec * 1000.0);
 }
 
@@ -717,7 +719,10 @@ bool SoundFont2Format::parseFile(const juce::File& sf2File,
     parsed.useLoopPoints = false;
     parsed.roundRobinMode = 0;
 
-    bool setGlobalEnv = false;
+    bool setGlobalAtk = false;
+    bool setGlobalDec = false;
+    bool setGlobalSus = false;
+    bool setGlobalRel = false;
     int pitchOffCount = 0;
     int totalZones = 0;
 
@@ -816,13 +821,25 @@ bool SoundFont2Format::parseFile(const juce::File& sf2File,
         z.sustainLevel = rz.hasSus ? centibelsToSustain(rz.susCb) : parsed.globalSustainLevel;
         z.releaseMs = rz.hasRel ? juce::jlimit(5.0f, 5000.0f, timecentsToMs(rz.relTc, 200.0f)) : parsed.globalReleaseMs;
 
-        if (!setGlobalEnv && (rz.hasAtk || rz.hasDec || rz.hasSus || rz.hasRel))
+        if (rz.hasAtk && !setGlobalAtk)
         {
             parsed.globalAttackMs = z.attackMs;
+            setGlobalAtk = true;
+        }
+        if (rz.hasDec && !setGlobalDec)
+        {
             parsed.globalDecayMs = z.decayMs;
+            setGlobalDec = true;
+        }
+        if (rz.hasSus && !setGlobalSus)
+        {
             parsed.globalSustainLevel = z.sustainLevel;
+            setGlobalSus = true;
+        }
+        if (rz.hasRel && !setGlobalRel)
+        {
             parsed.globalReleaseMs = z.releaseMs;
-            setGlobalEnv = true;
+            setGlobalRel = true;
         }
 
         if (rz.scaleTuning <= 0)

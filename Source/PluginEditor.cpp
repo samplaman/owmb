@@ -341,7 +341,7 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
   };
   samplerRackComponent.onActiveSlotSyncedFromRack = [this](int /*slotIndex*/, const SamplerRackSlotState& slot) {
     syncSampleMapRackContext();
-    sampleMapComponent.setState(slot.sampleMap);
+    sampleMapComponent.syncFromRackSlotState(slot.sampleMap);
   };
   samplerRackComponent.onActiveSlotContextChanged = [this](int /*activeIdx*/, const SamplerRackSlotState* /*activeSlot*/) {
     syncSampleMapRackContext();

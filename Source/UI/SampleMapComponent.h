@@ -217,6 +217,7 @@ public:
 
     SampleMapState getState() const;
     void setState(const SampleMapState& state);
+    void syncFromRackSlotState(const SampleMapState& state);
 
     const std::vector<SampleMapZone>& getZones() const { return zones; }
 
@@ -310,6 +311,7 @@ private:
     std::vector<RackSlotSummary> rackSlotsSummary;
     bool editingLockedNoInstance { false };
     bool isUpdatingInstanceSelector { false };
+    bool isApplyingState { false };
 
     juce::ComboBox instanceSwitcherBox;
     juce::Rectangle<int> instanceBannerBounds;

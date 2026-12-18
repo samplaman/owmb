@@ -261,6 +261,19 @@ SamplerRackUnitComponent::SamplerRackUnitComponent(SamplerRackComponent& ownerRa
         currentSlot.sampleMap.globalAttackMs = atk;
         for (auto& z : currentSlot.sampleMap.zones)
             if (!z.isReleaseTrigger) z.attackMs = atk;
+        const float mappedNorm = juce::jlimit(0.0f, 1.0f, (atk - 1.0f) / 1999.0f);
+        for (auto& k : currentSlot.sampleMap.instrument.knobs)
+        {
+            for (const auto& t : k.targets)
+            {
+                if (t.targetKind == 0 && t.paramId == "attackMs" && std::abs(t.maxRange - t.minRange) > 1e-5f)
+                {
+                    const float eff = juce::jlimit(0.0f, 1.0f, (mappedNorm - t.minRange) / (t.maxRange - t.minRange));
+                    k.value = t.inverted ? (1.0f - eff) : eff;
+                    break;
+                }
+            }
+        }
         paramKnobs[3].readout.setText(juce::String(juce::roundToInt(atk)) + " ms", juce::dontSendNotification);
         owner.updateSlotState(slotIdx, currentSlot, false);
     };
@@ -273,6 +286,19 @@ SamplerRackUnitComponent::SamplerRackUnitComponent(SamplerRackComponent& ownerRa
         currentSlot.sampleMap.globalReleaseMs = rel;
         for (auto& z : currentSlot.sampleMap.zones)
             if (!z.isReleaseTrigger) z.releaseMs = rel;
+        const float mappedNorm = juce::jlimit(0.0f, 1.0f, (rel - 5.0f) / 4995.0f);
+        for (auto& k : currentSlot.sampleMap.instrument.knobs)
+        {
+            for (const auto& t : k.targets)
+            {
+                if (t.targetKind == 0 && t.paramId == "releaseMs" && std::abs(t.maxRange - t.minRange) > 1e-5f)
+                {
+                    const float eff = juce::jlimit(0.0f, 1.0f, (mappedNorm - t.minRange) / (t.maxRange - t.minRange));
+                    k.value = t.inverted ? (1.0f - eff) : eff;
+                    break;
+                }
+            }
+        }
         paramKnobs[4].readout.setText(juce::String(juce::roundToInt(rel)) + " ms", juce::dontSendNotification);
         owner.updateSlotState(slotIdx, currentSlot, false);
     };
@@ -369,11 +395,17 @@ void SamplerRackUnitComponent::syncFromSlot(const SamplerRackSlotState& slotStat
     paramKnobs[2].knob.setValue(currentSlot.transposeSemitones, juce::dontSendNotification);
     paramKnobs[2].readout.setText((currentSlot.transposeSemitones > 0 ? "+" : "") + juce::String(currentSlot.transposeSemitones) + " st", juce::dontSendNotification);
 
-    paramKnobs[3].knob.setValue(currentSlot.sampleMap.globalAttackMs, juce::dontSendNotification);
-    paramKnobs[3].readout.setText(juce::String(juce::roundToInt(currentSlot.sampleMap.globalAttackMs)) + " ms", juce::dontSendNotification);
+    const float safeAtk = std::isfinite(currentSlot.sampleMap.globalAttackMs)
+                              ? juce::jlimit(0.0f, 2000.0f, currentSlot.sampleMap.globalAttackMs)
+                              : 5.0f;
+    const float safeRel = std::isfinite(currentSlot.sampleMap.globalReleaseMs)
+                              ? juce::jlimit(5.0f, 5000.0f, currentSlot.sampleMap.globalReleaseMs)
+                              : 200.0f;
+    paramKnobs[3].knob.setValue(safeAtk, juce::dontSendNotification);
+    paramKnobs[3].readout.setText(juce::String(juce::roundToInt(safeAtk)) + " ms", juce::dontSendNotification);
 
-    paramKnobs[4].knob.setValue(currentSlot.sampleMap.globalReleaseMs, juce::dontSendNotification);
-    paramKnobs[4].readout.setText(juce::String(juce::roundToInt(currentSlot.sampleMap.globalReleaseMs)) + " ms", juce::dontSendNotification);
+    paramKnobs[4].knob.setValue(safeRel, juce::dontSendNotification);
+    paramKnobs[4].readout.setText(juce::String(juce::roundToInt(safeRel)) + " ms", juce::dontSendNotification);
 
     const bool showBody = !currentSlot.collapsed;
     for (auto& k : paramKnobs)

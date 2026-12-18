@@ -1154,10 +1154,49 @@ void InstrumentViewComponent::selectBundledPresetByIndex(int newIndex)
         onBundledPresetSelected(newIndex, pf);
 }
 
-void InstrumentViewComponent::applyAllMacros()
+void InstrumentViewComponent::applyAllMacros(bool includeSamplerAdsr)
 {
     for (const auto& k : panelState.knobs)
-        applyKnobMacros(k);
+        applyKnobMacros(k, includeSamplerAdsr);
+}
+
+void InstrumentViewComponent::syncSamplerKnobDisplays(float attackMs, float decayMs, float sustainLevel, float releaseMs)
+{
+    for (size_t i = 0; i < panelState.knobs.size(); ++i)
+    {
+        auto& k = panelState.knobs[i];
+        bool updated = false;
+        for (const auto& t : k.targets)
+        {
+            if (t.targetKind != 0)
+                continue;
+
+            float mappedNorm = -1.0f;
+            if (t.paramId == "attackMs")
+                mappedNorm = juce::jlimit(0.0f, 1.0f, (attackMs - 1.0f) / 1999.0f);
+            else if (t.paramId == "decayMs")
+                mappedNorm = juce::jlimit(0.0f, 1.0f, (decayMs - 1.0f) / 1999.0f);
+            else if (t.paramId == "sustain")
+                mappedNorm = juce::jlimit(0.0f, 1.0f, sustainLevel);
+            else if (t.paramId == "releaseMs")
+                mappedNorm = juce::jlimit(0.0f, 1.0f, (releaseMs - 5.0f) / 4995.0f);
+
+            if (mappedNorm >= 0.0f)
+            {
+                const float span = t.maxRange - t.minRange;
+                if (std::abs(span) > 1e-5f)
+                {
+                    float eff = juce::jlimit(0.0f, 1.0f, (mappedNorm - t.minRange) / span);
+                    k.value = t.inverted ? (1.0f - eff) : eff;
+                    updated = true;
+                }
+                break;
+            }
+        }
+
+        if (updated && static_cast<int>(i) < knobWidgets.size())
+            knobWidgets[static_cast<int>(i)]->setState(k);
+    }
 }
 
 juce::Rectangle<int> InstrumentViewComponent::getCanvasBounds() const
@@ -2168,7 +2207,7 @@ void InstrumentViewComponent::rebuildMacroRows()
     resized();
 }
 
-void InstrumentViewComponent::applyKnobMacros(const InstrumentKnobState& knob)
+void InstrumentViewComponent::applyKnobMacros(const InstrumentKnobState& knob, bool includeSamplerAdsr)
 {
     auto rackEffects = audioEngine.getPerformanceRack().getEffectsSnapshot();
     const float v = juce::jlimit(0.0f, 1.0f, knob.value);
@@ -2227,6 +2266,12 @@ void InstrumentViewComponent::applyKnobMacros(const InstrumentKnobState& knob)
             }
             else if (onSamplerParamMacroChanged)
             {
+                if (!includeSamplerAdsr
+                    && (t.paramId == "attackMs" || t.paramId == "decayMs"
+                        || t.paramId == "sustain" || t.paramId == "releaseMs"))
+                {
+                    continue;
+                }
                 onSamplerParamMacroChanged(t.paramId, mappedNorm);
             }
         }

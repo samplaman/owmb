@@ -13,6 +13,7 @@
 #include "ToastOverlay.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <regex>
 #include <set>
 #include <thread>
@@ -769,7 +770,7 @@ SampleMapComponent::SampleMapComponent(AudioEngine& engine)
             if (selectedZoneIndex >= 0 && selectedZoneIndex < static_cast<int>(zones.size()))
                 tuneSlider.setValue(cents, juce::dontSendNotification);
         }
-        if (onStateChanged) onStateChanged();
+        if (!isApplyingState && onStateChanged) onStateChanged();
     };
     addChildComponent(instrumentView);
 
@@ -6315,6 +6316,7 @@ SampleMapState SampleMapComponent::getState() const
 
 void SampleMapComponent::setState(const SampleMapState& state)
 {
+    const juce::ScopedValueSetter<bool> applyingGuard(isApplyingState, true);
     currentHasPresetRackEffects = state.hasPresetRackEffects;
     currentPresetRackEffects = state.presetRackEffects;
     zones.clear();
@@ -6380,10 +6382,10 @@ void SampleMapComponent::setState(const SampleMapState& state)
         }
     }
 
-    globalAttackMs = state.globalAttackMs;
-    globalDecayMs = state.globalDecayMs;
-    globalSustainLevel = state.globalSustainLevel;
-    globalReleaseMs = state.globalReleaseMs;
+    globalAttackMs = std::isfinite(state.globalAttackMs) ? juce::jlimit(0.0f, 2000.0f, state.globalAttackMs) : 5.0f;
+    globalDecayMs = std::isfinite(state.globalDecayMs) ? juce::jlimit(0.0f, 2000.0f, state.globalDecayMs) : 100.0f;
+    globalSustainLevel = std::isfinite(state.globalSustainLevel) ? juce::jlimit(0.0f, 1.0f, state.globalSustainLevel) : 1.0f;
+    globalReleaseMs = std::isfinite(state.globalReleaseMs) ? juce::jlimit(5.0f, 5000.0f, state.globalReleaseMs) : 200.0f;
 
     audioEngine.setSamplerReverbAmount(state.samplerReverbAmount);
 
@@ -6428,7 +6430,8 @@ void SampleMapComponent::setState(const SampleMapState& state)
     updateVelocityCurveUI();
 
     instrumentView.setState(state.instrument);
-    instrumentView.applyAllMacros();
+    instrumentView.syncSamplerKnobDisplays(globalAttackMs, globalDecayMs, globalSustainLevel, globalReleaseMs);
+    instrumentView.applyAllMacros(false);
 
     if (!zones.empty())
     {
@@ -6460,6 +6463,58 @@ void SampleMapComponent::setState(const SampleMapState& state)
     invalidateZoneGridCache();
     resized();
     repaint(getGridBounds().toNearestInt().expanded(2));
+}
+
+void SampleMapComponent::syncFromRackSlotState(const SampleMapState& state)
+{
+    bool sameZones = (zones.size() == state.zones.size());
+    if (sameZones)
+    {
+        for (size_t i = 0; i < zones.size(); ++i)
+        {
+            if (zones[i].filePath != state.zones[i].filePath
+                || zones[i].keyLow != state.zones[i].keyLow
+                || zones[i].keyHigh != state.zones[i].keyHigh
+                || zones[i].velLow != state.zones[i].velLow
+                || zones[i].velHigh != state.zones[i].velHigh)
+            {
+                sameZones = false;
+                break;
+            }
+        }
+    }
+
+    if (!sameZones)
+    {
+        setState(state);
+        return;
+    }
+
+    const juce::ScopedValueSetter<bool> applyingGuard(isApplyingState, true);
+
+    globalAttackMs = std::isfinite(state.globalAttackMs) ? juce::jlimit(0.0f, 2000.0f, state.globalAttackMs) : 5.0f;
+    globalDecayMs = std::isfinite(state.globalDecayMs) ? juce::jlimit(0.0f, 2000.0f, state.globalDecayMs) : 100.0f;
+    globalSustainLevel = std::isfinite(state.globalSustainLevel) ? juce::jlimit(0.0f, 1.0f, state.globalSustainLevel) : 1.0f;
+    globalReleaseMs = std::isfinite(state.globalReleaseMs) ? juce::jlimit(5.0f, 5000.0f, state.globalReleaseMs) : 200.0f;
+
+    for (size_t i = 0; i < zones.size(); ++i)
+    {
+        zones[i].attackMs = state.zones[i].attackMs;
+        zones[i].decayMs = state.zones[i].decayMs;
+        zones[i].sustainLevel = state.zones[i].sustainLevel;
+        zones[i].releaseMs = state.zones[i].releaseMs;
+        zones[i].outputBus = state.zones[i].outputBus;
+    }
+
+    triggerOnNoteOffSetting = state.triggerOnNoteOff;
+    useLoopPointsSetting = state.useLoopPoints;
+    noteOffTriggerButton.setToggleState(triggerOnNoteOffSetting, juce::dontSendNotification);
+    midiChannelSetting = juce::jlimit(0, 16, state.midiChannel);
+    updateMidiChannelButtonText();
+    instrumentOutputBus = juce::jlimit(0, AudioEngine::MaxOutputBuses - 1, state.outputBus);
+    updateOutputBusButtonText();
+
+    instrumentView.syncSamplerKnobDisplays(globalAttackMs, globalDecayMs, globalSustainLevel, globalReleaseMs);
 }
 
 void SampleMapComponent::openLorisResynthesisDialog()

@@ -80,7 +80,8 @@ public:
     InstrumentPanelState getState() const;
     void setState(const InstrumentPanelState& state);
     void clearGui();
-    void applyAllMacros();
+    void applyAllMacros(bool includeSamplerAdsr = true);
+    void syncSamplerKnobDisplays(float attackMs, float decayMs, float sustainLevel, float releaseMs);
     void syncKnobsFromBackend();
 
     std::function<void()> onStateChanged;
@@ -122,7 +123,7 @@ private:
     void showKnobTemplatesMenu();
     void applyStudioLayoutPreset(int presetId);
     std::shared_ptr<RackEffectBase> ensureRackEffectOfType(PerformanceEffectType type);
-    void applyKnobMacros(const InstrumentKnobState& knob);
+    void applyKnobMacros(const InstrumentKnobState& knob, bool includeSamplerAdsr = true);
     void showBindingMenu(int replaceTargetIndex = -1, juce::Component* anchorComp = nullptr);
     static bool isTargetExportableToDecentSampler(const InstrumentMacroTarget& t);
     void chooseBackgroundImage();
