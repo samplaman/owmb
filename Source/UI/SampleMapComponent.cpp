@@ -3887,10 +3887,14 @@ void SampleMapComponent::applyPresetRackEffectsToEngine(const SampleMapState& st
 
 bool SampleMapComponent::switchBundledPreset(int presetIndex, const juce::File& presetFile)
 {
-    if (!presetFile.existsAsFile())
+    const juce::StringArray existingPaths = instrumentView.getState().bundledPresetPaths;
+    const bool hasValidRef = (presetIndex >= 0 && presetIndex < existingPaths.size());
+    const juce::String presetRef = hasValidRef ? existingPaths[presetIndex] : juce::String();
+    const bool isSf2Ref = hasValidRef && SoundFont2Format::isPresetRef(presetRef);
+
+    if (!isSf2Ref && !presetFile.existsAsFile())
         return false;
 
-    const juce::StringArray existingPaths = instrumentView.getState().bundledPresetPaths;
     const int savedMidiCh = midiChannelSetting;
     const int savedOutBus = instrumentOutputBus;
     const bool savedNoteOff = triggerOnNoteOffSetting;
@@ -3898,9 +3902,14 @@ bool SampleMapComponent::switchBundledPreset(int presetIndex, const juce::File& 
 
     SampleMapState parsedState;
     juce::String parseErr;
-    if (!parseSampleMapFromFile(presetFile, parsedState, parseErr))
+    const bool ok = isSf2Ref
+                        ? SoundFont2Format::parsePresetRefFile(presetRef, parsedState, parseErr)
+                        : parseSampleMapFromFile(presetFile, parsedState, parseErr);
+    if (!ok)
     {
-        ToastOverlay::show(parseErr.isNotEmpty() ? parseErr : "Failed to load preset: " + presetFile.getFileName(), true);
+        const juce::String failName = isSf2Ref ? SoundFont2Format::getDisplayNameForPresetRef(presetRef)
+                                               : presetFile.getFileName();
+        ToastOverlay::show(parseErr.isNotEmpty() ? parseErr : "Failed to load preset: " + failName, true);
         return false;
     }
 
@@ -3926,7 +3935,10 @@ bool SampleMapComponent::switchBundledPreset(int presetIndex, const juce::File& 
     if (onStateChanged)
         onStateChanged();
 
-    ToastOverlay::show("Preset: " + presetFile.getFileNameWithoutExtension());
+    const juce::String toastName = (isSf2Ref && parsedState.instrument.instrumentName.isNotEmpty())
+                                       ? parsedState.instrument.instrumentName
+                                       : presetFile.getFileNameWithoutExtension();
+    ToastOverlay::show("Preset: " + toastName);
     return true;
 }
 
@@ -6720,10 +6732,17 @@ void SampleMapComponent::showInstrumentPresetMenu()
         menu.addSectionHeader("Bundled Instrument Presets (" + juce::String(bundled.size()) + ")");
         for (int i = 0; i < bundled.size(); ++i)
         {
-            juce::File pf(bundled[i]);
+            const juce::String& ref = bundled[i];
+            const bool isSf2Ref = SoundFont2Format::isPresetRef(ref);
+            const juce::String label = isSf2Ref
+                                           ? SoundFont2Format::getDisplayNameForPresetRef(ref)
+                                           : juce::File(ref).getFileNameWithoutExtension();
+            const bool exists = isSf2Ref
+                                    ? SoundFont2Format::presetRefFileExists(ref)
+                                    : juce::File(ref).existsAsFile();
             menu.addItem(1000 + i,
-                         juce::String(i + 1) + ". " + pf.getFileNameWithoutExtension(),
-                         pf.existsAsFile(),
+                         juce::String(i + 1) + ". " + label,
+                         exists,
                          i == activeBundledIdx);
         }
         menu.addSeparator();

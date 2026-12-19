@@ -1,6 +1,7 @@
 #include "SamplerRackComponent.h"
 #include "SampleMapComponent.h"
 #include "ToastOverlay.h"
+#include "../Models/SoundFont2Format.h"
 #include <cmath>
 #include <algorithm>
 
@@ -87,7 +88,7 @@ SamplerRackUnitComponent::SamplerRackUnitComponent(SamplerRackComponent& ownerRa
     };
     addAndMakeVisible(nameEditor);
 
-    bundledPresetCombo.setTooltip("Switch between presets bundled inside this DecentSampler / ZIP instrument");
+    bundledPresetCombo.setTooltip("Switch between presets bundled inside this SF2 / DecentSampler / ZIP instrument");
     bundledPresetCombo.onChange = [this] {
         if (isSyncing) return;
         const int chosenIdx = bundledPresetCombo.getSelectedId() - 1;
@@ -348,9 +349,12 @@ void SamplerRackUnitComponent::syncFromSlot(const SamplerRackSlotState& slotStat
         const int activePreset = juce::jlimit(0, bundledPresets.size() - 1, currentSlot.sampleMap.instrument.activeBundledPresetIndex);
         for (int pi = 0; pi < bundledPresets.size(); ++pi)
         {
-            juce::File pf(bundledPresets[pi]);
+            const juce::String& ref = bundledPresets[pi];
+            const juce::String presetLabel = SoundFont2Format::isPresetRef(ref)
+                                                 ? SoundFont2Format::getDisplayNameForPresetRef(ref)
+                                                 : juce::File(ref).getFileNameWithoutExtension();
             bundledPresetCombo.addItem(juce::String(pi + 1) + "/" + juce::String(bundledPresets.size())
-                                       + ": " + pf.getFileNameWithoutExtension(), pi + 1);
+                                       + ": " + presetLabel, pi + 1);
         }
         bundledPresetCombo.setSelectedId(activePreset + 1, juce::dontSendNotification);
         bundledPresetCombo.setVisible(true);
@@ -1225,15 +1229,22 @@ void SamplerRackComponent::switchSlotBundledPreset(int index, int presetIndex)
     if (presetIndex < 0 || presetIndex >= existingPaths.size())
         return;
 
-    const juce::File presetFile(existingPaths[presetIndex]);
-    if (!presetFile.existsAsFile())
+    const juce::String presetRef = existingPaths[presetIndex];
+    const bool isSf2Ref = SoundFont2Format::isPresetRef(presetRef);
+    const juce::File presetFile(presetRef);
+    if (!isSf2Ref && !presetFile.existsAsFile())
         return;
 
     SampleMapState parsed;
     juce::String err;
-    if (!SampleMapComponent::parseSampleMapFromFile(presetFile, parsed, err))
+    const bool ok = isSf2Ref
+                        ? SoundFont2Format::parsePresetRefFile(presetRef, parsed, err)
+                        : SampleMapComponent::parseSampleMapFromFile(presetFile, parsed, err);
+    if (!ok)
     {
-        ToastOverlay::show(err.isNotEmpty() ? err : "Failed to load preset: " + presetFile.getFileName(), true);
+        const juce::String failName = isSf2Ref ? SoundFont2Format::getDisplayNameForPresetRef(presetRef)
+                                               : presetFile.getFileName();
+        ToastOverlay::show(err.isNotEmpty() ? err : "Failed to load preset: " + failName, true);
         return;
     }
 
@@ -1253,7 +1264,9 @@ void SamplerRackComponent::switchSlotBundledPreset(int index, int presetIndex)
     parsed.instrument.activeBundledPresetIndex = presetIndex;
 
     sl.sampleMap = parsed;
-    sl.name = presetFile.getFileNameWithoutExtension();
+    sl.name = (isSf2Ref && parsed.instrument.instrumentName.isNotEmpty())
+                  ? parsed.instrument.instrumentName
+                  : presetFile.getFileNameWithoutExtension();
 
     audioProcessor.setSamplerRackState(rackState, true);
     refreshUnits();

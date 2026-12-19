@@ -328,9 +328,101 @@ bool SoundFont2Format::isSoundFont2File(const juce::File& file)
     return std::memcmp(hdr, "RIFF", 4) == 0 && std::memcmp(hdr + 8, "sfbk", 4) == 0;
 }
 
+namespace
+{
+constexpr const char* kSf2PresetRefMarker = "#sf2preset:";
+}
+
+juce::String SoundFont2Format::makePresetRef(const juce::File& sf2File,
+                                             uint16_t bank,
+                                             uint16_t program,
+                                             const juce::String& name)
+{
+    return sf2File.getFullPathName()
+        + kSf2PresetRefMarker
+        + juce::String(bank) + ":"
+        + juce::String(program) + ":"
+        + name;
+}
+
+bool SoundFont2Format::isPresetRef(const juce::String& ref)
+{
+    return ref.contains(kSf2PresetRefMarker);
+}
+
+bool SoundFont2Format::parsePresetRef(const juce::String& ref,
+                                      juce::File& outSf2File,
+                                      uint16_t& outBank,
+                                      uint16_t& outProgram,
+                                      juce::String& outName)
+{
+    const int markerIdx = ref.indexOf(kSf2PresetRefMarker);
+    if (markerIdx <= 0)
+        return false;
+
+    const juce::String pathPart = ref.substring(0, markerIdx);
+    const juce::String rest = ref.substring(markerIdx + static_cast<int>(std::strlen(kSf2PresetRefMarker)));
+    const int c1 = rest.indexOfChar(':');
+    if (c1 <= 0)
+        return false;
+    const int c2 = rest.indexOfChar(c1 + 1, ':');
+    if (c2 <= c1 + 1)
+        return false;
+
+    outSf2File = juce::File(pathPart);
+    outBank = static_cast<uint16_t>(juce::jlimit(0, 65535, rest.substring(0, c1).getIntValue()));
+    outProgram = static_cast<uint16_t>(juce::jlimit(0, 65535, rest.substring(c1 + 1, c2).getIntValue()));
+    outName = rest.substring(c2 + 1).trim();
+    return true;
+}
+
+juce::String SoundFont2Format::getDisplayNameForPresetRef(const juce::String& ref)
+{
+    juce::File f;
+    uint16_t bank = 0;
+    uint16_t program = 0;
+    juce::String name;
+    if (parsePresetRef(ref, f, bank, program, name))
+    {
+        if (name.isEmpty())
+            name = f.getFileNameWithoutExtension();
+        return juce::String::formatted("%03d:%03d ", static_cast<int>(bank), static_cast<int>(program)) + name;
+    }
+    return juce::File(ref).getFileNameWithoutExtension();
+}
+
+bool SoundFont2Format::presetRefFileExists(const juce::String& ref)
+{
+    juce::File f;
+    uint16_t bank = 0;
+    uint16_t program = 0;
+    juce::String name;
+    if (parsePresetRef(ref, f, bank, program, name))
+        return f.existsAsFile();
+    return juce::File(ref).existsAsFile();
+}
+
+bool SoundFont2Format::parsePresetRefFile(const juce::String& presetRef,
+                                          SampleMapState& outState,
+                                          juce::String& outError)
+{
+    juce::File sf2File;
+    uint16_t bank = 0;
+    uint16_t program = 0;
+    juce::String name;
+    if (!parsePresetRef(presetRef, sf2File, bank, program, name))
+    {
+        outError = "Invalid SoundFont 2 preset reference.";
+        return false;
+    }
+    return parseFile(sf2File, outState, outError, static_cast<int>(bank), static_cast<int>(program));
+}
+
 bool SoundFont2Format::parseFile(const juce::File& sf2File,
                                  SampleMapState& outState,
-                                 juce::String& outError)
+                                 juce::String& outError,
+                                 int targetBank,
+                                 int targetProgram)
 {
     if (!sf2File.existsAsFile())
     {
@@ -490,14 +582,12 @@ bool SoundFont2Format::parseFile(const juce::File& sf2File,
         return false;
     }
 
-    // Prepare persistent extraction directory for decoded WAV samples
+    // Prepare persistent base extraction directory (per-preset subdir is created after preset selection)
     const juce::String safeStem = juce::File::createLegalFileName(sf2File.getFileNameWithoutExtension());
-    juce::File extractDir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                                .getChildFile("OpenWav")
-                                .getChildFile("ImportedMaps")
-                                .getChildFile("SF2_" + (safeStem.isNotEmpty() ? safeStem : "Bank"));
-    extractDir.deleteRecursively();
-    extractDir.createDirectory();
+    const juce::File extractBaseDir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                                          .getChildFile("OpenWav")
+                                          .getChildFile("ImportedMaps")
+                                          .getChildFile("SF2_" + (safeStem.isNotEmpty() ? safeStem : "Bank"));
 
     struct RawZoneSpec
     {
@@ -688,23 +778,63 @@ bool SoundFont2Format::parseFile(const juce::File& sf2File,
         return presets[a].preset < presets[b].preset;
     });
 
+    struct PlayablePresetEntry
+    {
+        size_t phdrIdx { 0 };
+        uint16_t bank { 0 };
+        uint16_t program { 0 };
+        juce::String name;
+    };
+
+    std::vector<PlayablePresetEntry> playablePresets;
+    int selectedPlayableIdx = -1;
+    std::vector<RawZoneSpec> chosenZones;
+
     for (size_t idx : presetOrder)
     {
         collectedZones.clear();
         extractPresetZones(idx);
-        if (!collectedZones.empty())
+        if (collectedZones.empty())
+            continue;
+
+        const auto& p = presets[idx];
+        juce::String pName = (p.name.isNotEmpty() && !p.name.equalsIgnoreCase("EOP"))
+                                 ? p.name
+                                 : (bankName + " " + juce::String(p.bank) + ":" + juce::String(p.preset));
+
+        const int entryIdx = static_cast<int>(playablePresets.size());
+        playablePresets.push_back({ idx, p.bank, p.preset, pName });
+
+        const bool matchesTarget = (targetBank >= 0 && targetProgram >= 0
+                                    && static_cast<int>(p.bank) == targetBank
+                                    && static_cast<int>(p.preset) == targetProgram);
+        if (matchesTarget)
         {
-            if (presets[idx].name.isNotEmpty() && !presets[idx].name.equalsIgnoreCase("EOP"))
-                chosenPresetName = presets[idx].name;
-            break;
+            selectedPlayableIdx = entryIdx;
+            chosenZones = collectedZones;
+        }
+        else if (selectedPlayableIdx < 0)
+        {
+            selectedPlayableIdx = entryIdx;
+            chosenZones = collectedZones;
         }
     }
 
-    if (collectedZones.empty())
+    if (selectedPlayableIdx < 0 || chosenZones.empty())
     {
         outError = "No playable sample zones found in SoundFont 2 file.";
         return false;
     }
+
+    const auto& selectedPreset = playablePresets[static_cast<size_t>(selectedPlayableIdx)];
+    chosenPresetName = selectedPreset.name;
+    collectedZones = std::move(chosenZones);
+
+    juce::File extractDir = extractBaseDir.getChildFile(
+        juce::String::formatted("B%u_P%u", static_cast<unsigned>(selectedPreset.bank),
+                                static_cast<unsigned>(selectedPreset.program)));
+    extractDir.deleteRecursively();
+    extractDir.createDirectory();
 
     // Re-pair linked stereo L/R zones into single stereo zones
     std::vector<bool> consumed(collectedZones.size(), false);
@@ -713,6 +843,13 @@ bool SoundFont2Format::parseFile(const juce::File& sf2File,
 
     SampleMapState parsed;
     parsed.instrument.instrumentName = chosenPresetName;
+    if (playablePresets.size() > 1)
+    {
+        parsed.instrument.bundledPresetPaths.clear();
+        for (const auto& pe : playablePresets)
+            parsed.instrument.bundledPresetPaths.add(makePresetRef(sf2File, pe.bank, pe.program, pe.name));
+        parsed.instrument.activeBundledPresetIndex = selectedPlayableIdx;
+    }
     parsed.pitchTrackingEnabled = true;
     parsed.oneShotEnabled = false;
     parsed.loopingEnabled = false;

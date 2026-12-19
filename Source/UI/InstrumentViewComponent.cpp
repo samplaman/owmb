@@ -1,6 +1,7 @@
 #include "InstrumentViewComponent.h"
 #include "OpenWavLookAndFeel.h"
 #include "ToastOverlay.h"
+#include "../Models/SoundFont2Format.h"
 #include <cmath>
 
 namespace openwav
@@ -1130,8 +1131,11 @@ void InstrumentViewComponent::syncBundledPresetControls()
         panelState.activeBundledPresetIndex = juce::jlimit(0, n - 1, panelState.activeBundledPresetIndex);
         for (int i = 0; i < n; ++i)
         {
-            juce::File pf(panelState.bundledPresetPaths[i]);
-            juce::String label = juce::String(i + 1) + "/" + juce::String(n) + ": " + pf.getFileNameWithoutExtension();
+            const juce::String& ref = panelState.bundledPresetPaths[i];
+            const juce::String itemName = SoundFont2Format::isPresetRef(ref)
+                                              ? SoundFont2Format::getDisplayNameForPresetRef(ref)
+                                              : juce::File(ref).getFileNameWithoutExtension();
+            juce::String label = juce::String(i + 1) + "/" + juce::String(n) + ": " + itemName;
             bundledPresetCombo.addItem(label, i + 1);
         }
         bundledPresetCombo.setSelectedId(panelState.activeBundledPresetIndex + 1, juce::dontSendNotification);
@@ -1144,9 +1148,20 @@ void InstrumentViewComponent::selectBundledPresetByIndex(int newIndex)
     const int n = panelState.bundledPresetPaths.size();
     if (newIndex < 0 || newIndex >= n)
         return;
-    juce::File pf(panelState.bundledPresetPaths[newIndex]);
-    if (!pf.existsAsFile())
+    const juce::String& ref = panelState.bundledPresetPaths[newIndex];
+    const bool isSf2Ref = SoundFont2Format::isPresetRef(ref);
+    juce::File pf(ref);
+    if (isSf2Ref)
+    {
+        uint16_t bank = 0, program = 0;
+        juce::String name;
+        if (!SoundFont2Format::parsePresetRef(ref, pf, bank, program, name) || !pf.existsAsFile())
+            return;
+    }
+    else if (!pf.existsAsFile())
+    {
         return;
+    }
 
     panelState.activeBundledPresetIndex = newIndex;
     syncBundledPresetControls();
