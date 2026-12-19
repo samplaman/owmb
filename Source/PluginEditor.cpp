@@ -734,13 +734,19 @@ void OpenWavAudioProcessorEditor::resized() {
   int transportH = juce::jlimit(200, 300, static_cast<int>(area.getHeight() * 0.28f));
   waveformTransport.setBounds(area.removeFromBottom(transportH));
 
-  // Left Split View with Resizer Bar
-  int currentTagWidth =
-      juce::jlimit(160, std::max(160, area.getWidth() - 300), tagPanelWidth);
-  tagPanel.setBounds(area.removeFromLeft(currentTagWidth));
-  leftPanelResizer.setBounds(area.removeFromLeft(6));
-
   auto mode = headerBar.getCurrentViewMode();
+  const bool showTagPanel =
+      (mode == ViewMode::List || mode == ViewMode::Folders || mode == ViewMode::Cloud);
+  tagPanel.setVisible(showTagPanel);
+  leftPanelResizer.setVisible(showTagPanel);
+
+  if (showTagPanel) {
+    // Left Split View with Resizer Bar
+    int currentTagWidth =
+        juce::jlimit(160, std::max(160, area.getWidth() - 300), tagPanelWidth);
+    tagPanel.setBounds(area.removeFromLeft(currentTagWidth));
+    leftPanelResizer.setBounds(area.removeFromLeft(6));
+  }
 
   sampleTable.setVisible(false);
   folderBrowser.setVisible(false);
