@@ -696,16 +696,40 @@ OpenWavAudioProcessorEditor::MasterKeyboardBar::ClickableDarkKeyboard::Clickable
 bool OpenWavAudioProcessorEditor::MasterKeyboardBar::ClickableDarkKeyboard::mouseDownOnKey(
     int midiNoteNumber, const juce::MouseEvent& /*e*/)
 {
+  if (activeMouseNote >= 0 && activeMouseNote != midiNoteNumber)
+  {
+    if (onMouseNoteOff)
+      onMouseNoteOff(activeMouseNote);
+  }
+  activeMouseNote = midiNoteNumber;
   if (onMouseNoteOn)
     onMouseNoteOn(midiNoteNumber, clickVel);
+  return true;
+}
+
+bool OpenWavAudioProcessorEditor::MasterKeyboardBar::ClickableDarkKeyboard::mouseDraggedToKey(
+    int midiNoteNumber, const juce::MouseEvent& /*e*/)
+{
+  if (midiNoteNumber != activeMouseNote)
+  {
+    if (activeMouseNote >= 0 && onMouseNoteOff)
+      onMouseNoteOff(activeMouseNote);
+
+    activeMouseNote = midiNoteNumber;
+    if (activeMouseNote >= 0 && onMouseNoteOn)
+      onMouseNoteOn(activeMouseNote, clickVel);
+  }
   return true;
 }
 
 void OpenWavAudioProcessorEditor::MasterKeyboardBar::ClickableDarkKeyboard::mouseUpOnKey(
     int midiNoteNumber, const juce::MouseEvent& /*e*/)
 {
-  if (onMouseNoteOff)
+  if (activeMouseNote >= 0 && onMouseNoteOff)
+    onMouseNoteOff(activeMouseNote);
+  else if (midiNoteNumber >= 0 && onMouseNoteOff)
     onMouseNoteOff(midiNoteNumber);
+  activeMouseNote = -1;
 }
 
 void OpenWavAudioProcessorEditor::MasterKeyboardBar::ClickableDarkKeyboard::drawWhiteNote(

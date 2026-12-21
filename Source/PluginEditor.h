@@ -164,6 +164,7 @@ private:
 
         protected:
             bool mouseDownOnKey(int midiNoteNumber, const juce::MouseEvent& e) override;
+            bool mouseDraggedToKey(int midiNoteNumber, const juce::MouseEvent& e) override;
             void mouseUpOnKey(int midiNoteNumber, const juce::MouseEvent& e) override;
             void drawWhiteNote(int midiNoteNumber, juce::Graphics& g,
                                juce::Rectangle<float> area,
@@ -176,6 +177,7 @@ private:
 
         private:
             float clickVel { 100.0f / 127.0f };
+            int activeMouseNote { -1 };
         };
 
         void shiftOctave(int delta);
