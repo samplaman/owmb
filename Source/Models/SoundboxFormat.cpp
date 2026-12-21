@@ -29,7 +29,6 @@ int parseNoteNameToMidi(const juce::String& text)
     }
 
     // Scientific pitch notation e.g. C3, F#4, Bb2
-    static const char* kNames[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
     const juce::String upper = s.toUpperCase();
     int pitchClass = -1;
     int pos = 0;
@@ -279,8 +278,6 @@ void tryReadZoneFromJsonObject(const juce::DynamicObject* obj,
                 else
                     z.gainDb = juce::jlimit(-48.0f, 12.0f, fVal);
             }
-            if (getVarFloat(obj, { "pan", "panorama" }, fVal))
-                z.pan = juce::jlimit(-1.0f, 1.0f, fVal);
             if (getVarFloat(obj, { "fineTune", "tune", "cents", "detune" }, fVal))
                 z.fineTuneCents = juce::jlimit(-100.0f, 100.0f, fVal);
             if (getVarFloat(obj, { "attack", "attackMs" }, fVal))
@@ -392,8 +389,6 @@ void tryReadZoneFromXml(const juce::XmlElement& el,
                 z.rootNote = juce::jlimit(0, 127, rootNote);
             }
 
-            if (el.hasAttribute("pan"))
-                z.pan = juce::jlimit(-1.0f, 1.0f, static_cast<float>(el.getDoubleAttribute("pan", 0.0)));
             if (el.hasAttribute("gainDb"))
                 z.gainDb = juce::jlimit(-48.0f, 12.0f, static_cast<float>(el.getDoubleAttribute("gainDb", 0.0)));
             else if (el.hasAttribute("volume"))

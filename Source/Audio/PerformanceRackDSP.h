@@ -15,6 +15,7 @@
 #include <map>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <algorithm>
 #include "WaveScriptDSP.h"
 
