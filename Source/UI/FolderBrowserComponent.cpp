@@ -21,6 +21,66 @@ FolderBrowserComponent::FolderBrowserComponent(TagDatabaseManager& db,
     summaryLabel.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(summaryLabel);
 
+    folderFilterEditor.setTextToShowWhenEmpty("Filter folders...", OpenWavLookAndFeel::textSecondary.withAlpha(0.6f));
+    folderFilterEditor.setColour(juce::TextEditor::backgroundColourId, OpenWavLookAndFeel::bgCard);
+    folderFilterEditor.setColour(juce::TextEditor::outlineColourId, OpenWavLookAndFeel::borderColour);
+    folderFilterEditor.setColour(juce::TextEditor::focusedOutlineColourId, OpenWavLookAndFeel::accentCyan);
+    folderFilterEditor.setColour(juce::TextEditor::textColourId, OpenWavLookAndFeel::textPrimary);
+    folderFilterEditor.setFont(juce::Font(juce::FontOptions(11.5f)));
+    folderFilterEditor.setTooltip("Filter visible folders and subfolders by name");
+    folderFilterEditor.onTextChange = [this] {
+        folderFilterText = folderFilterEditor.getText().trim().toLowerCase();
+        rebuildVisibleRows();
+    };
+    addAndMakeVisible(folderFilterEditor);
+
+    sortCombo.addItem("A-Z", 1);
+    sortCombo.addItem("Z-A", 2);
+    sortCombo.addItem("Most Samples", 3);
+    sortCombo.addItem("Fewest Samples", 4);
+    sortCombo.setSelectedId(1, juce::dontSendNotification);
+    sortCombo.setColour(juce::ComboBox::backgroundColourId, OpenWavLookAndFeel::bgCard);
+    sortCombo.setColour(juce::ComboBox::outlineColourId, OpenWavLookAndFeel::borderColour);
+    sortCombo.setColour(juce::ComboBox::textColourId, OpenWavLookAndFeel::textPrimary);
+    sortCombo.setColour(juce::ComboBox::arrowColourId, OpenWavLookAndFeel::textSecondary);
+    sortCombo.setTooltip("Sort scanned folders and subfolders");
+    sortCombo.onChange = [this] {
+        folderSortMode = juce::jlimit(0, 3, sortCombo.getSelectedId() - 1);
+        for (auto& root : rootFolders)
+            finalizeFolderNode(root.get());
+        std::sort(rootFolders.begin(), rootFolders.end(),
+                  [this](const std::unique_ptr<FolderNode>& a, const std::unique_ptr<FolderNode>& b) {
+                      if (folderSortMode == 1) return a->displayName.compareNatural(b->displayName) > 0;
+                      if (folderSortMode == 2) return a->totalSampleCount > b->totalSampleCount;
+                      if (folderSortMode == 3) return a->totalSampleCount < b->totalSampleCount;
+                      return a->displayName.compareNatural(b->displayName) < 0;
+                  });
+        rebuildVisibleRows();
+    };
+    addAndMakeVisible(sortCombo);
+
+    toggleExcludedButton.setTooltip("Toggle visibility of excluded folders in this tree");
+    toggleExcludedButton.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::bgCard);
+    toggleExcludedButton.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::textSecondary);
+    toggleExcludedButton.onClick = [this] {
+        showExcludedFolders = !showExcludedFolders;
+        toggleExcludedButton.setButtonText(showExcludedFolders ? "Hide Excl" : "Show Excl");
+        toggleExcludedButton.setColour(juce::TextButton::textColourOffId,
+                                       showExcludedFolders ? OpenWavLookAndFeel::textSecondary
+                                                           : juce::Colour(252, 165, 165));
+        rebuildVisibleRows();
+    };
+    addAndMakeVisible(toggleExcludedButton);
+
+    addFolderToolbarButton.setTooltip("Add a new folder to Scanned Folders");
+    addFolderToolbarButton.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::bgCard);
+    addFolderToolbarButton.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::accentCyan);
+    addFolderToolbarButton.onClick = [this] {
+        if (onAddFolderRequested)
+            onAddFolderRequested();
+    };
+    addAndMakeVisible(addFolderToolbarButton);
+
     expandAllButton.setComponentID("iconOnlyBtn");
     expandAllButton.setTooltip("Expand all scanned folders and subfolders");
     expandAllButton.onClick = [this] { expandAllFolders(); };
@@ -381,9 +441,25 @@ void FolderBrowserComponent::resized()
 
     auto topBar = area.removeFromTop(TopToolbarHeight).reduced(10, 4);
     collapseAllButton.setBounds(topBar.removeFromRight(32));
-    topBar.removeFromRight(6);
+    topBar.removeFromRight(4);
     expandAllButton.setBounds(topBar.removeFromRight(32));
-    topBar.removeFromRight(10);
+    topBar.removeFromRight(8);
+    addFolderToolbarButton.setBounds(topBar.removeFromRight(68));
+    topBar.removeFromRight(6);
+    toggleExcludedButton.setBounds(topBar.removeFromRight(72));
+    topBar.removeFromRight(6);
+    sortCombo.setBounds(topBar.removeFromRight(108));
+    topBar.removeFromRight(8);
+    if (topBar.getWidth() > 260)
+    {
+        folderFilterEditor.setVisible(true);
+        folderFilterEditor.setBounds(topBar.removeFromRight(160));
+        topBar.removeFromRight(10);
+    }
+    else
+    {
+        folderFilterEditor.setVisible(false);
+    }
     topBar.removeFromLeft(22); // space for toolbar folder icon
     summaryLabel.setBounds(topBar);
 
@@ -612,12 +688,24 @@ void FolderBrowserComponent::rebuildTree()
     // Update top toolbar summary text
     int scannedCount = static_cast<int>(currentScanFolders.size());
     int sampleCount = static_cast<int>(currentItems.size());
-    juce::String folderWord = (scannedCount == 1) ? "SCANNED FOLDER" : "SCANNED FOLDERS";
+    int excludedCount = static_cast<int>(dbManager.getExcludedFolders().size());
+    juce::String folderWord = (scannedCount == 1) ? "FOLDER" : "FOLDERS";
     juce::String sampleWord = (sampleCount == 1) ? "SAMPLE" : "SAMPLES";
-    summaryLabel.setText(juce::String(scannedCount) + " " + folderWord +
-                         juce::String(juce::CharPointer_UTF8("   \xe2\x80\xa2   ")) +
-                         juce::String(sampleCount) + " " + sampleWord,
-                         juce::dontSendNotification);
+    juce::String summary = juce::String(scannedCount) + " " + folderWord
+                         + juce::String(juce::CharPointer_UTF8("   \xe2\x80\xa2   "))
+                         + juce::String(sampleCount) + " " + sampleWord;
+    if (excludedCount > 0)
+        summary += juce::String(juce::CharPointer_UTF8("   \xe2\x80\xa2   "))
+                   + juce::String(excludedCount) + " EXCLUDED";
+    summaryLabel.setText(summary, juce::dontSendNotification);
+
+    std::sort(rootFolders.begin(), rootFolders.end(),
+              [this](const std::unique_ptr<FolderNode>& a, const std::unique_ptr<FolderNode>& b) {
+                  if (folderSortMode == 1) return a->displayName.compareNatural(b->displayName) > 0;
+                  if (folderSortMode == 2) return a->totalSampleCount > b->totalSampleCount;
+                  if (folderSortMode == 3) return a->totalSampleCount < b->totalSampleCount;
+                  return a->displayName.compareNatural(b->displayName) < 0;
+              });
 
     rebuildVisibleRows();
 }
@@ -629,16 +717,6 @@ void FolderBrowserComponent::finalizeFolderNode(FolderNode* node)
     for (auto& child : node->subfolders)
         finalizeFolderNode(child.get());
 
-    std::sort(node->subfolders.begin(), node->subfolders.end(),
-              [](const std::unique_ptr<FolderNode>& a, const std::unique_ptr<FolderNode>& b) {
-                  return a->displayName.compareNatural(b->displayName) < 0;
-              });
-
-    std::sort(node->directItemIndices.begin(), node->directItemIndices.end(),
-              [this](size_t a, size_t b) {
-                  return currentItems[a].fileName.compareNatural(currentItems[b].fileName) < 0;
-              });
-
     int samples = static_cast<int>(node->directItemIndices.size());
     int folders = static_cast<int>(node->subfolders.size());
     for (const auto& child : node->subfolders)
@@ -648,6 +726,19 @@ void FolderBrowserComponent::finalizeFolderNode(FolderNode* node)
     }
     node->totalSampleCount = samples;
     node->totalSubfolderCount = folders;
+
+    std::sort(node->subfolders.begin(), node->subfolders.end(),
+              [this](const std::unique_ptr<FolderNode>& a, const std::unique_ptr<FolderNode>& b) {
+                  if (folderSortMode == 1) return a->displayName.compareNatural(b->displayName) > 0;
+                  if (folderSortMode == 2) return a->totalSampleCount > b->totalSampleCount;
+                  if (folderSortMode == 3) return a->totalSampleCount < b->totalSampleCount;
+                  return a->displayName.compareNatural(b->displayName) < 0;
+              });
+
+    std::sort(node->directItemIndices.begin(), node->directItemIndices.end(),
+              [this](size_t a, size_t b) {
+                  return currentItems[a].fileName.compareNatural(currentItems[b].fileName) < 0;
+              });
 }
 
 void FolderBrowserComponent::rebuildVisibleRows()
@@ -700,11 +791,55 @@ void FolderBrowserComponent::rebuildVisibleRows()
     listBox.repaint();
 }
 
+bool FolderBrowserComponent::nodeMatchesFolderFilter(const FolderNode* node, const juce::String& lowerFilter) const
+{
+    if (node == nullptr)
+        return false;
+    if (lowerFilter.isEmpty())
+        return true;
+    if (node->displayName.toLowerCase().contains(lowerFilter))
+        return true;
+    for (const auto& sub : node->subfolders)
+        if (nodeMatchesFolderFilter(sub.get(), lowerFilter))
+            return true;
+    return false;
+}
+
+void FolderBrowserComponent::collectSubtreeItemIndices(const FolderNode* node, std::vector<size_t>& outIndices) const
+{
+    if (node == nullptr)
+        return;
+    for (size_t idx : node->directItemIndices)
+        outIndices.push_back(idx);
+    for (const auto& sub : node->subfolders)
+        collectSubtreeItemIndices(sub.get(), outIndices);
+}
+
+void FolderBrowserComponent::includeAllUnderFolder(const juce::String& folderPath)
+{
+    const juce::String prefix = folderPath.trim().replaceCharacter('\\', '/').toLowerCase();
+    for (const auto& ex : dbManager.getExcludedFolders())
+    {
+        const juce::String exNorm = ex.trim().replaceCharacter('\\', '/').toLowerCase();
+        if (exNorm == prefix || exNorm.startsWith(prefix + "/"))
+            dbManager.removeExcludedFolder(ex);
+    }
+}
+
 void FolderBrowserComponent::appendNodeToVisibleRows(FolderNode* node)
 {
     if (node == nullptr) return;
 
-    bool expanded = (expandedFolderKeys.find(node->normalizedKey) != expandedFolderKeys.end());
+    const bool isExcluded = (!node->isVirtualOtherRoot && node->fullPath.isNotEmpty()
+                             && dbManager.isFolderExcluded(node->fullPath));
+    if (!showExcludedFolders && isExcluded)
+        return;
+
+    if (folderFilterText.isNotEmpty() && !nodeMatchesFolderFilter(node, folderFilterText))
+        return;
+
+    bool expanded = (expandedFolderKeys.find(node->normalizedKey) != expandedFolderKeys.end())
+                    || (folderFilterText.isNotEmpty() && !node->subfolders.empty());
 
     VisibleRow folderRow;
     folderRow.isFolder = true;
@@ -1568,8 +1703,13 @@ void FolderBrowserComponent::showFolderContextMenu(FolderNode* folder)
     {
         const bool isExcluded = dbManager.isFolderExcluded(folderPath);
         menu.addSeparator();
+        if (folder->totalSampleCount > 0)
+            menu.addItem(8, "Play Random Sample");
         menu.addItem(7, isExcluded ? "Include Folder in Search & Scan"
                                    : "Exclude Folder from Search & Scan");
+        if (!folder->subfolders.empty())
+            menu.addItem(10, "Include All Subfolders");
+        menu.addItem(9, "Copy Folder Path");
         menu.addItem(4, "Reveal Folder in Explorer");
 
         if (isScannedRoot)
@@ -1610,6 +1750,36 @@ void FolderBrowserComponent::showFolderContextMenu(FolderNode* folder)
         {
             setSubtreeExpanded(target, false);
             rebuildVisibleRows();
+        }
+        else if (result == 8 && target != nullptr)
+        {
+            std::vector<size_t> pool;
+            collectSubtreeItemIndices(target, pool);
+            if (!pool.empty())
+            {
+                const int pick = juce::Random::getSystemRandom().nextInt(static_cast<int>(pool.size()));
+                const size_t itemIdx = pool[static_cast<size_t>(pick)];
+                if (itemIdx < currentItems.size())
+                {
+                    const auto& item = currentItems[itemIdx];
+                    currentSelectedItemId = item.id;
+                    audioEngine.loadFile(juce::File(item.filePath), true, false);
+                    listeners.call([&item](SampleTableListener& l) { l.sampleSelected(item); });
+                    repaint();
+                }
+            }
+        }
+        else if (result == 9 && folderPath.isNotEmpty())
+        {
+            juce::SystemClipboard::copyTextToClipboard(folderPath);
+        }
+        else if (result == 10 && folderPath.isNotEmpty())
+        {
+            includeAllUnderFolder(folderPath);
+            rebuildTree();
+            repaint();
+            if (onFoldersChanged)
+                onFoldersChanged();
         }
         else if (result == 7 && folderPath.isNotEmpty())
         {

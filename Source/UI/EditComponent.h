@@ -84,6 +84,7 @@ private:
     void sendEditedToSampleMap();
     void previewLoopSeam();
     void showMoreDspMenu();
+    void showFileMenu();
 
     struct EditUndoEntry
     {
@@ -169,6 +170,7 @@ private:
     juce::TextButton sendToSamplerButton { "To Sampler" };
     juce::TextButton undoButton { "Undo" };
     juce::TextButton redoButton { "Redo" };
+    juce::TextButton fileMenuButton { "File" };
     juce::TextButton moreDspButton { "More DSP" };
     juce::TextButton previewLoopSeamButton { "Loop Seam" };
     juce::TextButton revertOriginalButton { "Revert" };

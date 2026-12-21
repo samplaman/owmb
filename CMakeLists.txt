@@ -98,6 +98,15 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(tinysoundfont)
 
+# Signalsmith DSP header-only C++ library (MIT)
+FetchContent_Declare(
+    signalsmith_dsp
+    GIT_REPOSITORY https://github.com/Signalsmith-Audio/dsp.git
+    GIT_TAG        main
+    GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(signalsmith_dsp)
+
 # sfizz full SFZ 1.0/2.0/ARIA engine (BSD-2-Clause)
 set(SFIZZ_SHARED     OFF CACHE BOOL "Build sfizz as static library" FORCE)
 set(SFIZZ_STATIC_DEPENDENCIES ON CACHE BOOL "Static link sfizz dependencies" FORCE)
@@ -327,6 +336,10 @@ endif()
 if (tinysoundfont_SOURCE_DIR)
     target_include_directories(OpenWav PRIVATE "${tinysoundfont_SOURCE_DIR}")
     target_compile_definitions(OpenWav PRIVATE OWMB_HAS_TSF=1)
+endif()
+if (signalsmith_dsp_SOURCE_DIR)
+    target_include_directories(OpenWav PRIVATE "${signalsmith_dsp_SOURCE_DIR}")
+    target_compile_definitions(OpenWav PRIVATE OWMB_HAS_SIGNALSMITH_DSP=1)
 endif()
 if (TARGET sfizz::sfizz)
     target_link_libraries(OpenWav PRIVATE sfizz::sfizz)

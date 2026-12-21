@@ -4,7 +4,13 @@
 #include "ToastOverlay.h"
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <functional>
+
+#if defined(OWMB_HAS_SIGNALSMITH_DSP)
+#include "spectral.h"
+#include "windows.h"
+#endif
 
 namespace openwav
 {
@@ -410,23 +416,27 @@ EditComponent::EditComponent(AudioEngine& engine)
     undoButton.setTooltip("Undo Edit (Cmd/Ctrl+Z)");
     undoButton.onClick = [this] { performUndo(); };
     undoButton.setEnabled(false);
-    addAndMakeVisible(undoButton);
+    addChildComponent(undoButton);
 
     redoButton.setComponentID("editIconBtn");
     redoButton.setTooltip("Redo Edit (Cmd/Ctrl+Shift+Z)");
     redoButton.onClick = [this] { performRedo(); };
     redoButton.setEnabled(false);
-    addAndMakeVisible(redoButton);
+    addChildComponent(redoButton);
 
     saveToLibraryButton.setComponentID("editIconBtn");
     saveToLibraryButton.setTooltip("Save Edited Copy to Library");
     saveToLibraryButton.onClick = [this] { saveEditedCopyToLibrary(); };
-    addAndMakeVisible(saveToLibraryButton);
+    addChildComponent(saveToLibraryButton);
 
     sendToSamplerButton.setComponentID("editIconBtn");
     sendToSamplerButton.setTooltip("Send Edited Audio to Sample Map");
     sendToSamplerButton.onClick = [this] { sendEditedToSampleMap(); };
-    addAndMakeVisible(sendToSamplerButton);
+    addChildComponent(sendToSamplerButton);
+
+    fileMenuButton.setTooltip("File Menu (Undo, Redo, Revert, Save to Library, Send to Sampler, Export)");
+    fileMenuButton.onClick = [this] { showFileMenu(); };
+    addAndMakeVisible(fileMenuButton);
 
     moreDspButton.setComponentID("editIconBtn");
     moreDspButton.setTooltip("More DSP & Cleanup Tools (Low/Hi Cut, DC Fix, Invert, 2x/0.5x, Deverb, Mono)");
@@ -446,7 +456,7 @@ EditComponent::EditComponent(AudioEngine& engine)
     exportButton.setComponentID("editIconBtn");
     exportButton.setTooltip("Export Edited Audio");
     exportButton.onClick = [this] { exportEdited(); };
-    addAndMakeVisible(exportButton);
+    addChildComponent(exportButton);
 
     revertOriginalButton.setComponentID("editIconBtn");
     revertOriginalButton.setTooltip("Revert to Original Audio");
@@ -482,11 +492,10 @@ EditComponent::EditComponent(AudioEngine& engine)
             restartPlaybackFromStart();
         }
     };
-    addAndMakeVisible(revertOriginalButton);
+    addChildComponent(revertOriginalButton);
 
     OpenWavLookAndFeel::groupButtons({ &playPauseButton, &stopButton, &playSelButton, &loopToggleButton, &randomLoopToggleButton });
     OpenWavLookAndFeel::groupButtons({ &zoomOutButton, &zoomInButton });
-    OpenWavLookAndFeel::groupButtons({ &undoButton, &redoButton, &revertOriginalButton, &saveToLibraryButton, &sendToSamplerButton, &exportButton });
     OpenWavLookAndFeel::groupButtons({ &spectralBoxSelectBtn, &spectralTimeSelectBtn, &spectralFreqSelectBtn, &spectralLassoSelectBtn, &spectralEllipseSelectBtn });
     OpenWavLookAndFeel::groupButtons({ &repairSpectralButton, &deHarmonicButton, &denoiseSpectralButton, &widenSpectralButton, &warmthSpectralButton, &removeSpectralElementButton, &boostSpectralButton, &attenuateSpectralButton, &isolateSpectralButton });
     OpenWavLookAndFeel::groupButtons({ &selectAllButton, &deselectAllButton, &cropButton, &resetSelectionButton, &snapZeroCrossingButton });
@@ -772,14 +781,15 @@ void EditComponent::updateControlVisibility()
     attenuateSpectralButton.setVisible(showSpectralTools);
     isolateSpectralButton.setVisible(showSpectralTools);
 
-    exportButton.setVisible(hasSamplerSample);
-    saveToLibraryButton.setVisible(hasSamplerSample);
-    sendToSamplerButton.setVisible(hasSamplerSample);
-    undoButton.setVisible(hasSamplerSample);
-    redoButton.setVisible(hasSamplerSample);
+    fileMenuButton.setVisible(hasSamplerSample);
+    exportButton.setVisible(false);
+    saveToLibraryButton.setVisible(false);
+    sendToSamplerButton.setVisible(false);
+    undoButton.setVisible(false);
+    redoButton.setVisible(false);
     previewLoopSeamButton.setVisible(hasSamplerSample);
     selectionStatsLabel.setVisible(hasSamplerSample);
-    revertOriginalButton.setVisible(hasSamplerSample && audioEngine.hasOriginalSnapshot());
+    revertOriginalButton.setVisible(false);
     loopInNudgeLeft.setVisible(hasSamplerSample);
     loopInNudgeRight.setVisible(hasSamplerSample);
     loopOutNudgeLeft.setVisible(hasSamplerSample);
@@ -837,18 +847,8 @@ void EditComponent::resized()
     spectralToggleButton.setBounds(row1.removeFromLeft(95));
     row1.removeFromLeft(12);
 
-    // Right side of Row 1: Zoom & Export
-    exportButton.setBounds(row1.removeFromRight(30));
-    row1.removeFromRight(gap);
-    sendToSamplerButton.setBounds(row1.removeFromRight(30));
-    row1.removeFromRight(gap);
-    saveToLibraryButton.setBounds(row1.removeFromRight(30));
-    row1.removeFromRight(gap);
-    revertOriginalButton.setBounds(row1.removeFromRight(30));
-    row1.removeFromRight(gap);
-    redoButton.setBounds(row1.removeFromRight(30));
-    row1.removeFromRight(gap);
-    undoButton.setBounds(row1.removeFromRight(30));
+    // Right side of Row 1: Zoom & File Menu
+    fileMenuButton.setBounds(row1.removeFromRight(68));
     row1.removeFromRight(gap);
     zoomInButton.setBounds(row1.removeFromRight(26));
     row1.removeFromRight(2);
@@ -1923,27 +1923,96 @@ void EditComponent::generateSpectrogram()
         return;
     }
 
-    constexpr int fftOrder = 10; // 1024 points for high spectral resolution
+    constexpr int imgWidth = 800;
+    constexpr int imgHeight = 320;
+    spectrogramImage = juce::Image(juce::Image::RGB, imgWidth, imgHeight, true);
+
+    const int totalSamples = buf.getNumSamples();
+    const int numChannels = std::max(1, buf.getNumChannels());
+    const double nyquist = sr * 0.5;
+    const double minFreq = 20.0;
+    const double maxFreq = std::min(20000.0, nyquist);
+    const double logRatio = std::log(maxFreq / minFreq);
+
+    std::vector<float> binMagnitudes(static_cast<size_t>(imgWidth) * static_cast<size_t>(imgHeight), 0.0f);
+    float maxMag = 0.0001f;
+
+    // Precompute log-spaced target frequencies per image row
+    std::vector<double> rowFreqs(static_cast<size_t>(imgHeight));
+    for (int y = 0; y < imgHeight; ++y)
+    {
+        double normY = 1.0 - (static_cast<double>(y) / static_cast<double>(imgHeight));
+        rowFreqs[static_cast<size_t>(y)] = minFreq * std::exp(normY * logRatio);
+    }
+
+#if defined(OWMB_HAS_SIGNALSMITH_DSP)
+    // High-resolution Modified Real FFT (half-bin shifted, no awkward DC/Nyquist packing)
+    // with heuristically-optimal Kaiser window for sharper harmonics and lower leakage.
+    constexpr int fftSize = 2048;
+    constexpr int numBins = fftSize / 2;
+
+    signalsmith::windows::Kaiser kaiserWindow = signalsmith::windows::Kaiser::withBandwidth(4.0, true);
+    signalsmith::spectral::WindowedFFT<float> windowedFft;
+    windowedFft.setSize(fftSize, kaiserWindow, 0.5f);
+
+    std::vector<float> timeBuffer(static_cast<size_t>(fftSize), 0.0f);
+    std::vector<std::complex<float>> spectrum(static_cast<size_t>(numBins));
+    std::vector<float> magSpectrum(static_cast<size_t>(numBins), 0.0f);
+
+    const float invChannels = 1.0f / static_cast<float>(numChannels);
+    const double maxStartIdx = static_cast<double>(std::max(0, totalSamples - fftSize));
+
+    for (int x = 0; x < imgWidth; ++x)
+    {
+        const double fracX = (imgWidth > 1) ? (static_cast<double>(x) / static_cast<double>(imgWidth - 1)) : 0.0;
+        int sampleIdx = static_cast<int>(std::round(fracX * maxStartIdx));
+        sampleIdx = juce::jlimit(0, std::max(0, totalSamples - fftSize), sampleIdx);
+        const int available = std::min(fftSize, totalSamples - sampleIdx);
+
+        // Stereo-aware downmix into time buffer (zero-padded if clip < fftSize)
+        std::fill(timeBuffer.begin(), timeBuffer.end(), 0.0f);
+        for (int ch = 0; ch < numChannels; ++ch)
+        {
+            const float* chPtr = buf.getReadPointer(ch) + sampleIdx;
+            for (int i = 0; i < available; ++i)
+                timeBuffer[static_cast<size_t>(i)] += chPtr[i] * invChannels;
+        }
+
+        windowedFft.fft<true, false>(timeBuffer, spectrum);
+
+        for (int b = 0; b < numBins; ++b)
+            magSpectrum[static_cast<size_t>(b)] = std::abs(spectrum[static_cast<size_t>(b)]);
+
+        // Interpolate log-spaced frequency rows between half-bin-shifted MRFFT bands:
+        // band b is centered at freq = (b + 0.5) * sr / fftSize
+        const double freqToBinScale = static_cast<double>(fftSize) / sr;
+        const size_t colOffset = static_cast<size_t>(x) * static_cast<size_t>(imgHeight);
+        for (int y = 0; y < imgHeight; ++y)
+        {
+            double binPos = rowFreqs[static_cast<size_t>(y)] * freqToBinScale - 0.5;
+            binPos = juce::jlimit(0.0, static_cast<double>(numBins - 1), binPos);
+            int b0 = static_cast<int>(std::floor(binPos));
+            int b1 = std::min(numBins - 1, b0 + 1);
+            float t = static_cast<float>(binPos - static_cast<double>(b0));
+
+            float mag = magSpectrum[static_cast<size_t>(b0)] * (1.0f - t)
+                      + magSpectrum[static_cast<size_t>(b1)] * t;
+
+            binMagnitudes[colOffset + static_cast<size_t>(y)] = mag;
+            if (mag > maxMag)
+                maxMag = mag;
+        }
+    }
+    constexpr float floorDb = -72.0f;
+#else
+    constexpr int fftOrder = 10; // 1024 points
     constexpr int fftSize = 1 << fftOrder;
     constexpr int numBins = fftSize / 2;
-    int totalSamples = buf.getNumSamples();
-
-    int imgWidth = 600;
-    int imgHeight = 280;
-    spectrogramImage = juce::Image(juce::Image::RGB, imgWidth, imgHeight, true);
 
     juce::dsp::FFT fft(fftOrder);
     juce::dsp::WindowingFunction<float> window(fftSize, juce::dsp::WindowingFunction<float>::hann);
-
-    std::vector<std::vector<float>> binMagnitudes(imgWidth, std::vector<float>(imgHeight, 0.0f));
-    float maxMag = 0.0001f;
-
-    std::vector<float> fftBuffer(fftSize * 2, 0.0f);
+    std::vector<float> fftBuffer(static_cast<size_t>(fftSize * 2), 0.0f);
     const float* readPtr = buf.getReadPointer(0);
-
-    double nyquist = sr * 0.5;
-    double minFreq = 20.0;
-    double maxFreq = std::min(20000.0, nyquist);
 
     for (int x = 0; x < imgWidth; ++x)
     {
@@ -1952,35 +2021,42 @@ void EditComponent::generateSpectrogram()
             sampleIdx = std::max(0, totalSamples - fftSize);
 
         std::fill(fftBuffer.begin(), fftBuffer.end(), 0.0f);
-        std::copy(readPtr + sampleIdx, readPtr + sampleIdx + fftSize, fftBuffer.begin());
+        std::copy(readPtr + sampleIdx, readPtr + sampleIdx + std::min(fftSize, totalSamples - sampleIdx), fftBuffer.begin());
         window.multiplyWithWindowingTable(fftBuffer.data(), fftSize);
 
         fft.performRealOnlyForwardTransform(fftBuffer.data());
 
+        const size_t colOffset = static_cast<size_t>(x) * static_cast<size_t>(imgHeight);
         for (int y = 0; y < imgHeight; ++y)
         {
-            double normY = 1.0 - (static_cast<double>(y) / imgHeight);
-            double freq = minFreq * std::pow(maxFreq / minFreq, normY);
+            double freq = rowFreqs[static_cast<size_t>(y)];
             int bin = juce::jlimit(0, numBins - 1, static_cast<int>((freq / nyquist) * numBins));
 
-            float real = fftBuffer[2 * bin];
-            float imag = fftBuffer[2 * bin + 1];
+            float real = fftBuffer[static_cast<size_t>(2 * bin)];
+            float imag = fftBuffer[static_cast<size_t>(2 * bin + 1)];
             float mag = std::sqrt(real * real + imag * imag);
 
-            binMagnitudes[x][y] = mag;
-            if (mag > maxMag) maxMag = mag;
+            binMagnitudes[colOffset + static_cast<size_t>(y)] = mag;
+            if (mag > maxMag)
+                maxMag = mag;
         }
     }
+    constexpr float floorDb = -60.0f;
+#endif
+
+    // Render spectrogram image via direct BitmapData access
+    juce::Image::BitmapData bitmap(spectrogramImage, juce::Image::BitmapData::writeOnly);
+    const float invMaxMag = 1.0f / std::max(maxMag, 1e-6f);
+    const float invFloorRange = 1.0f / std::abs(floorDb);
 
     for (int x = 0; x < imgWidth; ++x)
     {
+        const size_t colOffset = static_cast<size_t>(x) * static_cast<size_t>(imgHeight);
         for (int y = 0; y < imgHeight; ++y)
         {
-            float mag = binMagnitudes[x][y];
-            float normMag = mag / maxMag;
-
-            float db = juce::Decibels::gainToDecibels(normMag, -60.0f);
-            float intensity = juce::jlimit(0.0f, 1.0f, (db + 60.0f) / 60.0f);
+            float normMag = binMagnitudes[colOffset + static_cast<size_t>(y)] * invMaxMag;
+            float db = juce::Decibels::gainToDecibels(normMag, floorDb);
+            float intensity = juce::jlimit(0.0f, 1.0f, (db - floorDb) * invFloorRange);
 
             juce::Colour pixelCol;
             if (intensity < 0.12f)
@@ -2008,7 +2084,7 @@ void EditComponent::generateSpectrogram()
                 pixelCol = juce::Colour(0xff, 0xd7, 0x00).interpolatedWith(juce::Colour(0xff, 0x00, 0x7f), t);
             }
 
-            spectrogramImage.setPixelAt(x, y, pixelCol);
+            bitmap.setPixelColour(x, y, pixelCol);
         }
     }
 
@@ -4433,6 +4509,78 @@ void EditComponent::previewLoopSeam()
     audioEngine.setPositionRatio(startRatio);
     audioEngine.play();
     repaint();
+}
+
+void EditComponent::showFileMenu()
+{
+    auto makeIcon = [](const char* svg, bool enabled) -> juce::Image
+    {
+        juce::Image img(juce::Image::ARGB, 16, 16, true);
+        juce::String svgStr(svg);
+        juce::Colour col = OpenWavLookAndFeel::textPrimary.withAlpha(enabled ? 0.95f : 0.35f);
+        svgStr = svgStr.replace("currentColor", "#" + col.toDisplayString(false));
+        if (auto xml = juce::XmlDocument::parse(svgStr))
+        {
+            if (auto drawable = juce::Drawable::createFromSVG(*xml))
+            {
+                juce::Graphics g(img);
+                drawable->drawWithin(g, juce::Rectangle<float>(1.0f, 1.0f, 14.0f, 14.0f),
+                                     juce::RectanglePlacement::centred, 1.0f);
+            }
+        }
+        return img;
+    };
+
+    static constexpr const char* kUndoSvg =
+        "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><polyline points=\"9 14 4 9 9 4\"/><path d=\"M20 20v-7a4 4 0 0 0-4-4H4\"/></svg>";
+    static constexpr const char* kRedoSvg =
+        "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><polyline points=\"15 14 20 9 15 4\"/><path d=\"M4 20v-7a4 4 0 0 1 4-4h12\"/></svg>";
+    static constexpr const char* kRevertSvg =
+        "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\"/><path d=\"M3 3v5h5\"/></svg>";
+    static constexpr const char* kSaveSvg =
+        "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z\"/><polyline points=\"17 21 17 13 7 13 7 21\"/><polyline points=\"7 3 7 8 15 8\"/></svg>";
+    static constexpr const char* kSamplerSvg =
+        "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"2\" y=\"4\" width=\"20\" height=\"16\" rx=\"2\"/><line x1=\"6\" y1=\"4\" x2=\"6\" y2=\"13\"/><line x1=\"10\" y1=\"4\" x2=\"10\" y2=\"13\"/><line x1=\"14\" y1=\"4\" x2=\"14\" y2=\"13\"/><line x1=\"18\" y1=\"4\" x2=\"18\" y2=\"13\"/><line x1=\"2\" y1=\"13\" x2=\"22\" y2=\"13\"/></svg>";
+    static constexpr const char* kExportSvg =
+        "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><polyline points=\"7 10 12 15 17 10\"/><line x1=\"12\" y1=\"15\" x2=\"12\" y2=\"3\"/></svg>";
+
+    const bool hasAudio = hasAudioToEdit();
+    const bool canUndo = undoButton.isEnabled();
+    const bool canRedo = redoButton.isEnabled();
+    const bool canRevert = hasAudio && audioEngine.hasOriginalSnapshot();
+
+#if JUCE_MAC
+    const juce::String undoLabel = "Undo  (Cmd+Z)";
+    const juce::String redoLabel = "Redo  (Cmd+Shift+Z)";
+#else
+    const juce::String undoLabel = "Undo  (Ctrl+Z)";
+    const juce::String redoLabel = "Redo  (Ctrl+Shift+Z)";
+#endif
+
+    juce::PopupMenu menu;
+    menu.addItem(1, undoLabel, canUndo, false, makeIcon(kUndoSvg, canUndo));
+    menu.addItem(2, redoLabel, canRedo, false, makeIcon(kRedoSvg, canRedo));
+    menu.addSeparator();
+    menu.addItem(3, "Revert to Original", canRevert, false, makeIcon(kRevertSvg, canRevert));
+    menu.addSeparator();
+    menu.addItem(4, "Save to Library", hasAudio, false, makeIcon(kSaveSvg, hasAudio));
+    menu.addItem(5, "Send to Sample Map", hasAudio, false, makeIcon(kSamplerSvg, hasAudio));
+    menu.addItem(6, "Export Edited Audio...", hasAudio, false, makeIcon(kExportSvg, hasAudio));
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&fileMenuButton),
+        [this](int result)
+        {
+            switch (result)
+            {
+                case 1: performUndo(); break;
+                case 2: performRedo(); break;
+                case 3: revertOriginalButton.triggerClick(); break;
+                case 4: saveEditedCopyToLibrary(); break;
+                case 5: sendEditedToSampleMap(); break;
+                case 6: exportEdited(); break;
+                default: break;
+            }
+        });
 }
 
 void EditComponent::showMoreDspMenu()

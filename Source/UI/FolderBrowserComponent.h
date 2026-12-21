@@ -254,6 +254,9 @@ private:
     void finalizeFolderNode(FolderNode* node);
     void setSubtreeExpanded(FolderNode* node, bool expanded);
     void toggleFolderRow(FolderNode* node, bool recursiveSubtree);
+    bool nodeMatchesFolderFilter(const FolderNode* node, const juce::String& lowerFilter) const;
+    void collectSubtreeItemIndices(const FolderNode* node, std::vector<size_t>& outIndices) const;
+    void includeAllUnderFolder(const juce::String& folderPath);
 
     bool handleKeyNavigation(const juce::KeyPress& key);
     void showFolderContextMenu(FolderNode* folder);
@@ -268,9 +271,17 @@ private:
     static constexpr int ColumnHeaderHeight = 26;
 
     juce::Label summaryLabel;
+    juce::TextEditor folderFilterEditor;
+    juce::ComboBox sortCombo;
+    juce::TextButton toggleExcludedButton { "Hide Excl" };
+    juce::TextButton addFolderToolbarButton { "+ Folder" };
     juce::TextButton expandAllButton { "Expand All" };
     juce::TextButton collapseAllButton { "Collapse All" };
     juce::TextButton emptyStateAddButton { "+ Add Folder" };
+
+    int folderSortMode { 0 }; // 0=A-Z, 1=Z-A, 2=Most Samples, 3=Fewest Samples
+    bool showExcludedFolders { true };
+    juce::String folderFilterText;
 
     SmoothFolderListBox listBox;
 
