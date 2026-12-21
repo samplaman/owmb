@@ -1,4 +1,5 @@
 #include "SamplerRackComponent.h"
+#include "RackGrungeTexture.h"
 #include "SampleMapComponent.h"
 #include "ToastOverlay.h"
 #include "../Models/SoundFont2Format.h"
@@ -505,91 +506,26 @@ void SamplerRackUnitComponent::paint(juce::Graphics& g)
     g.setGradientFill(chassisGrad);
     g.fillRoundedRectangle(bounds, 5.0f);
 
-    // Deterministic grunge wear (seeded per slot so it never flickers)
+    // High-detail procedural grunge / worn-steel image mask (cached once, unique crop per slot)
     constexpr float earWidth = 38.0f;
     const auto faceArea = bounds.withTrimmedLeft(earWidth).withTrimmedRight(earWidth);
+    const std::uint32_t grungeSeed = static_cast<std::uint32_t>(currentSlot.id.hashCode64() & 0xFFFFFFFFu);
+    RackGrungeTexture::drawOnRackPanel(g, bounds, earWidth, grungeSeed);
+
+    // Subtle edge grime vignette
     {
         g.saveState();
         juce::Path clipPath;
         clipPath.addRoundedRectangle(bounds, 5.0f);
         g.reduceClipRegion(clipPath);
-
-        juce::Random rng(static_cast<juce::int64>(currentSlot.id.hashCode64() ^ 0x5A3C9E21LL));
-
-        // Scuffed brushed metal grain
-        for (float y = bounds.getY() + 2.0f; y < bounds.getBottom(); y += 3.0f)
-        {
-            const float a = 0.015f + rng.nextFloat() * 0.025f;
-            g.setColour(rng.nextBool() ? juce::Colours::white.withAlpha(a)
-                                       : juce::Colours::black.withAlpha(a * 1.4f));
-            g.fillRect(bounds.getX(), y, bounds.getWidth(), 1.0f);
-        }
-
-        // Grime / dust / oil smudges
-        const int smudgeCount = 7;
-        for (int i = 0; i < smudgeCount; ++i)
-        {
-            const float sx = bounds.getX() + rng.nextFloat() * bounds.getWidth();
-            const float sy = bounds.getY() + rng.nextFloat() * bounds.getHeight();
-            const float sr = 24.0f + rng.nextFloat() * 58.0f;
-            const juce::Colour grimeCol = rng.nextBool()
-                ? juce::Colour(10, 9, 8).withAlpha(0.16f + rng.nextFloat() * 0.14f)
-                : juce::Colour(68, 56, 40).withAlpha(0.06f + rng.nextFloat() * 0.07f);
-            juce::ColourGradient smudge(grimeCol, sx, sy, grimeCol.withAlpha(0.0f), sx + sr, sy + sr * 0.6f, true);
-            g.setGradientFill(smudge);
-            g.fillEllipse(sx - sr, sy - sr * 0.6f, sr * 2.0f, sr * 1.2f);
-        }
-
-        // Fine surface scratches
-        const int scratchCount = 14;
-        for (int i = 0; i < scratchCount; ++i)
-        {
-            const float x1 = bounds.getX() + rng.nextFloat() * bounds.getWidth();
-            const float y1 = bounds.getY() + rng.nextFloat() * bounds.getHeight();
-            const float len = 10.0f + rng.nextFloat() * 44.0f;
-            const float angle = (rng.nextFloat() - 0.5f) * 0.35f;
-            const float x2 = x1 + std::cos(angle) * len;
-            const float y2 = y1 + std::sin(angle) * len;
-            g.setColour(juce::Colour(195, 190, 178).withAlpha(0.05f + rng.nextFloat() * 0.08f));
-            g.drawLine(x1, y1, x2, y2, 0.7f + rng.nextFloat() * 0.4f);
-        }
-
-        // Paint chips & worn bare-metal flecks along top & bottom edges
-        const int chipCount = 18;
-        for (int i = 0; i < chipCount; ++i)
-        {
-            const bool onTop = rng.nextBool();
-            const float cx = bounds.getX() + rng.nextFloat() * bounds.getWidth();
-            const float cy = onTop ? (bounds.getY() + rng.nextFloat() * 3.5f)
-                                   : (bounds.getBottom() - rng.nextFloat() * 3.5f);
-            const float cw = 1.5f + rng.nextFloat() * 5.0f;
-            const float ch = 1.0f + rng.nextFloat() * 2.0f;
-            g.setColour(juce::Colour(156, 152, 142).withAlpha(0.16f + rng.nextFloat() * 0.22f));
-            g.fillRect(cx, cy, cw, ch);
-        }
-
-        // Fine dark grit speckle
-        for (int i = 0; i < 65; ++i)
-        {
-            const float px = bounds.getX() + rng.nextFloat() * bounds.getWidth();
-            const float py = bounds.getY() + rng.nextFloat() * bounds.getHeight();
-            const float sz = 1.0f + rng.nextFloat() * 1.4f;
-            g.setColour(rng.nextBool()
-                ? juce::Colour(8, 7, 6).withAlpha(0.18f + rng.nextFloat() * 0.20f)
-                : juce::Colour(160, 150, 132).withAlpha(0.04f + rng.nextFloat() * 0.07f));
-            g.fillRect(px, py, sz, sz);
-        }
-
-        // Corner/edge grime vignette
-        juce::ColourGradient edgeTop(juce::Colour(8, 7, 6).withAlpha(0.32f), 0.0f, bounds.getY(),
+        juce::ColourGradient edgeTop(juce::Colour(6, 5, 4).withAlpha(0.42f), 0.0f, bounds.getY(),
                                      juce::Colours::transparentBlack, 0.0f, bounds.getY() + 14.0f, false);
         g.setGradientFill(edgeTop);
         g.fillRect(bounds.withHeight(14.0f));
-        juce::ColourGradient edgeBot(juce::Colours::transparentBlack, 0.0f, bounds.getBottom() - 16.0f,
-                                     juce::Colour(8, 7, 6).withAlpha(0.38f), 0.0f, bounds.getBottom(), false);
+        juce::ColourGradient edgeBot(juce::Colours::transparentBlack, 0.0f, bounds.getBottom() - 18.0f,
+                                     juce::Colour(6, 5, 4).withAlpha(0.48f), 0.0f, bounds.getBottom(), false);
         g.setGradientFill(edgeBot);
-        g.fillRect(bounds.withTop(bounds.getBottom() - 16.0f));
-
+        g.fillRect(bounds.withTop(bounds.getBottom() - 18.0f));
         g.restoreState();
     }
 

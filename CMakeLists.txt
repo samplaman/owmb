@@ -190,6 +190,7 @@ juce_add_binary_data(OpenWavAssets
         "${CMAKE_CURRENT_SOURCE_DIR}/splashit.png"
         "${CMAKE_CURRENT_SOURCE_DIR}/samplesonics.com.png"
         "${CMAKE_CURRENT_SOURCE_DIR}/overlay.png"
+        "${CMAKE_CURRENT_SOURCE_DIR}/rack_heavy_wear.jpg"
 )
 
 target_sources(OpenWav PRIVATE
