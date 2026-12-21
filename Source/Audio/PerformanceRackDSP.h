@@ -48,7 +48,9 @@ enum class PerformanceEffectType : int
     MidiChordProgression,
     MidiLFO,
     ConvolutionReverb,
-    MidiArpeggiator
+    MidiArpeggiator,
+    SfxGenerator,
+    WavetableSynth
 };
 
 struct EffectParamInfo
@@ -1184,6 +1186,215 @@ private:
     std::atomic<float> swingPct { 0.0f };     // 0..65%
     std::atomic<float> latchMode { 0.0f };    // 0=Off, 1=On
     std::atomic<float> velModeIdx { 0.0f };   // 0=Input, 1=Fixed 100, 2=Accent 1-4
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  26. Procedural DSP SFX & Foley Generator (MIDI-Controlled)
+// ─────────────────────────────────────────────────────────────────────────────
+class RackSfxGenerator : public RackEffectBase
+{
+public:
+    RackSfxGenerator();
+    void prepare(double sampleRate, int maxBlockSize) override;
+    void reset() override;
+    void process(juce::AudioBuffer<float>& buffer) override;
+    void processMidiBlock(juce::MidiBuffer& midiMessages, int numSamples, double sampleRate);
+
+    PerformanceEffectType getType() const override { return PerformanceEffectType::SfxGenerator; }
+    juce::String getName() const override { return "SFX Generator"; }
+    juce::Colour getAccentColour() const override { return juce::Colour(245, 158, 11); }
+
+    std::vector<EffectParamInfo> getParameterInfos() const override;
+    void setParameter(const juce::String& paramId, float value) override;
+    float getParameter(const juce::String& paramId) const override;
+
+    juce::StringArray getPresetNames() const override;
+    void loadPreset(int presetIndex) override;
+
+    float getTelemetryMeter() const override { return currentTelemetryMeter.load(std::memory_order_relaxed); }
+
+private:
+    struct SvfState
+    {
+        float ic1eq { 0.0f };
+        float ic2eq { 0.0f };
+        void reset() { ic1eq = 0.0f; ic2eq = 0.0f; }
+        void process(float x, float cutoffHz, float q, double sr, float& outLp, float& outBp, float& outHp);
+    };
+
+    struct OneShotVoice
+    {
+        bool active { false };
+        int engineType { 0 };     // 0=Footsteps, 3=Thunder, 6=Whoosh, 8=Heartbeat, 9=Explosion, 10=Gunshot, 11=Laser, 14=Impact
+        int surfaceType { 0 };    // 0=Gravel, 1=Wood, 2=Snow, 3=Grass, 4=Metal
+        float ageSec { 0.0f };
+        float durationSec { 0.45f };
+        float velocity { 0.8f };
+        float pitchScale { 1.0f };
+        float pan { 0.0f };       // -1..1
+        float randSeed { 0.5f };
+        float bodyPhase { 0.0f };
+        float subPhase { 0.0f };
+        float crunchHold { 0.0f };
+        float lpState { 0.0f };
+        SvfState svf1;
+        SvfState svf2;
+    };
+
+    static constexpr int kMaxOneShotVoices = 8;
+
+    float nextRandBipolar();
+    float nextRandUnipolar();
+    void triggerOneShot(int engine, int surface, int midiNote, float velocity);
+
+    std::array<OneShotVoice, kMaxOneShotVoices> voices {};
+    int nextVoiceIdx { 0 };
+    uint32_t rngState { 0x9E3779B9u };
+
+    // Continuous / ambient DSP states
+    SvfState windSvfL, windSvfR;
+    SvfState rainBedSvfL, rainBedSvfR;
+    SvfState rainDropSvf;
+    SvfState fireLowSvf, firePopSvf;
+    SvfState oceanSvfL, oceanSvfR;
+    float brownL { 0.0f }, brownR { 0.0f };
+    float pinkL { 0.0f }, pinkR { 0.0f };
+    float lfoPhase1 { 0.0f }, lfoPhase2 { 0.25f };
+    float dropEnvL { 0.0f }, dropEnvR { 0.0f };
+    float popEnvL { 0.0f }, popEnvR { 0.0f };
+    float gateEnv { 0.0f };
+
+    // MIDI state (atomic for safe cross-thread reads/writes)
+    std::atomic<int> heldNotesCount { 0 };
+    std::atomic<int> lastMidiNote { 60 };
+    std::atomic<float> lastVelocity { 0.8f };
+    std::atomic<float> modWheel { 0.0f };
+    std::atomic<float> currentTelemetryMeter { 0.0f };
+
+    // Pending triggers queued from processMidiBlock()
+    struct PendingTrigger
+    {
+        int note { 60 };
+        float velocity { 0.8f };
+    };
+    static constexpr int kMaxPendingTriggers = 16;
+    juce::SpinLock triggerLock;
+    std::array<PendingTrigger, kMaxPendingTriggers> pendingTriggers {};
+    int pendingTriggerCount { 0 };
+
+    // User parameters
+    std::atomic<float> engineIdx { 0.0f };       // 0..15
+    std::atomic<float> surfaceIdx { 0.0f };      // 0..4
+    std::atomic<float> intensityPct { 75.0f };   // 0..100
+    std::atomic<float> tonePct { 50.0f };        // 0..100
+    std::atomic<float> spacePct { 35.0f };       // 0..100
+    std::atomic<float> decayMs { 450.0f };       // 50..4000
+    std::atomic<float> triggerModeIdx { 0.0f };  // 0=MIDI Gate/Hit, 1=Continuous
+    std::atomic<float> levelPct { 75.0f };       // 0..100
+    std::atomic<float> mixPct { 100.0f };        // 0..100
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  27. MIDI-Controlled Wavetable Synth (Supports Dropped Audio Samples)
+// ─────────────────────────────────────────────────────────────────────────────
+class RackWavetableSynth : public RackEffectBase
+{
+public:
+    static constexpr int kNumFrames = 32;
+    static constexpr int kFrameSize = 256;
+
+    RackWavetableSynth();
+    void prepare(double sampleRate, int maxBlockSize) override;
+    void reset() override;
+    void process(juce::AudioBuffer<float>& buffer) override;
+    void processMidiBlock(juce::MidiBuffer& midiMessages, int numSamples, double sampleRate);
+
+    PerformanceEffectType getType() const override { return PerformanceEffectType::WavetableSynth; }
+    juce::String getName() const override { return "Wavetable Synth"; }
+    juce::Colour getAccentColour() const override { return juce::Colour(56, 189, 248); }
+
+    std::vector<EffectParamInfo> getParameterInfos() const override;
+    void setParameter(const juce::String& paramId, float value) override;
+    float getParameter(const juce::String& paramId) const override;
+
+    juce::StringArray getPresetNames() const override;
+    void loadPreset(int presetIndex) override;
+
+    bool loadWavetableFromFile(const juce::File& file);
+    void loadBuiltInWavetable(int tableIndex);
+    juce::String getSampleFilePath() const;
+    juce::String getSampleDisplayName() const;
+
+    float getTelemetryMeter() const override { return currentTelemetryMeter.load(std::memory_order_relaxed); }
+
+private:
+    struct WavetableData
+    {
+        std::array<std::array<float, kFrameSize>, kNumFrames> frames {};
+        juce::String filePath;
+        juce::String displayName { "Analog Morph" };
+    };
+
+    struct SvfFilter
+    {
+        float ic1eq { 0.0f };
+        float ic2eq { 0.0f };
+        void reset() { ic1eq = 0.0f; ic2eq = 0.0f; }
+        float processLp(float x, float cutoffHz, float q, double sr);
+    };
+
+    struct Voice
+    {
+        bool active { false };
+        bool gateOpen { false };
+        int midiNote { 60 };
+        float velocity { 0.8f };
+        float phaseA { 0.0f };
+        float phaseB { 0.0f };
+        float envLevel { 0.0f };
+        int envStage { 0 }; // 0=idle, 1=attack, 2=sustain, 3=release
+        uint64_t ageOrder { 0 };
+        SvfFilter filterL;
+        SvfFilter filterR;
+    };
+
+    static constexpr int kMaxVoices = 8;
+
+    float readTableSample(const WavetableData& tbl, float phase01, float framePos01) const;
+    void startVoice(int note, float velocity);
+    void releaseVoice(int note);
+
+    mutable juce::SpinLock tableLock;
+    std::shared_ptr<const WavetableData> activeTable;
+
+    std::array<Voice, kMaxVoices> voices {};
+    uint64_t voiceAgeCounter { 0 };
+
+    struct PendingMidiEvent
+    {
+        bool isNoteOn { true };
+        int note { 60 };
+        float velocity { 0.8f };
+    };
+    static constexpr int kMaxPendingMidi = 32;
+    juce::SpinLock midiLock;
+    std::array<PendingMidiEvent, kMaxPendingMidi> pendingMidi {};
+    int pendingMidiCount { 0 };
+
+    std::atomic<float> modWheel { 0.0f };
+    std::atomic<float> pitchBendSemitones { 0.0f };
+    std::atomic<float> currentTelemetryMeter { 0.0f };
+
+    // User parameters
+    std::atomic<float> positionPct { 20.0f };    // 0..100%
+    std::atomic<float> morphPct { 0.0f };        // 0..100%
+    std::atomic<float> unisonPct { 25.0f };      // 0..100%
+    std::atomic<float> cutoffHz { 4200.0f };     // 80..16000 Hz
+    std::atomic<float> resPct { 15.0f };         // 0..100%
+    std::atomic<float> attackMs { 12.0f };       // 1..2000 ms
+    std::atomic<float> releaseMs { 320.0f };     // 20..4000 ms
+    std::atomic<float> levelPct { 75.0f };       // 0..100%
+    std::atomic<float> mixPct { 100.0f };        // 0..100%
 };
 
 // ─────────────────────────────────────────────────────────────────────────────

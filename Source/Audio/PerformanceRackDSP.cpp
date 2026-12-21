@@ -3526,6 +3526,8 @@ std::shared_ptr<RackEffectBase> PerformanceRackDSP::createEffect(PerformanceEffe
         case PerformanceEffectType::MidiLFO:              return std::make_shared<RackMidiLFO>();
         case PerformanceEffectType::ConvolutionReverb:    return std::make_shared<RackConvolutionReverb>();
         case PerformanceEffectType::MidiArpeggiator:      return std::make_shared<RackMidiArpeggiator>();
+        case PerformanceEffectType::SfxGenerator:         return std::make_shared<RackSfxGenerator>();
+        case PerformanceEffectType::WavetableSynth:       return std::make_shared<RackWavetableSynth>();
         default: break;
     }
     return nullptr;
@@ -4459,6 +4461,16 @@ void PerformanceRackDSP::processMidiBlock(juce::MidiBuffer& midiMessages,
                 if (auto* arpFx = dynamic_cast<RackMidiArpeggiator*>(fx.get()))
                     arpFx->processMidiBlock(midiMessages, numSamples, currentSampleRate, hostBpm, hostPlaying);
             }
+            else if (fx->getType() == PerformanceEffectType::SfxGenerator && !fx->getBypassed())
+            {
+                if (auto* sfxFx = dynamic_cast<RackSfxGenerator*>(fx.get()))
+                    sfxFx->processMidiBlock(midiMessages, numSamples, currentSampleRate);
+            }
+            else if (fx->getType() == PerformanceEffectType::WavetableSynth && !fx->getBypassed())
+            {
+                if (auto* wtFx = dynamic_cast<RackWavetableSynth*>(fx.get()))
+                    wtFx->processMidiBlock(midiMessages, numSamples, currentSampleRate);
+            }
             else if (numSamples > 0 && fx->getType() == PerformanceEffectType::MidiLFO && !fx->getBypassed())
             {
                 if (auto* lfoFx = dynamic_cast<RackMidiLFO*>(fx.get()))
@@ -5224,6 +5236,1318 @@ void RackMidiArpeggiator::processMidiBlock(juce::MidiBuffer& midiMessages,
     }
 
     midiMessages.swapWith(out);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  26. Procedural DSP SFX & Foley Generator (MIDI-Controlled)
+// ─────────────────────────────────────────────────────────────────────────────
+void RackSfxGenerator::SvfState::process(float x, float cutoffHz, float q, double sr,
+                                         float& outLp, float& outBp, float& outHp)
+{
+    const float safeSr = static_cast<float>(std::max(8000.0, sr));
+    const float clampedFc = juce::jlimit(20.0f, safeSr * 0.44f, cutoffHz);
+    const float clampedQ = juce::jlimit(0.5f, 18.0f, q);
+    const float g = std::tan(juce::MathConstants<float>::pi * clampedFc / safeSr);
+    const float k = 1.0f / clampedQ;
+    const float a1 = 1.0f / (1.0f + g * (g + k));
+    const float a2 = g * a1;
+    const float a3 = g * a2;
+    const float v3 = x - ic2eq;
+    const float v1 = a1 * ic1eq + a2 * v3;
+    const float v2 = ic2eq + a2 * ic1eq + a3 * v3;
+    ic1eq = 2.0f * v1 - ic1eq;
+    ic2eq = 2.0f * v2 - ic2eq;
+    outLp = v2;
+    outBp = v1;
+    outHp = x - k * v1 - v2;
+}
+
+RackSfxGenerator::RackSfxGenerator()
+{
+    reset();
+}
+
+void RackSfxGenerator::prepare(double sampleRate, int /*maxBlockSize*/)
+{
+    currentSampleRate = std::max(8000.0, sampleRate);
+    reset();
+}
+
+void RackSfxGenerator::reset()
+{
+    for (auto& v : voices)
+        v = OneShotVoice {};
+    nextVoiceIdx = 0;
+
+    windSvfL.reset();
+    windSvfR.reset();
+    rainBedSvfL.reset();
+    rainBedSvfR.reset();
+    rainDropSvf.reset();
+    fireLowSvf.reset();
+    firePopSvf.reset();
+    oceanSvfL.reset();
+    oceanSvfR.reset();
+
+    brownL = brownR = 0.0f;
+    pinkL = pinkR = 0.0f;
+    lfoPhase1 = 0.0f;
+    lfoPhase2 = 0.25f;
+    dropEnvL = dropEnvR = 0.0f;
+    popEnvL = popEnvR = 0.0f;
+    gateEnv = 0.0f;
+
+    heldNotesCount.store(0, std::memory_order_relaxed);
+    currentTelemetryMeter.store(0.0f, std::memory_order_relaxed);
+
+    const juce::SpinLock::ScopedLockType sl(triggerLock);
+    pendingTriggerCount = 0;
+}
+
+float RackSfxGenerator::nextRandBipolar()
+{
+    uint32_t x = rngState;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    rngState = (x != 0u) ? x : 0x9E3779B9u;
+    return static_cast<float>(static_cast<int32_t>(rngState)) * (1.0f / 2147483648.0f);
+}
+
+float RackSfxGenerator::nextRandUnipolar()
+{
+    return nextRandBipolar() * 0.5f + 0.5f;
+}
+
+void RackSfxGenerator::triggerOneShot(int engine, int surface, int midiNote, float velocity)
+{
+    OneShotVoice& v = voices[static_cast<size_t>(nextVoiceIdx)];
+    nextVoiceIdx = (nextVoiceIdx + 1) % kMaxOneShotVoices;
+
+    v = OneShotVoice {};
+    v.active = true;
+    v.engineType = engine;
+    v.surfaceType = surface;
+    v.ageSec = 0.0f;
+    v.velocity = juce::jlimit(0.05f, 1.0f, velocity);
+    v.randSeed = nextRandUnipolar();
+    v.pan = nextRandBipolar() * juce::jlimit(0.0f, 1.0f, spacePct.load(std::memory_order_relaxed) * 0.01f) * 0.7f;
+
+    const float notePitch = std::pow(2.0f, (static_cast<float>(midiNote) - 60.0f) / 12.0f);
+    const float jitter = 0.90f + v.randSeed * 0.20f;
+    v.pitchScale = juce::jlimit(0.25f, 4.0f, notePitch * jitter);
+
+    const float baseDecaySec = juce::jlimit(0.05f, 4.0f, decayMs.load(std::memory_order_relaxed) * 0.001f);
+    if (engine == 0) // Footsteps
+        v.durationSec = juce::jlimit(0.08f, 1.2f, baseDecaySec * (0.45f + 0.20f * v.randSeed));
+    else if (engine == 3) // Thunder
+        v.durationSec = juce::jlimit(0.8f, 6.0f, baseDecaySec * (2.2f + 0.8f * v.randSeed));
+    else if (engine == 6) // Whoosh
+        v.durationSec = juce::jlimit(0.15f, 4.0f, baseDecaySec * 1.15f);
+    else if (engine == 8) // Heartbeat
+        v.durationSec = juce::jlimit(0.45f, 1.5f, baseDecaySec * 0.9f);
+    else if (engine == 9) // Explosion
+        v.durationSec = juce::jlimit(0.7f, 6.0f, baseDecaySec * (2.0f + 0.7f * v.randSeed));
+    else if (engine == 10) // Gunshot
+        v.durationSec = juce::jlimit(0.25f, 2.5f, baseDecaySec * 0.85f);
+    else if (engine == 11) // Laser / Sci-Fi
+        v.durationSec = juce::jlimit(0.12f, 2.0f, baseDecaySec * 0.7f);
+    else if (engine == 14) // Door Slam / Impact
+        v.durationSec = juce::jlimit(0.2f, 2.0f, baseDecaySec * 0.75f);
+    else
+        v.durationSec = baseDecaySec;
+}
+
+std::vector<EffectParamInfo> RackSfxGenerator::getParameterInfos() const
+{
+    return {
+        { "engine", "SFX Engine", 0.0f, 15.0f, 0.0f, "", true,
+          { "Footsteps", "Wind", "Rain", "Thunder", "Fire Crackle", "Ocean Surf", "Whoosh",
+            "Water Stream", "Heartbeat", "Explosion", "Gunshot", "Laser / Sci-Fi",
+            "Siren / Alarm", "Vinyl / Static", "Door Slam", "Crickets / Night" } },
+        { "surface", "Surface", 0.0f, 4.0f, 0.0f, "", true,
+          { "Gravel", "Wood", "Snow", "Grass", "Metal" } },
+        { "intensity", "Intensity", 0.0f, 100.0f, 75.0f, "%" },
+        { "tone", "Tone", 0.0f, 100.0f, 50.0f, "%" },
+        { "space", "Space", 0.0f, 100.0f, 35.0f, "%" },
+        { "decay", "Decay", 50.0f, 4000.0f, 450.0f, " ms" },
+        { "triggerMode", "Trigger", 0.0f, 1.0f, 0.0f, "", true,
+          { "MIDI Gate/Hit", "Continuous" } },
+        { "level", "Level", 0.0f, 100.0f, 75.0f, "%" },
+        { "mix", "Mix", 0.0f, 100.0f, 100.0f, "%" }
+    };
+}
+
+void RackSfxGenerator::setParameter(const juce::String& paramId, float value)
+{
+    if (paramId == "engine")           engineIdx.store(juce::jlimit(0.0f, 15.0f, value), std::memory_order_relaxed);
+    else if (paramId == "surface")     surfaceIdx.store(juce::jlimit(0.0f, 4.0f, value), std::memory_order_relaxed);
+    else if (paramId == "intensity")   intensityPct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+    else if (paramId == "tone")        tonePct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+    else if (paramId == "space")       spacePct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+    else if (paramId == "decay")       decayMs.store(juce::jlimit(50.0f, 4000.0f, value), std::memory_order_relaxed);
+    else if (paramId == "triggerMode") triggerModeIdx.store(juce::jlimit(0.0f, 1.0f, value), std::memory_order_relaxed);
+    else if (paramId == "level")       levelPct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+    else if (paramId == "mix")         mixPct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+}
+
+float RackSfxGenerator::getParameter(const juce::String& paramId) const
+{
+    if (paramId == "engine")           return engineIdx.load(std::memory_order_relaxed);
+    if (paramId == "surface")          return surfaceIdx.load(std::memory_order_relaxed);
+    if (paramId == "intensity")        return intensityPct.load(std::memory_order_relaxed);
+    if (paramId == "tone")             return tonePct.load(std::memory_order_relaxed);
+    if (paramId == "space")            return spacePct.load(std::memory_order_relaxed);
+    if (paramId == "decay")            return decayMs.load(std::memory_order_relaxed);
+    if (paramId == "triggerMode")      return triggerModeIdx.load(std::memory_order_relaxed);
+    if (paramId == "level")            return levelPct.load(std::memory_order_relaxed);
+    if (paramId == "mix")              return mixPct.load(std::memory_order_relaxed);
+    return 0.0f;
+}
+
+juce::StringArray RackSfxGenerator::getPresetNames() const
+{
+    return {
+        "Footsteps - Gravel Walk",
+        "Footsteps - Wood Floor",
+        "Footsteps - Snow Crunch",
+        "Footsteps - Grass Step",
+        "Footsteps - Metal Grate",
+        "Wind - Howling Gale",
+        "Wind - Soft Breeze",
+        "Rain - Steady Drizzle",
+        "Rain - Heavy Downpour",
+        "Thunder - Distant Roll",
+        "Thunder - Close Crack",
+        "Fire - Campfire Crackle",
+        "Fire - Roaring Hearth",
+        "Ocean - Rolling Surf",
+        "Ocean - Stormy Waves",
+        "Whoosh - Cinematic Sweep",
+        "Whoosh - Fast Whip",
+        "Water - Forest Brook",
+        "Water - Cave Drip Stream",
+        "Heartbeat - Deep Pulse",
+        "Explosion - Massive Boom",
+        "Explosion - Small Blast",
+        "Gunshot - Pistol Crack",
+        "Gunshot - Cannon Thump",
+        "Laser - Sci-Fi Zap",
+        "Siren - Emergency Sweep",
+        "Static - Dusty Vinyl",
+        "Impact - Heavy Door Slam",
+        "Crickets - Summer Night"
+    };
+}
+
+void RackSfxGenerator::loadPreset(int presetIndex)
+{
+    auto set = [&](float eng, float surf, float inten, float tone, float space,
+                   float dec, float trig, float lvl) {
+        engineIdx.store(eng, std::memory_order_relaxed);
+        surfaceIdx.store(surf, std::memory_order_relaxed);
+        intensityPct.store(inten, std::memory_order_relaxed);
+        tonePct.store(tone, std::memory_order_relaxed);
+        spacePct.store(space, std::memory_order_relaxed);
+        decayMs.store(dec, std::memory_order_relaxed);
+        triggerModeIdx.store(trig, std::memory_order_relaxed);
+        levelPct.store(lvl, std::memory_order_relaxed);
+        mixPct.store(100.0f, std::memory_order_relaxed);
+    };
+
+    switch (presetIndex)
+    {
+        case 0:  set(0,  0, 80, 52, 30,  360, 0, 85); break; // Footsteps - Gravel
+        case 1:  set(0,  1, 75, 42, 22,  260, 0, 88); break; // Footsteps - Wood
+        case 2:  set(0,  2, 82, 58, 28,  480, 0, 82); break; // Footsteps - Snow
+        case 3:  set(0,  3, 72, 48, 35,  380, 0, 82); break; // Footsteps - Grass
+        case 4:  set(0,  4, 88, 70, 40,  420, 0, 80); break; // Footsteps - Metal
+        case 5:  set(1,  0, 85, 58, 75,  900, 1, 72); break; // Wind - Howling Gale
+        case 6:  set(1,  0, 45, 38, 65, 1100, 1, 68); break; // Wind - Soft Breeze
+        case 7:  set(2,  1, 55, 48, 70,  600, 1, 72); break; // Rain - Steady Drizzle
+        case 8:  set(2,  4, 92, 68, 85,  600, 1, 76); break; // Rain - Heavy Downpour
+        case 9:  set(3,  0, 90, 34, 80, 2200, 0, 92); break; // Thunder - Distant Roll
+        case 10: set(3,  0, 98, 68, 75, 1400, 0, 95); break; // Thunder - Close Crack
+        case 11: set(4,  0, 68, 55, 45,  500, 1, 78); break; // Fire - Campfire Crackle
+        case 12: set(4,  0, 94, 42, 60,  650, 1, 84); break; // Fire - Roaring Hearth
+        case 13: set(5,  0, 72, 40, 85, 1400, 1, 74); break; // Ocean - Rolling Surf
+        case 14: set(5,  0, 95, 58, 92, 1600, 1, 80); break; // Ocean - Stormy Waves
+        case 15: set(6,  0, 85, 55, 70,  950, 0, 84); break; // Whoosh - Cinematic Sweep
+        case 16: set(6,  0, 95, 78, 55,  260, 0, 86); break; // Whoosh - Fast Whip
+        case 17: set(7,  0, 68, 58, 72,  700, 1, 76); break; // Water - Forest Brook
+        case 18: set(7,  0, 42, 72, 85,  900, 1, 74); break; // Water - Cave Drip Stream
+        case 19: set(8,  0, 85, 35, 25,  680, 0, 92); break; // Heartbeat - Deep Pulse
+        case 20: set(9,  0, 98, 42, 85, 2400, 0, 92); break; // Explosion - Massive Boom
+        case 21: set(9,  0, 80, 62, 55,  950, 0, 88); break; // Explosion - Small Blast
+        case 22: set(10, 0, 92, 66, 55,  520, 0, 90); break; // Gunshot - Pistol Crack
+        case 23: set(10, 0, 96, 30, 72, 1200, 0, 92); break; // Gunshot - Cannon Thump
+        case 24: set(11, 0, 88, 62, 45,  320, 0, 82); break; // Laser - Sci-Fi Zap
+        case 25: set(12, 0, 80, 52, 65,  500, 0, 72); break; // Siren - Emergency Sweep
+        case 26: set(13, 0, 62, 48, 50,  500, 1, 78); break; // Static - Dusty Vinyl
+        case 27: set(14, 1, 90, 44, 40,  560, 0, 90); break; // Impact - Heavy Door Slam
+        case 28: set(15, 0, 74, 60, 80,  700, 1, 70); break; // Crickets - Summer Night
+        default: break;
+    }
+}
+
+void RackSfxGenerator::processMidiBlock(juce::MidiBuffer& midiMessages,
+                                        int /*numSamples*/,
+                                        double /*sampleRate*/)
+{
+    int held = heldNotesCount.load(std::memory_order_relaxed);
+    const int eng = juce::jlimit(0, 15, static_cast<int>(std::round(engineIdx.load(std::memory_order_relaxed))));
+    const bool isOneShotEngine = (eng == 0 || eng == 3 || eng == 6 || eng == 8
+                                  || eng == 9 || eng == 10 || eng == 11 || eng == 14);
+
+    for (const auto meta : midiMessages)
+    {
+        const auto msg = meta.getMessage();
+        if (msg.isNoteOn())
+        {
+            const int note = msg.getNoteNumber();
+            const float vel = juce::jlimit(0.05f, 1.0f, static_cast<float>(msg.getVelocity()) / 127.0f);
+            ++held;
+            lastMidiNote.store(note, std::memory_order_relaxed);
+            lastVelocity.store(vel, std::memory_order_relaxed);
+
+            if (isOneShotEngine && triggerLock.tryEnter())
+            {
+                if (pendingTriggerCount < kMaxPendingTriggers)
+                    pendingTriggers[static_cast<size_t>(pendingTriggerCount++)] = { note, vel };
+                triggerLock.exit();
+            }
+        }
+        else if (msg.isNoteOff())
+        {
+            held = std::max(0, held - 1);
+        }
+        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+        {
+            held = 0;
+        }
+        else if (msg.isController() && msg.getControllerNumber() == 1) // Mod wheel
+        {
+            modWheel.store(static_cast<float>(msg.getControllerValue()) / 127.0f, std::memory_order_relaxed);
+        }
+    }
+
+    heldNotesCount.store(held, std::memory_order_relaxed);
+}
+
+void RackSfxGenerator::process(juce::AudioBuffer<float>& buffer)
+{
+    if (isBypassed.load(std::memory_order_relaxed))
+    {
+        float m = currentTelemetryMeter.load(std::memory_order_relaxed);
+        currentTelemetryMeter.store(m * 0.85f, std::memory_order_relaxed);
+        return;
+    }
+
+    const int numChannels = buffer.getNumChannels();
+    const int numSamples = buffer.getNumSamples();
+    if (numChannels <= 0 || numSamples <= 0)
+        return;
+
+    const int eng = juce::jlimit(0, 15, static_cast<int>(std::round(engineIdx.load(std::memory_order_relaxed))));
+    const int surf = juce::jlimit(0, 4, static_cast<int>(std::round(surfaceIdx.load(std::memory_order_relaxed))));
+    const float intenParam = juce::jlimit(0.0f, 1.0f, intensityPct.load(std::memory_order_relaxed) * 0.01f);
+    const float tone = juce::jlimit(0.0f, 1.0f, tonePct.load(std::memory_order_relaxed) * 0.01f);
+    const float space = juce::jlimit(0.0f, 1.0f, spacePct.load(std::memory_order_relaxed) * 0.01f);
+    const bool continuousMode = (triggerModeIdx.load(std::memory_order_relaxed) >= 0.5f);
+    const float outGain = juce::jlimit(0.0f, 1.5f, levelPct.load(std::memory_order_relaxed) * 0.012f);
+    const float mix = juce::jlimit(0.0f, 1.0f, mixPct.load(std::memory_order_relaxed) * 0.01f);
+    const float mod = modWheel.load(std::memory_order_relaxed);
+    const float vel = lastVelocity.load(std::memory_order_relaxed);
+    const int midiNote = lastMidiNote.load(std::memory_order_relaxed);
+    const float noteShift = juce::jlimit(0.35f, 3.0f, std::pow(2.0f, (static_cast<float>(midiNote) - 60.0f) / 18.0f));
+    const float dt = 1.0f / static_cast<float>(std::max(8000.0, currentSampleRate));
+
+    // Drain queued MIDI one-shot triggers
+    if (triggerLock.tryEnter())
+    {
+        for (int i = 0; i < pendingTriggerCount; ++i)
+        {
+            const auto& t = pendingTriggers[static_cast<size_t>(i)];
+            triggerOneShot(eng, surf, t.note, t.velocity);
+        }
+        pendingTriggerCount = 0;
+        triggerLock.exit();
+    }
+
+    const bool ambientEngine = (eng == 1 || eng == 2 || eng == 4 || eng == 5
+                                || eng == 7 || eng == 12 || eng == 13 || eng == 15);
+    const float targetGate = (ambientEngine && (continuousMode || heldNotesCount.load(std::memory_order_relaxed) > 0)) ? 1.0f : 0.0f;
+    const float gateAtk = std::exp(-dt / 0.08f);
+    const float gateRel = std::exp(-dt / juce::jlimit(0.06f, 2.5f, decayMs.load(std::memory_order_relaxed) * 0.001f));
+    const float effectiveInten = juce::jlimit(0.05f, 1.25f, intenParam * (0.65f + 0.35f * vel) + mod * 0.35f);
+
+    float* chL = buffer.getWritePointer(0);
+    float* chR = (numChannels > 1) ? buffer.getWritePointer(1) : nullptr;
+    float peak = 0.0f;
+
+    for (int s = 0; s < numSamples; ++s)
+    {
+        const float wL = nextRandBipolar();
+        const float wR = nextRandBipolar();
+
+        // Smooth noise colours
+        brownL = (brownL + 0.035f * wL) * 0.992f;
+        brownR = (brownR + 0.035f * wR) * 0.992f;
+        pinkL = 0.85f * pinkL + 0.15f * wL;
+        pinkR = 0.85f * pinkR + 0.15f * wR;
+
+        // Ambient gate
+        const float coeff = (targetGate > gateEnv) ? gateAtk : gateRel;
+        gateEnv = coeff * gateEnv + (1.0f - coeff) * targetGate;
+
+        float genL = 0.0f;
+        float genR = 0.0f;
+
+        // 1. Ambient / Continuous DSP engines
+        if (gateEnv > 0.0005f)
+        {
+            if (eng == 1) // Wind
+            {
+                lfoPhase1 += (0.09f + 0.22f * effectiveInten) * dt;
+                lfoPhase2 += (0.04f + 0.11f * effectiveInten) * dt;
+                if (lfoPhase1 >= 1.0f) lfoPhase1 -= 1.0f;
+                if (lfoPhase2 >= 1.0f) lfoPhase2 -= 1.0f;
+
+                const float gust1 = 0.5f + 0.5f * std::sin(juce::MathConstants<float>::twoPi * lfoPhase1);
+                const float gust2 = 0.5f + 0.5f * std::sin(juce::MathConstants<float>::twoPi * lfoPhase2);
+                const float fcL = (180.0f + 950.0f * tone * (0.45f + 0.85f * gust1)) * noteShift;
+                const float fcR = (195.0f + 980.0f * tone * (0.45f + 0.85f * gust2)) * noteShift;
+                const float q = 1.6f + 4.2f * effectiveInten;
+
+                float lpL, bpL, hpL, lpR, bpR, hpR;
+                windSvfL.process(pinkL * 0.9f, fcL, q, currentSampleRate, lpL, bpL, hpL);
+                windSvfR.process(pinkR * 0.9f, fcR, q, currentSampleRate, lpR, bpR, hpR);
+                const float ampL = (0.35f + 0.75f * gust1) * gateEnv * effectiveInten;
+                const float ampR = (0.35f + 0.75f * gust2) * gateEnv * effectiveInten;
+                genL += (bpL * 1.15f + lpL * 0.4f) * ampL;
+                genR += (bpR * 1.15f + lpR * 0.4f) * ampR;
+            }
+            else if (eng == 2) // Rain
+            {
+                const float bedFc = (700.0f + 3600.0f * tone) * juce::jlimit(0.5f, 2.0f, noteShift);
+                float lpL, bpL, hpL, lpR, bpR, hpR;
+                rainBedSvfL.process(wL * 0.30f, bedFc, 0.7f, currentSampleRate, lpL, bpL, hpL);
+                rainBedSvfR.process(wR * 0.30f, bedFc * 1.04f, 0.7f, currentSampleRate, lpR, bpR, hpR);
+
+                // Poisson droplet impulses
+                const float dropRate = (6.0f + 65.0f * effectiveInten) * dt;
+                if (nextRandUnipolar() < dropRate)
+                    dropEnvL = 0.5f + 0.5f * nextRandUnipolar();
+                if (nextRandUnipolar() < dropRate)
+                    dropEnvR = 0.5f + 0.5f * nextRandUnipolar();
+
+                const float dropDecay = std::exp(-dt / (0.005f + 0.012f * (1.0f - tone)));
+                dropEnvL *= dropDecay;
+                dropEnvR *= dropDecay;
+
+                const float dropFreq = (1200.0f + 2800.0f * tone + surf * 380.0f) * juce::jlimit(0.6f, 1.8f, noteShift);
+                float dLp, dBp, dHp;
+                rainDropSvf.process((dropEnvL - dropEnvR) * 0.9f, dropFreq, 2.4f, currentSampleRate, dLp, dBp, dHp);
+
+                const float dropL = (dBp + dropEnvL * wL * 0.35f) * (0.4f + 0.6f * space);
+                const float dropR = (-dBp + dropEnvR * wR * 0.35f) * (0.4f + 0.6f * space);
+                genL += (bpL * 0.8f + lpL * 0.25f + dropL) * gateEnv * effectiveInten;
+                genR += (bpR * 0.8f + lpR * 0.25f + dropR) * gateEnv * effectiveInten;
+            }
+            else if (eng == 4) // Fire Crackle
+            {
+                float lp, bp, hp;
+                fireLowSvf.process(brownL * 2.2f, 130.0f + 160.0f * tone, 0.8f, currentSampleRate, lp, bp, hp);
+
+                const float popRate = (3.0f + 28.0f * effectiveInten) * dt;
+                if (nextRandUnipolar() < popRate)
+                    popEnvL = 0.6f + 0.4f * nextRandUnipolar();
+                if (nextRandUnipolar() < popRate)
+                    popEnvR = 0.6f + 0.4f * nextRandUnipolar();
+
+                const float popDecay = std::exp(-dt / 0.0045f);
+                popEnvL *= popDecay;
+                popEnvR *= popDecay;
+
+                float pLp, pBp, pHp;
+                firePopSvf.process((popEnvL * wL + popEnvR * wR) * 1.4f,
+                                   (1800.0f + 2400.0f * tone) * noteShift, 1.8f,
+                                   currentSampleRate, pLp, pBp, pHp);
+
+                genL += (lp * 0.9f + pHp * 0.7f + popEnvL * wL * 0.45f) * gateEnv * effectiveInten;
+                genR += (lp * 0.9f - pHp * 0.5f + popEnvR * wR * 0.45f) * gateEnv * effectiveInten;
+            }
+            else if (eng == 5) // Ocean Surf
+            {
+                lfoPhase1 += (0.06f + 0.09f * effectiveInten) * dt;
+                if (lfoPhase1 >= 1.0f) lfoPhase1 -= 1.0f;
+                const float wave = std::pow(0.5f + 0.5f * std::sin(juce::MathConstants<float>::twoPi * lfoPhase1), 1.7f);
+                const float waveFc = (160.0f + 1400.0f * wave * (0.5f + 0.7f * tone)) * noteShift;
+
+                float lpL, bpL, hpL, lpR, bpR, hpR;
+                oceanSvfL.process(pinkL * 0.85f, waveFc, 0.9f, currentSampleRate, lpL, bpL, hpL);
+                oceanSvfR.process(pinkR * 0.85f, waveFc * 1.06f, 0.9f, currentSampleRate, lpR, bpR, hpR);
+                const float swell = (0.18f + 0.95f * wave) * gateEnv * effectiveInten;
+                genL += (lpL * 0.9f + bpL * 0.45f) * swell;
+                genR += (lpR * 0.9f + bpR * 0.45f) * swell;
+            }
+            else if (eng == 7) // Water Stream / Bubbling Brook
+            {
+                lfoPhase1 += (2.8f + 5.5f * effectiveInten) * dt;
+                lfoPhase2 += (3.7f + 6.2f * effectiveInten) * dt;
+                if (lfoPhase1 >= 1.0f) lfoPhase1 -= 1.0f;
+                if (lfoPhase2 >= 1.0f) lfoPhase2 -= 1.0f;
+
+                const float modL = 0.5f + 0.5f * std::sin(juce::MathConstants<float>::twoPi * lfoPhase1);
+                const float modR = 0.5f + 0.5f * std::sin(juce::MathConstants<float>::twoPi * lfoPhase2);
+                const float fcL = (420.0f + 1250.0f * tone * (0.4f + 0.9f * modL)) * noteShift;
+                const float fcR = (480.0f + 1320.0f * tone * (0.4f + 0.9f * modR)) * noteShift;
+
+                const float bubbleRate = (8.0f + 34.0f * effectiveInten) * dt;
+                if (nextRandUnipolar() < bubbleRate) dropEnvL = 0.6f + 0.4f * nextRandUnipolar();
+                if (nextRandUnipolar() < bubbleRate) dropEnvR = 0.6f + 0.4f * nextRandUnipolar();
+                const float bDec = std::exp(-dt / 0.018f);
+                dropEnvL *= bDec;
+                dropEnvR *= bDec;
+
+                float lpL, bpL, hpL, lpR, bpR, hpR;
+                oceanSvfL.process(pinkL * 0.65f + dropEnvL * wL * 0.7f, fcL, 2.8f + 2.5f * modL, currentSampleRate, lpL, bpL, hpL);
+                oceanSvfR.process(pinkR * 0.65f + dropEnvR * wR * 0.7f, fcR, 2.8f + 2.5f * modR, currentSampleRate, lpR, bpR, hpR);
+                genL += (bpL * 0.95f + lpL * 0.25f) * gateEnv * effectiveInten;
+                genR += (bpR * 0.95f + lpR * 0.25f) * gateEnv * effectiveInten;
+            }
+            else if (eng == 12) // Siren / Alarm
+            {
+                lfoPhase2 += (0.35f + 1.45f * effectiveInten) * dt;
+                if (lfoPhase2 >= 1.0f) lfoPhase2 -= 1.0f;
+                const float sweep = 0.5f + 0.5f * std::sin(juce::MathConstants<float>::twoPi * lfoPhase2);
+                const float sFreq = (380.0f + 520.0f * sweep * (0.5f + 0.8f * tone)) * noteShift;
+                lfoPhase1 += sFreq * dt;
+                if (lfoPhase1 >= 1.0f) lfoPhase1 -= 1.0f;
+
+                const float sig = 0.65f * std::sin(juce::MathConstants<float>::twoPi * lfoPhase1)
+                                + 0.30f * std::sin(juce::MathConstants<float>::twoPi * lfoPhase1 * 2.0f)
+                                + 0.12f * wL * 0.2f;
+                float lp, bp, hp;
+                windSvfL.process(sig, 1100.0f + 2200.0f * tone, 1.2f, currentSampleRate, lp, bp, hp);
+                const float panL = 0.65f + 0.35f * std::sin(juce::MathConstants<float>::twoPi * lfoPhase2) * space;
+                const float panR = 0.65f - 0.35f * std::sin(juce::MathConstants<float>::twoPi * lfoPhase2) * space;
+                genL += lp * panL * gateEnv * 0.72f;
+                genR += lp * panR * gateEnv * 0.72f;
+            }
+            else if (eng == 13) // Vinyl / Radio Static
+            {
+                const float hissFc = (1600.0f + 5200.0f * tone) * juce::jlimit(0.5f, 1.8f, noteShift);
+                float lpL, bpL, hpL, lpR, bpR, hpR;
+                rainBedSvfL.process(pinkL * 0.35f + wL * 0.18f, hissFc, 0.8f, currentSampleRate, lpL, bpL, hpL);
+                rainBedSvfR.process(pinkR * 0.35f + wR * 0.18f, hissFc * 1.03f, 0.8f, currentSampleRate, lpR, bpR, hpR);
+
+                const float dustRate = (4.0f + 32.0f * effectiveInten) * dt;
+                if (nextRandUnipolar() < dustRate) popEnvL = 0.5f + 0.5f * nextRandUnipolar();
+                if (nextRandUnipolar() < dustRate) popEnvR = 0.5f + 0.5f * nextRandUnipolar();
+                const float dDec = std::exp(-dt / 0.0022f);
+                popEnvL *= dDec;
+                popEnvR *= dDec;
+
+                genL += (lpL * 0.55f + bpL * 0.35f + popEnvL * wL * 1.1f) * gateEnv * effectiveInten;
+                genR += (lpR * 0.55f + bpR * 0.35f + popEnvR * wR * 1.1f) * gateEnv * effectiveInten;
+            }
+            else if (eng == 15) // Crickets / Night
+            {
+                lfoPhase2 += (1.1f + 0.7f * effectiveInten) * dt;
+                if (lfoPhase2 >= 1.0f) lfoPhase2 -= 1.0f;
+                // Rhythmic burst gate: 3 quick chirps per cycle
+                const float burst = (lfoPhase2 < 0.42f) ? 1.0f : 0.0f;
+                const float pulse = std::max(0.0f, std::sin(juce::MathConstants<float>::twoPi * lfoPhase2 * 18.0f)) * burst;
+                const float cFreq = (3400.0f + 1600.0f * tone) * juce::jlimit(0.6f, 1.5f, noteShift);
+                lfoPhase1 += cFreq * dt;
+                if (lfoPhase1 >= 1.0f) lfoPhase1 -= 1.0f;
+
+                const float chirp = (std::sin(juce::MathConstants<float>::twoPi * lfoPhase1)
+                                     + 0.25f * std::sin(juce::MathConstants<float>::twoPi * lfoPhase1 * 2.0f)) * pulse;
+                const float nightBed = brownL * 0.45f;
+                genL += (chirp * 0.45f + nightBed) * gateEnv * effectiveInten;
+                genR += (chirp * 0.45f * (0.7f + 0.3f * space) + brownR * 0.45f) * gateEnv * effectiveInten;
+            }
+        }
+
+        // 2. Polyphonic One-Shot SFX voices (Footsteps, Thunder, Whoosh)
+        for (auto& v : voices)
+        {
+            if (!v.active)
+                continue;
+
+            const float t = v.ageSec / v.durationSec;
+            if (t >= 1.0f)
+            {
+                v.active = false;
+                continue;
+            }
+
+            float sample = 0.0f;
+
+            if (v.engineType == 0) // Footsteps
+            {
+                // Heel/toe body thump
+                const float bodyEnv = std::exp(-t * 14.0f);
+                const float bodyFreq = (65.0f + 45.0f * std::exp(-t * 22.0f))
+                                     * ((v.surfaceType == 1) ? 1.45f : (v.surfaceType == 4) ? 2.1f : 1.0f)
+                                     * v.pitchScale;
+                v.bodyPhase += bodyFreq * dt;
+                if (v.bodyPhase >= 1.0f) v.bodyPhase -= 1.0f;
+                const float thump = std::sin(juce::MathConstants<float>::twoPi * v.bodyPhase) * bodyEnv;
+
+                // Surface crunch/scrape burst
+                float crunchEnv = std::exp(-t * 6.5f);
+                if (v.surfaceType == 0) // Gravel: grainy bursts
+                {
+                    if (nextRandUnipolar() < 0.08f) v.crunchHold = 0.4f + 0.6f * nextRandUnipolar();
+                    v.crunchHold *= 0.92f;
+                    crunchEnv *= (0.45f + 0.85f * v.crunchHold);
+                }
+                else if (v.surfaceType == 2) // Snow: longer crisp crunch
+                {
+                    crunchEnv = std::sin(juce::jlimit(0.0f, 1.0f, t * 2.2f) * juce::MathConstants<float>::pi)
+                                * std::exp(-t * 3.0f);
+                }
+                else if (v.surfaceType == 3) // Grass: soft swish
+                {
+                    crunchEnv = std::exp(-t * 4.5f) * 0.7f;
+                }
+
+                float cFc = 1400.0f;
+                float cQ = 1.4f;
+                if (v.surfaceType == 0) { cFc = 2200.0f; cQ = 1.8f; }
+                else if (v.surfaceType == 1) { cFc = 520.0f; cQ = 3.2f; }
+                else if (v.surfaceType == 2) { cFc = 3000.0f; cQ = 1.2f; }
+                else if (v.surfaceType == 3) { cFc = 1100.0f; cQ = 0.9f; }
+                else if (v.surfaceType == 4) { cFc = 1850.0f; cQ = 6.5f; }
+
+                cFc *= (0.65f + 0.85f * tone) * v.pitchScale;
+                float lp, bp, hp;
+                v.svf1.process(wL * 0.85f, cFc, cQ, currentSampleRate, lp, bp, hp);
+
+                float bodyMix = (v.surfaceType == 1) ? 0.95f : (v.surfaceType == 2) ? 0.45f : 0.65f;
+                sample = (thump * bodyMix + bp * crunchEnv * 0.95f) * v.velocity * (0.75f + 0.45f * intenParam);
+            }
+            else if (v.engineType == 3) // Thunder
+            {
+                const float rumbleEnv = std::sin(juce::jlimit(0.0f, 1.0f, t * 6.0f) * juce::MathConstants<float>::halfPi)
+                                      * std::exp(-t * 2.6f);
+                const float crackEnv = std::exp(-t * 16.0f);
+                const float subMod = 0.55f + 0.45f * std::sin(juce::MathConstants<float>::twoPi * v.bodyPhase);
+                v.bodyPhase += (2.4f + 3.2f * v.randSeed) * dt;
+                if (v.bodyPhase >= 1.0f) v.bodyPhase -= 1.0f;
+
+                float lp, bp, hp;
+                v.svf1.process(brownL * 3.5f + wL * 0.4f, (90.0f + 240.0f * tone) * v.pitchScale, 0.9f,
+                               currentSampleRate, lp, bp, hp);
+                float cLp, cBp, cHp;
+                v.svf2.process(wR * crackEnv * 0.9f, 1400.0f + 1600.0f * tone, 1.5f,
+                               currentSampleRate, cLp, cBp, cHp);
+
+                sample = (lp * rumbleEnv * subMod * 1.4f + cBp * 0.6f) * v.velocity * (0.8f + 0.4f * intenParam);
+            }
+            else if (v.engineType == 6) // Whoosh / Sweep
+            {
+                const float env = std::sin(t * juce::MathConstants<float>::pi);
+                const float sweepFc = (180.0f + (1600.0f + 2400.0f * tone) * env * env) * v.pitchScale;
+                float lp, bp, hp;
+                v.svf1.process(pinkL * 0.95f, sweepFc, 2.2f + 3.0f * intenParam, currentSampleRate, lp, bp, hp);
+                sample = (bp * 1.35f + lp * 0.25f) * env * v.velocity * (0.8f + 0.4f * intenParam);
+            }
+            else if (v.engineType == 8) // Heartbeat (dual lub-dub)
+            {
+                const float t1 = t;
+                const float t2 = t - 0.28f;
+                float beat = 0.0f;
+                if (t1 >= 0.0f && t1 < 0.35f)
+                {
+                    const float e1 = std::exp(-t1 * 18.0f);
+                    const float f1 = (48.0f + 52.0f * std::exp(-t1 * 28.0f)) * v.pitchScale;
+                    v.bodyPhase += f1 * dt;
+                    if (v.bodyPhase >= 1.0f) v.bodyPhase -= 1.0f;
+                    beat += std::sin(juce::MathConstants<float>::twoPi * v.bodyPhase) * e1 * 1.1f;
+                }
+                if (t2 >= 0.0f && t2 < 0.35f)
+                {
+                    const float e2 = std::exp(-t2 * 21.0f);
+                    const float f2 = (42.0f + 44.0f * std::exp(-t2 * 30.0f)) * v.pitchScale;
+                    v.subPhase += f2 * dt;
+                    if (v.subPhase >= 1.0f) v.subPhase -= 1.0f;
+                    beat += std::sin(juce::MathConstants<float>::twoPi * v.subPhase) * e2 * 0.85f;
+                }
+                sample = beat * v.velocity * (0.85f + 0.4f * intenParam);
+            }
+            else if (v.engineType == 9) // Explosion
+            {
+                const float subEnv = std::exp(-t * 4.2f);
+                const float crackEnv = std::exp(-t * 14.0f);
+                const float debrisEnv = std::exp(-t * 2.2f);
+                const float fSub = (36.0f + 95.0f * std::exp(-t * 14.0f)) * v.pitchScale;
+                v.bodyPhase += fSub * dt;
+                if (v.bodyPhase >= 1.0f) v.bodyPhase -= 1.0f;
+                const float sub = std::sin(juce::MathConstants<float>::twoPi * v.bodyPhase) * subEnv;
+
+                float lp, bp, hp;
+                v.svf1.process(brownL * 3.8f + wL * 1.1f, (110.0f + 900.0f * tone * debrisEnv) * v.pitchScale,
+                               0.85f, currentSampleRate, lp, bp, hp);
+                sample = (sub * 0.95f + lp * debrisEnv * 1.35f + wR * crackEnv * 0.65f)
+                       * v.velocity * (0.85f + 0.45f * intenParam);
+            }
+            else if (v.engineType == 10) // Gunshot / Crack
+            {
+                const float snapEnv = std::exp(-t * 36.0f);
+                const float tailEnv = std::exp(-t * 5.2f);
+                const float fBoom = (70.0f + 160.0f * std::exp(-t * 32.0f)) * v.pitchScale;
+                v.bodyPhase += fBoom * dt;
+                if (v.bodyPhase >= 1.0f) v.bodyPhase -= 1.0f;
+                const float boom = std::sin(juce::MathConstants<float>::twoPi * v.bodyPhase) * std::exp(-t * 11.0f);
+
+                float lp, bp, hp;
+                v.svf1.process(wL * 1.3f, (900.0f + 2600.0f * tone) * v.pitchScale, 1.3f,
+                               currentSampleRate, lp, bp, hp);
+                sample = (wR * snapEnv * 1.25f + boom * 0.85f + (lp * 0.7f + bp * 0.65f) * tailEnv)
+                       * v.velocity * (0.85f + 0.45f * intenParam);
+            }
+            else if (v.engineType == 11) // Laser / Sci-Fi
+            {
+                const float env = std::exp(-t * 5.0f);
+                const float freq = (180.0f + (1600.0f + 2200.0f * tone) * std::exp(-t * 7.5f)) * v.pitchScale;
+                v.bodyPhase += freq * dt;
+                if (v.bodyPhase >= 1.0f) v.bodyPhase -= 1.0f;
+                const float saw = v.bodyPhase * 2.0f - 1.0f;
+                const float sine = std::sin(juce::MathConstants<float>::twoPi * v.bodyPhase);
+
+                float lp, bp, hp;
+                v.svf1.process(saw * 0.65f + sine * 0.55f, freq * 2.2f, 4.5f, currentSampleRate, lp, bp, hp);
+                sample = (lp * 0.8f + bp * 0.5f) * env * v.velocity * (0.75f + 0.35f * intenParam);
+            }
+            else if (v.engineType == 14) // Door Slam / Impact
+            {
+                const float bodyEnv = std::exp(-t * 10.5f);
+                const float rattleEnv = std::exp(-t * 6.5f) * (0.5f + 0.5f * std::sin(juce::MathConstants<float>::twoPi * t * 9.0f));
+                const float fBody = (62.0f + 88.0f * std::exp(-t * 24.0f)) * v.pitchScale;
+                v.bodyPhase += fBody * dt;
+                if (v.bodyPhase >= 1.0f) v.bodyPhase -= 1.0f;
+                const float body = std::sin(juce::MathConstants<float>::twoPi * v.bodyPhase) * bodyEnv;
+
+                float lp, bp, hp;
+                v.svf1.process(wL * 1.1f, (260.0f + 1200.0f * tone) * v.pitchScale, 2.2f,
+                               currentSampleRate, lp, bp, hp);
+                sample = (body * 1.1f + lp * bodyEnv * 0.9f + bp * rattleEnv * 0.55f)
+                       * v.velocity * (0.85f + 0.4f * intenParam);
+            }
+
+            v.ageSec += dt;
+
+            const float panL = std::cos((v.pan + 1.0f) * juce::MathConstants<float>::pi * 0.25f);
+            const float panR = std::sin((v.pan + 1.0f) * juce::MathConstants<float>::pi * 0.25f);
+            genL += sample * panL;
+            genR += sample * panR;
+        }
+
+        // Stereo width + soft limiter
+        const float mid = 0.5f * (genL + genR);
+        const float side = 0.5f * (genL - genR) * (0.5f + 1.1f * space);
+        const float wetL = std::tanh((mid + side) * outGain);
+        const float wetR = std::tanh((mid - side) * outGain);
+
+        const float dryL = chL[s];
+        chL[s] = dryL * (1.0f - mix) + wetL * mix;
+        if (chR != nullptr)
+        {
+            const float dryR = chR[s];
+            chR[s] = dryR * (1.0f - mix) + wetR * mix;
+        }
+
+        peak = std::max(peak, std::max(std::abs(wetL), std::abs(wetR)));
+    }
+
+    const float prevMeter = currentTelemetryMeter.load(std::memory_order_relaxed);
+    currentTelemetryMeter.store(std::max(peak, prevMeter * 0.85f), std::memory_order_relaxed);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  27. MIDI-Controlled Wavetable Synth (Supports Dropped Audio Samples)
+// ─────────────────────────────────────────────────────────────────────────────
+float RackWavetableSynth::SvfFilter::processLp(float x, float fc, float q, double sr)
+{
+    const float safeSr = static_cast<float>(std::max(8000.0, sr));
+    const float clampedFc = juce::jlimit(30.0f, safeSr * 0.44f, fc);
+    const float clampedQ = juce::jlimit(0.5f, 14.0f, q);
+    const float g = std::tan(juce::MathConstants<float>::pi * clampedFc / safeSr);
+    const float k = 1.0f / clampedQ;
+    const float a1 = 1.0f / (1.0f + g * (g + k));
+    const float a2 = g * a1;
+    const float a3 = g * a2;
+    const float v3 = x - ic2eq;
+    const float v1 = a1 * ic1eq + a2 * v3;
+    const float v2 = ic2eq + a2 * ic1eq + a3 * v3;
+    ic1eq = 2.0f * v1 - ic1eq;
+    ic2eq = 2.0f * v2 - ic2eq;
+    return v2;
+}
+
+RackWavetableSynth::RackWavetableSynth()
+{
+    loadBuiltInWavetable(0);
+    reset();
+}
+
+void RackWavetableSynth::prepare(double sampleRate, int /*maxBlockSize*/)
+{
+    currentSampleRate = std::max(8000.0, sampleRate);
+    reset();
+}
+
+void RackWavetableSynth::reset()
+{
+    for (auto& v : voices)
+        v = Voice {};
+    voiceAgeCounter = 0;
+    currentTelemetryMeter.store(0.0f, std::memory_order_relaxed);
+
+    const juce::SpinLock::ScopedLockType sl(midiLock);
+    pendingMidiCount = 0;
+}
+
+void RackWavetableSynth::loadBuiltInWavetable(int tableIndex)
+{
+    auto tbl = std::make_shared<WavetableData>();
+    const float twoPi = juce::MathConstants<float>::twoPi;
+
+    for (int f = 0; f < kNumFrames; ++f)
+    {
+        const float pos = static_cast<float>(f) / static_cast<float>(kNumFrames - 1);
+        float peak = 0.001f;
+
+        for (int i = 0; i < kFrameSize; ++i)
+        {
+            const float ph = static_cast<float>(i) / static_cast<float>(kFrameSize);
+            float sample = 0.0f;
+
+            if (tableIndex == 1) // Vocal Formant
+            {
+                const float f1 = 2.0f + 3.0f * pos;
+                const float f2 = 6.0f + 6.0f * (1.0f - pos);
+                sample = 0.55f * std::sin(twoPi * ph)
+                       + 0.32f * std::sin(twoPi * ph * std::floor(f1))
+                       + 0.24f * std::sin(twoPi * ph * std::floor(f2))
+                       + 0.14f * std::sin(twoPi * ph * (std::floor(f2) + 1.0f));
+                tbl->displayName = "Vocal Formant";
+            }
+            else if (tableIndex == 2) // Metallic Bell
+            {
+                const float modIdx = 0.6f + 4.0f * pos;
+                sample = std::sin(twoPi * ph + modIdx * std::sin(twoPi * ph * 3.0f))
+                       + 0.35f * std::sin(twoPi * ph * 5.0f * (1.0f - 0.1f * pos));
+                tbl->displayName = "Metallic Bell";
+            }
+            else if (tableIndex == 3) // Warm Pad
+            {
+                const int maxH = 2 + static_cast<int>(pos * 14.0f);
+                for (int h = 1; h <= maxH; ++h)
+                    sample += std::sin(twoPi * ph * static_cast<float>(h) + static_cast<float>(h) * pos * 0.7f)
+                              / (static_cast<float>(h) * 0.85f);
+                tbl->displayName = "Warm Pad";
+            }
+            else // 0: Analog Morph (Sine -> Tri -> Saw -> Pulse)
+            {
+                const float sine = std::sin(twoPi * ph);
+                const float tri = 1.0f - 4.0f * std::abs(ph - 0.5f);
+                const float saw = 2.0f * ph - 1.0f;
+                const float pw = 0.18f + 0.32f * (1.0f - pos);
+                const float pulse = (ph < pw) ? 1.0f : -1.0f;
+                if (pos < 0.333f)
+                    sample = sine + (tri - sine) * (pos * 3.0f);
+                else if (pos < 0.666f)
+                    sample = tri + (saw - tri) * ((pos - 0.333f) * 3.0f);
+                else
+                    sample = saw + (pulse - saw) * ((pos - 0.666f) * 3.0f);
+                tbl->displayName = "Analog Morph";
+            }
+
+            tbl->frames[static_cast<size_t>(f)][static_cast<size_t>(i)] = sample;
+            peak = std::max(peak, std::abs(sample));
+        }
+
+        const float inv = 0.95f / peak;
+        for (int i = 0; i < kFrameSize; ++i)
+            tbl->frames[static_cast<size_t>(f)][static_cast<size_t>(i)] *= inv;
+    }
+
+    const juce::SpinLock::ScopedLockType sl(tableLock);
+    activeTable = std::move(tbl);
+}
+
+bool RackWavetableSynth::loadWavetableFromFile(const juce::File& file)
+{
+    if (!file.existsAsFile())
+        return false;
+
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(file));
+    if (!reader || reader->lengthInSamples <= 0)
+        return false;
+
+    const int64_t totalSamples = std::min<int64_t>(reader->lengthInSamples, 44100 * 30);
+    if (totalSamples < 8)
+        return false;
+
+    juce::AudioBuffer<float> temp(static_cast<int>(reader->numChannels), static_cast<int>(totalSamples));
+    if (!reader->read(&temp, 0, static_cast<int>(totalSamples), 0, true, true))
+        return false;
+
+    // Mix down to mono and remove DC offset
+    std::vector<float> mono(static_cast<size_t>(totalSamples), 0.0f);
+    const int nCh = temp.getNumChannels();
+    double mean = 0.0;
+    for (int i = 0; i < static_cast<int>(totalSamples); ++i)
+    {
+        float sum = 0.0f;
+        for (int c = 0; c < nCh; ++c)
+            sum += temp.getSample(c, i);
+        const float m = sum / static_cast<float>(std::max(1, nCh));
+        mono[static_cast<size_t>(i)] = m;
+        mean += static_cast<double>(m);
+    }
+    mean /= static_cast<double>(totalSamples);
+    for (auto& s : mono)
+        s -= static_cast<float>(mean);
+
+    // Slice evenly into kNumFrames x kFrameSize wavetable frames
+    auto tbl = std::make_shared<WavetableData>();
+    tbl->filePath = file.getFullPathName();
+    tbl->displayName = file.getFileNameWithoutExtension();
+
+    const double maxStart = static_cast<double>(std::max<int64_t>(0, totalSamples - kFrameSize));
+    for (int f = 0; f < kNumFrames; ++f)
+    {
+        const double pos = (kNumFrames > 1) ? (static_cast<double>(f) / static_cast<double>(kNumFrames - 1)) : 0.0;
+        const double startIdx = pos * maxStart;
+        float framePeak = 0.0005f;
+
+        for (int i = 0; i < kFrameSize; ++i)
+        {
+            const double readPos = (totalSamples >= kFrameSize)
+                                       ? (startIdx + static_cast<double>(i))
+                                       : (std::fmod(startIdx + static_cast<double>(i) * (static_cast<double>(totalSamples) / static_cast<double>(kFrameSize)),
+                                                    static_cast<double>(totalSamples)));
+            const int i0 = juce::jlimit(0, static_cast<int>(totalSamples) - 1, static_cast<int>(readPos));
+            const int i1 = (i0 + 1) % static_cast<int>(totalSamples);
+            const float frac = static_cast<float>(readPos - std::floor(readPos));
+            const float s = mono[static_cast<size_t>(i0)] + (mono[static_cast<size_t>(i1)] - mono[static_cast<size_t>(i0)]) * frac;
+            // Subtle window edge taper so single-cycle loops don't click
+            const float edgeFade = (i < 8) ? (static_cast<float>(i) / 8.0f)
+                                 : (i >= kFrameSize - 8) ? (static_cast<float>(kFrameSize - 1 - i) / 8.0f)
+                                 : 1.0f;
+            const float val = s * (0.25f + 0.75f * edgeFade);
+            tbl->frames[static_cast<size_t>(f)][static_cast<size_t>(i)] = val;
+            framePeak = std::max(framePeak, std::abs(val));
+        }
+
+        const float inv = (framePeak > 0.002f) ? (0.95f / framePeak) : 1.0f;
+        for (int i = 0; i < kFrameSize; ++i)
+            tbl->frames[static_cast<size_t>(f)][static_cast<size_t>(i)] *= inv;
+    }
+
+    const juce::SpinLock::ScopedLockType sl(tableLock);
+    activeTable = std::move(tbl);
+    return true;
+}
+
+juce::String RackWavetableSynth::getSampleFilePath() const
+{
+    const juce::SpinLock::ScopedLockType sl(tableLock);
+    return activeTable ? activeTable->filePath : juce::String();
+}
+
+juce::String RackWavetableSynth::getSampleDisplayName() const
+{
+    const juce::SpinLock::ScopedLockType sl(tableLock);
+    return activeTable ? activeTable->displayName : juce::String("Analog Morph");
+}
+
+std::vector<EffectParamInfo> RackWavetableSynth::getParameterInfos() const
+{
+    return {
+        { "position",  "Position",  0.0f,    100.0f,   20.0f,   "%" },
+        { "morph",     "Morph",     0.0f,    100.0f,    0.0f,   "%" },
+        { "unison",    "Unison",    0.0f,    100.0f,   25.0f,   "%" },
+        { "cutoff",    "Cutoff",   80.0f,  16000.0f, 4200.0f,   " Hz" },
+        { "resonance", "Reso",      0.0f,    100.0f,   15.0f,   "%" },
+        { "attack",    "Attack",    1.0f,   2000.0f,   12.0f,   " ms" },
+        { "release",   "Release",  20.0f,   4000.0f,  320.0f,   " ms" },
+        { "level",     "Level",     0.0f,    100.0f,   75.0f,   "%" },
+        { "mix",       "Mix",       0.0f,    100.0f,  100.0f,   "%" }
+    };
+}
+
+void RackWavetableSynth::setParameter(const juce::String& paramId, float value)
+{
+    if (paramId == "position")       positionPct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+    else if (paramId == "morph")     morphPct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+    else if (paramId == "unison")    unisonPct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+    else if (paramId == "cutoff")    cutoffHz.store(juce::jlimit(80.0f, 16000.0f, value), std::memory_order_relaxed);
+    else if (paramId == "resonance") resPct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+    else if (paramId == "attack")    attackMs.store(juce::jlimit(1.0f, 2000.0f, value), std::memory_order_relaxed);
+    else if (paramId == "release")   releaseMs.store(juce::jlimit(20.0f, 4000.0f, value), std::memory_order_relaxed);
+    else if (paramId == "level")     levelPct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+    else if (paramId == "mix")       mixPct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+}
+
+float RackWavetableSynth::getParameter(const juce::String& paramId) const
+{
+    if (paramId == "position")       return positionPct.load(std::memory_order_relaxed);
+    if (paramId == "morph")          return morphPct.load(std::memory_order_relaxed);
+    if (paramId == "unison")         return unisonPct.load(std::memory_order_relaxed);
+    if (paramId == "cutoff")         return cutoffHz.load(std::memory_order_relaxed);
+    if (paramId == "resonance")      return resPct.load(std::memory_order_relaxed);
+    if (paramId == "attack")         return attackMs.load(std::memory_order_relaxed);
+    if (paramId == "release")        return releaseMs.load(std::memory_order_relaxed);
+    if (paramId == "level")          return levelPct.load(std::memory_order_relaxed);
+    if (paramId == "mix")            return mixPct.load(std::memory_order_relaxed);
+    return 0.0f;
+}
+
+juce::StringArray RackWavetableSynth::getPresetNames() const
+{
+    return {
+        "Analog Morph",
+        "Vocal Formant",
+        "Metallic Bell",
+        "Warm Detuned Pad",
+        "Plucky Lead",
+        "Deep Sub Bass"
+    };
+}
+
+void RackWavetableSynth::loadPreset(int presetIndex)
+{
+    switch (presetIndex)
+    {
+        case 0: // Analog Morph
+            loadBuiltInWavetable(0);
+            positionPct.store(25.0f, std::memory_order_relaxed);
+            morphPct.store(0.0f, std::memory_order_relaxed);
+            unisonPct.store(25.0f, std::memory_order_relaxed);
+            cutoffHz.store(4200.0f, std::memory_order_relaxed);
+            resPct.store(15.0f, std::memory_order_relaxed);
+            attackMs.store(12.0f, std::memory_order_relaxed);
+            releaseMs.store(320.0f, std::memory_order_relaxed);
+            break;
+        case 1: // Vocal Formant
+            loadBuiltInWavetable(1);
+            positionPct.store(45.0f, std::memory_order_relaxed);
+            morphPct.store(18.0f, std::memory_order_relaxed);
+            unisonPct.store(45.0f, std::memory_order_relaxed);
+            cutoffHz.store(5600.0f, std::memory_order_relaxed);
+            resPct.store(28.0f, std::memory_order_relaxed);
+            attackMs.store(65.0f, std::memory_order_relaxed);
+            releaseMs.store(620.0f, std::memory_order_relaxed);
+            break;
+        case 2: // Metallic Bell
+            loadBuiltInWavetable(2);
+            positionPct.store(55.0f, std::memory_order_relaxed);
+            morphPct.store(22.0f, std::memory_order_relaxed);
+            unisonPct.store(30.0f, std::memory_order_relaxed);
+            cutoffHz.store(9500.0f, std::memory_order_relaxed);
+            resPct.store(18.0f, std::memory_order_relaxed);
+            attackMs.store(2.0f, std::memory_order_relaxed);
+            releaseMs.store(1200.0f, std::memory_order_relaxed);
+            break;
+        case 3: // Warm Detuned Pad
+            loadBuiltInWavetable(3);
+            positionPct.store(62.0f, std::memory_order_relaxed);
+            morphPct.store(10.0f, std::memory_order_relaxed);
+            unisonPct.store(75.0f, std::memory_order_relaxed);
+            cutoffHz.store(2400.0f, std::memory_order_relaxed);
+            resPct.store(22.0f, std::memory_order_relaxed);
+            attackMs.store(340.0f, std::memory_order_relaxed);
+            releaseMs.store(1450.0f, std::memory_order_relaxed);
+            break;
+        case 4: // Plucky Lead
+            loadBuiltInWavetable(0);
+            positionPct.store(78.0f, std::memory_order_relaxed);
+            morphPct.store(35.0f, std::memory_order_relaxed);
+            unisonPct.store(40.0f, std::memory_order_relaxed);
+            cutoffHz.store(3200.0f, std::memory_order_relaxed);
+            resPct.store(42.0f, std::memory_order_relaxed);
+            attackMs.store(3.0f, std::memory_order_relaxed);
+            releaseMs.store(210.0f, std::memory_order_relaxed);
+            break;
+        case 5: // Deep Sub Bass
+            loadBuiltInWavetable(0);
+            positionPct.store(12.0f, std::memory_order_relaxed);
+            morphPct.store(12.0f, std::memory_order_relaxed);
+            unisonPct.store(12.0f, std::memory_order_relaxed);
+            cutoffHz.store(520.0f, std::memory_order_relaxed);
+            resPct.store(20.0f, std::memory_order_relaxed);
+            attackMs.store(6.0f, std::memory_order_relaxed);
+            releaseMs.store(180.0f, std::memory_order_relaxed);
+            break;
+        default:
+            break;
+    }
+    mixPct.store(100.0f, std::memory_order_relaxed);
+}
+
+void RackWavetableSynth::startVoice(int note, float velocity)
+{
+    int pick = -1;
+    uint64_t oldestAge = UINT64_MAX;
+    int oldestIdx = 0;
+
+    for (int i = 0; i < kMaxVoices; ++i)
+    {
+        auto& v = voices[static_cast<size_t>(i)];
+        if (!v.active)
+        {
+            pick = i;
+            break;
+        }
+        if (v.ageOrder < oldestAge)
+        {
+            oldestAge = v.ageOrder;
+            oldestIdx = i;
+        }
+    }
+
+    if (pick < 0)
+        pick = oldestIdx;
+
+    auto& v = voices[static_cast<size_t>(pick)];
+    v.active = true;
+    v.gateOpen = true;
+    v.midiNote = note;
+    v.velocity = juce::jlimit(0.05f, 1.0f, velocity);
+    v.phaseA = 0.0f;
+    v.phaseB = 0.13f;
+    v.envLevel = 0.0f;
+    v.envStage = 1;
+    v.ageOrder = ++voiceAgeCounter;
+    v.filterL.reset();
+    v.filterR.reset();
+}
+
+void RackWavetableSynth::releaseVoice(int note)
+{
+    for (auto& v : voices)
+    {
+        if (v.active && v.midiNote == note && v.gateOpen)
+        {
+            v.gateOpen = false;
+            v.envStage = 3;
+        }
+    }
+}
+
+void RackWavetableSynth::processMidiBlock(juce::MidiBuffer& midiMessages,
+                                          int /*numSamples*/,
+                                          double /*sampleRate*/)
+{
+    for (const auto meta : midiMessages)
+    {
+        const auto msg = meta.getMessage();
+        if (msg.isNoteOn())
+        {
+            if (midiLock.tryEnter())
+            {
+                if (pendingMidiCount < kMaxPendingMidi)
+                    pendingMidi[static_cast<size_t>(pendingMidiCount++)] = { true, msg.getNoteNumber(), msg.getVelocity() / 127.0f };
+                midiLock.exit();
+            }
+        }
+        else if (msg.isNoteOff())
+        {
+            if (midiLock.tryEnter())
+            {
+                if (pendingMidiCount < kMaxPendingMidi)
+                    pendingMidi[static_cast<size_t>(pendingMidiCount++)] = { false, msg.getNoteNumber(), 0.0f };
+                midiLock.exit();
+            }
+        }
+        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+        {
+            if (midiLock.tryEnter())
+            {
+                if (pendingMidiCount < kMaxPendingMidi)
+                    pendingMidi[static_cast<size_t>(pendingMidiCount++)] = { false, -1, 0.0f };
+                midiLock.exit();
+            }
+        }
+        else if (msg.isController() && msg.getControllerNumber() == 1)
+        {
+            modWheel.store(msg.getControllerValue() / 127.0f, std::memory_order_relaxed);
+        }
+        else if (msg.isPitchWheel())
+        {
+            const float norm = (static_cast<float>(msg.getPitchWheelValue()) - 8192.0f) / 8192.0f;
+            pitchBendSemitones.store(norm * 2.0f, std::memory_order_relaxed);
+        }
+    }
+}
+
+float RackWavetableSynth::readTableSample(const WavetableData& tbl, float phase01, float framePos01) const
+{
+    const float fp = juce::jlimit(0.0f, 1.0f, framePos01) * static_cast<float>(kNumFrames - 1);
+    const int f0 = juce::jlimit(0, kNumFrames - 1, static_cast<int>(fp));
+    const int f1 = std::min(kNumFrames - 1, f0 + 1);
+    const float fFrac = fp - static_cast<float>(f0);
+
+    float ph = phase01 - std::floor(phase01);
+    const float sp = ph * static_cast<float>(kFrameSize);
+    const int i0 = juce::jlimit(0, kFrameSize - 1, static_cast<int>(sp));
+    const int i1 = (i0 + 1) % kFrameSize;
+    const float sFrac = sp - static_cast<float>(i0);
+
+    const auto& row0 = tbl.frames[static_cast<size_t>(f0)];
+    const auto& row1 = tbl.frames[static_cast<size_t>(f1)];
+    const float a = row0[static_cast<size_t>(i0)] + (row0[static_cast<size_t>(i1)] - row0[static_cast<size_t>(i0)]) * sFrac;
+    const float b = row1[static_cast<size_t>(i0)] + (row1[static_cast<size_t>(i1)] - row1[static_cast<size_t>(i0)]) * sFrac;
+    return a + (b - a) * fFrac;
+}
+
+void RackWavetableSynth::process(juce::AudioBuffer<float>& buffer)
+{
+    if (isBypassed.load(std::memory_order_relaxed))
+    {
+        float m = currentTelemetryMeter.load(std::memory_order_relaxed);
+        currentTelemetryMeter.store(m * 0.85f, std::memory_order_relaxed);
+        return;
+    }
+
+    const int numChannels = buffer.getNumChannels();
+    const int numSamples = buffer.getNumSamples();
+    if (numChannels <= 0 || numSamples <= 0)
+        return;
+
+    // Drain MIDI queue
+    if (midiLock.tryEnter())
+    {
+        for (int i = 0; i < pendingMidiCount; ++i)
+        {
+            const auto& e = pendingMidi[static_cast<size_t>(i)];
+            if (e.isNoteOn)
+                startVoice(e.note, e.velocity);
+            else if (e.note < 0)
+            {
+                for (auto& v : voices)
+                {
+                    v.gateOpen = false;
+                    if (v.active) v.envStage = 3;
+                }
+            }
+            else
+                releaseVoice(e.note);
+        }
+        pendingMidiCount = 0;
+        midiLock.exit();
+    }
+
+    std::shared_ptr<const WavetableData> tbl;
+    if (tableLock.tryEnter())
+    {
+        tbl = activeTable;
+        tableLock.exit();
+    }
+    if (!tbl)
+        return;
+
+    const float basePos = juce::jlimit(0.0f, 1.0f, positionPct.load(std::memory_order_relaxed) * 0.01f + modWheel.load(std::memory_order_relaxed) * 0.65f);
+    const float morph = juce::jlimit(0.0f, 1.0f, morphPct.load(std::memory_order_relaxed) * 0.01f);
+    const float unison = juce::jlimit(0.0f, 1.0f, unisonPct.load(std::memory_order_relaxed) * 0.01f);
+    const float fc = juce::jlimit(80.0f, 16000.0f, cutoffHz.load(std::memory_order_relaxed));
+    const float q = 0.65f + juce::jlimit(0.0f, 1.0f, resPct.load(std::memory_order_relaxed) * 0.01f) * 8.5f;
+    const float atkSec = juce::jlimit(0.001f, 2.0f, attackMs.load(std::memory_order_relaxed) * 0.001f);
+    const float relSec = juce::jlimit(0.02f, 4.0f, releaseMs.load(std::memory_order_relaxed) * 0.001f);
+    const float outGain = juce::jlimit(0.0f, 1.5f, levelPct.load(std::memory_order_relaxed) * 0.011f);
+    const float mix = juce::jlimit(0.0f, 1.0f, mixPct.load(std::memory_order_relaxed) * 0.01f);
+    const float bendSemi = pitchBendSemitones.load(std::memory_order_relaxed);
+    const float dt = 1.0f / static_cast<float>(std::max(8000.0, currentSampleRate));
+    const float atkStep = dt / atkSec;
+    const float relCoeff = std::exp(-dt / (relSec * 0.35f));
+    const float detuneRatio = std::pow(2.0f, (unison * 0.28f) / 12.0f);
+
+    float* chL = buffer.getWritePointer(0);
+    float* chR = (numChannels > 1) ? buffer.getWritePointer(1) : nullptr;
+    float peak = 0.0f;
+
+    for (int s = 0; s < numSamples; ++s)
+    {
+        float sumL = 0.0f;
+        float sumR = 0.0f;
+
+        for (auto& v : voices)
+        {
+            if (!v.active)
+                continue;
+
+            if (v.envStage == 1) // Attack
+            {
+                v.envLevel += atkStep;
+                if (v.envLevel >= 1.0f)
+                {
+                    v.envLevel = 1.0f;
+                    v.envStage = 2;
+                }
+            }
+            else if (v.envStage == 3) // Release
+            {
+                v.envLevel *= relCoeff;
+                if (v.envLevel < 0.0008f)
+                {
+                    v.active = false;
+                    v.envLevel = 0.0f;
+                    continue;
+                }
+            }
+
+            const float freq = 440.0f * std::pow(2.0f, (static_cast<float>(v.midiNote) + bendSemi - 69.0f) / 12.0f);
+            v.phaseA += (freq * detuneRatio) * dt;
+            v.phaseB += (freq / detuneRatio) * dt;
+            if (v.phaseA >= 1.0f) v.phaseA -= 1.0f;
+            if (v.phaseB >= 1.0f) v.phaseB -= 1.0f;
+
+            // Phase distortion / morph
+            float phA = v.phaseA;
+            float phB = v.phaseB;
+            if (morph > 0.001f)
+            {
+                const float bend = 0.5f + 0.42f * morph;
+                phA = (phA < bend) ? (0.5f * phA / bend) : (0.5f + 0.5f * (phA - bend) / (1.0f - bend));
+                phB = (phB < bend) ? (0.5f * phB / bend) : (0.5f + 0.5f * (phB - bend) / (1.0f - bend));
+            }
+
+            const float oscL = readTableSample(*tbl, phA, basePos);
+            const float oscR = readTableSample(*tbl, phB, basePos);
+            const float envFc = juce::jlimit(60.0f, 16000.0f, fc * (0.25f + 0.75f * v.envLevel));
+            const float filL = v.filterL.processLp(oscL, envFc, q, currentSampleRate);
+            const float filR = v.filterR.processLp(oscR, envFc, q, currentSampleRate);
+
+            const float vGain = v.envLevel * v.velocity * 0.28f;
+            sumL += filL * vGain;
+            sumR += filR * vGain;
+        }
+
+        const float wetL = std::tanh(sumL * outGain);
+        const float wetR = std::tanh(sumR * outGain);
+
+        const float dryL = chL[s];
+        chL[s] = dryL * (1.0f - mix) + wetL * mix;
+        if (chR != nullptr)
+        {
+            const float dryR = chR[s];
+            chR[s] = dryR * (1.0f - mix) + wetR * mix;
+        }
+
+        peak = std::max(peak, std::max(std::abs(wetL), std::abs(wetR)));
+    }
+
+    const float prevMeter = currentTelemetryMeter.load(std::memory_order_relaxed);
+    currentTelemetryMeter.store(std::max(peak, prevMeter * 0.85f), std::memory_order_relaxed);
 }
 
 } // namespace openwav

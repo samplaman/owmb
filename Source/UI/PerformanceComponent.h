@@ -75,7 +75,8 @@ private:
 // ─────────────────────────────────────────────────────────────────────────────
 class RackUnitComponent : public juce::Component,
                           public juce::Button::Listener,
-                          public juce::ComboBox::Listener
+                          public juce::ComboBox::Listener,
+                          public juce::FileDragAndDropTarget
 {
 public:
     RackUnitComponent(std::shared_ptr<RackEffectBase> effect,
@@ -94,11 +95,18 @@ public:
     void buttonClicked(juce::Button* button) override;
     void comboBoxChanged(juce::ComboBox* comboBox) override;
 
+    // FileDragAndDropTarget (for dropping audio samples onto Wavetable Synth)
+    bool isInterestedInFileDrag(const juce::StringArray& files) override;
+    void fileDragEnter(const juce::StringArray& files, int x, int y) override;
+    void fileDragExit(const juce::StringArray& files) override;
+    void filesDropped(const juce::StringArray& files, int x, int y) override;
+
     void updateTelemetry();
     void syncKnobValues();
     void rebuildParameterControls();
     void updateLfoMapButtonText();
     void updateIrButtonText();
+    void updateWavetableButtonText();
     void setMapLfoCallback(std::function<void(RackUnitComponent*, std::shared_ptr<RackMidiLFO>)> cb) { mapLfoCallback = std::move(cb); }
 
 private:
@@ -125,6 +133,9 @@ private:
     juce::TextButton btnMapLfo { "Map: Unmapped" };
     juce::TextButton btnLoadIr { "Load IR..." };
     std::unique_ptr<juce::FileChooser> irFileChooser;
+    juce::TextButton btnLoadWavetable { "WT: Load/Drop..." };
+    std::unique_ptr<juce::FileChooser> wtFileChooser;
+    bool isFileDragHovering { false };
     juce::TextButton btnMoveUp { "Move Up" };
     juce::TextButton btnMoveDown { "Move Down" };
     juce::TextButton btnDelete { "X" };

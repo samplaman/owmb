@@ -484,6 +484,20 @@ RackUnitComponent::RackUnitComponent(std::shared_ptr<RackEffectBase> fx,
         addChildComponent(btnLoadIr);
     }
 
+    if (effect && effect->getType() == PerformanceEffectType::WavetableSynth)
+    {
+        btnLoadWavetable.setColour(juce::TextButton::buttonColourId, juce::Colour(56, 189, 248).withAlpha(0.24f));
+        btnLoadWavetable.setColour(juce::TextButton::textColourOffId, juce::Colour(125, 211, 252));
+        btnLoadWavetable.setTooltip("Click or drop any audio sample (.wav, .aif, .flac, .ogg, .mp3) onto this card to build a wavetable");
+        btnLoadWavetable.addListener(this);
+        addAndMakeVisible(btnLoadWavetable);
+        updateWavetableButtonText();
+    }
+    else
+    {
+        addChildComponent(btnLoadWavetable);
+    }
+
     rebuildParameterControls();
 }
 
@@ -602,6 +616,18 @@ void RackUnitComponent::paint(juce::Graphics& g)
     {
         g.setColour(juce::Colours::black.withAlpha(0.35f));
         g.fillRoundedRectangle(bounds.reduced(earWidth, 0.0f), 0.0f);
+    }
+
+    // 9. Drop highlight overlay for Wavetable sample drag-and-drop
+    if (isFileDragHovering)
+    {
+        const auto dropArea = bounds.reduced(earWidth, 1.0f);
+        g.setColour(juce::Colour(56, 189, 248).withAlpha(0.18f));
+        g.fillRoundedRectangle(dropArea, 4.0f);
+        g.setColour(juce::Colour(125, 211, 252));
+        g.drawRoundedRectangle(dropArea.reduced(1.0f), 4.0f, 2.0f);
+        g.setFont(juce::Font(juce::FontOptions(14.0f).withStyle("Bold")));
+        g.drawText("Drop Audio Sample to Build Wavetable", dropArea, juce::Justification::centred, false);
     }
 }
 
@@ -726,8 +752,9 @@ void RackUnitComponent::resized()
     btnMoveUp.setBounds(headerArea.removeFromRight(26).reduced(0, 3));
     headerArea.removeFromRight(12);
 
-    // Center preset combo (+ optional Edit Code, Map LFO, or Load IR button)
-    const int extraBtnSpace = btnEditScript.isVisible() ? 106 : ((btnMapLfo.isVisible() || btnLoadIr.isVisible()) ? 172 : 0);
+    // Center preset combo (+ optional Edit Code, Map LFO, Load IR, or Load/Drop WT button)
+    const int extraBtnSpace = btnEditScript.isVisible() ? 106
+        : ((btnMapLfo.isVisible() || btnLoadIr.isVisible() || btnLoadWavetable.isVisible()) ? 172 : 0);
     int presetWidth = juce::jlimit(110, 210, headerArea.getWidth() - extraBtnSpace - 16);
     presetCombo.setBounds(headerArea.removeFromLeft(presetWidth).reduced(0, 3));
     if (btnEditScript.isVisible())
@@ -744,6 +771,11 @@ void RackUnitComponent::resized()
     {
         headerArea.removeFromLeft(8);
         btnLoadIr.setBounds(headerArea.removeFromLeft(164).reduced(0, 3));
+    }
+    else if (btnLoadWavetable.isVisible())
+    {
+        headerArea.removeFromLeft(8);
+        btnLoadWavetable.setBounds(headerArea.removeFromLeft(164).reduced(0, 3));
     }
 
     // Parameter Knobs Row
@@ -839,6 +871,31 @@ void RackUnitComponent::buttonClicked(juce::Button* button)
                 });
         }
     }
+    else if (button == &btnLoadWavetable)
+    {
+        if (auto wtFx = std::dynamic_pointer_cast<RackWavetableSynth>(effect))
+        {
+            wtFileChooser = std::make_unique<juce::FileChooser>(
+                "Select Audio Sample for Wavetable (.wav, .aif, .flac, .ogg, .mp3)",
+                juce::File(),
+                "*.wav;*.aiff;*.aif;*.flac;*.ogg;*.mp3");
+
+            juce::Component::SafePointer<RackUnitComponent> safeUnit(this);
+            wtFileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                [safeUnit, wtFx](const juce::FileChooser& chooser) {
+                    const auto file = chooser.getResult();
+                    if (file.existsAsFile() && wtFx->loadWavetableFromFile(file))
+                    {
+                        if (safeUnit != nullptr)
+                        {
+                            safeUnit->updateWavetableButtonText();
+                            if (safeUnit->paramsChangedCallback)
+                                safeUnit->paramsChangedCallback();
+                        }
+                    }
+                });
+        }
+    }
 }
 
 void RackUnitComponent::updateIrButtonText()
@@ -848,6 +905,69 @@ void RackUnitComponent::updateIrButtonText()
         const juce::String irName = convFx->getIrDisplayName();
         btnLoadIr.setButtonText("IR: " + (irName.isNotEmpty() ? irName : "Load WAV..."));
     }
+}
+
+void RackUnitComponent::updateWavetableButtonText()
+{
+    if (auto wtFx = std::dynamic_pointer_cast<RackWavetableSynth>(effect))
+    {
+        const juce::String wtName = wtFx->getSampleDisplayName();
+        btnLoadWavetable.setButtonText("WT: " + (wtName.isNotEmpty() ? wtName : "Drop Audio..."));
+    }
+}
+
+bool RackUnitComponent::isInterestedInFileDrag(const juce::StringArray& files)
+{
+    if (!effect || effect->getType() != PerformanceEffectType::WavetableSynth)
+        return false;
+    for (const auto& path : files)
+    {
+        juce::File f(path);
+        if (f.hasFileExtension("wav;aiff;aif;flac;ogg;mp3;m4a;caf"))
+            return true;
+    }
+    return false;
+}
+
+void RackUnitComponent::fileDragEnter(const juce::StringArray& files, int /*x*/, int /*y*/)
+{
+    if (isInterestedInFileDrag(files))
+    {
+        isFileDragHovering = true;
+        repaint();
+    }
+}
+
+void RackUnitComponent::fileDragExit(const juce::StringArray& /*files*/)
+{
+    if (isFileDragHovering)
+    {
+        isFileDragHovering = false;
+        repaint();
+    }
+}
+
+void RackUnitComponent::filesDropped(const juce::StringArray& files, int /*x*/, int /*y*/)
+{
+    isFileDragHovering = false;
+    if (auto wtFx = std::dynamic_pointer_cast<RackWavetableSynth>(effect))
+    {
+        for (const auto& path : files)
+        {
+            juce::File f(path);
+            if (f.existsAsFile() && f.hasFileExtension("wav;aiff;aif;flac;ogg;mp3;m4a;caf"))
+            {
+                if (wtFx->loadWavetableFromFile(f))
+                {
+                    updateWavetableButtonText();
+                    if (paramsChangedCallback)
+                        paramsChangedCallback();
+                }
+                break;
+            }
+        }
+    }
+    repaint();
 }
 
 void RackUnitComponent::updateLfoMapButtonText()
@@ -878,6 +998,8 @@ void RackUnitComponent::comboBoxChanged(juce::ComboBox* comboBox)
                 syncKnobValues();
                 if (effect->getType() == PerformanceEffectType::ConvolutionReverb)
                     updateIrButtonText();
+                else if (effect->getType() == PerformanceEffectType::WavetableSynth)
+                    updateWavetableButtonText();
             }
             if (paramsChangedCallback)
                 paramsChangedCallback();
@@ -1126,6 +1248,11 @@ void PerformanceComponent::showAddEffectMenu()
     midiMenu.addItem(24, "MIDI LFO (Mappable)");
     m.addSubMenu("MIDI Effects", midiMenu);
 
+    juce::PopupMenu genMenu;
+    genMenu.addItem(27, "SFX & Foley Generator (MIDI)");
+    genMenu.addItem(28, "Wavetable Synth (MIDI / Drop Audio)");
+    m.addSubMenu("Generators & SFX", genMenu);
+
     m.addSeparator();
     m.addItem(22, "WaveScript DSP (User Code Module)");
 
@@ -1192,6 +1319,8 @@ void PerformanceComponent::showAddEffectMenu()
             case 24: type = PerformanceEffectType::MidiLFO; break;
             case 25: type = PerformanceEffectType::ConvolutionReverb; break;
             case 26: type = PerformanceEffectType::MidiArpeggiator; break;
+            case 27: type = PerformanceEffectType::SfxGenerator; break;
+            case 28: type = PerformanceEffectType::WavetableSynth; break;
             default: return;
         }
 
@@ -1406,6 +1535,8 @@ PerformanceRackState PerformanceComponent::getState() const
         }
         if (auto convFx = std::dynamic_pointer_cast<RackConvolutionReverb>(fx))
             res.irFilePath = convFx->getIrFilePath();
+        if (auto wtFx = std::dynamic_pointer_cast<RackWavetableSynth>(fx))
+            res.irFilePath = wtFx->getSampleFilePath();
         for (const auto& p : fx->getParameterInfos())
         {
             float val = fx->getParameter(p.id);
@@ -1451,6 +1582,11 @@ void PerformanceComponent::setState(const PerformanceRackState& state)
             {
                 if (es.irFilePath.isNotEmpty())
                     convFx->loadIrFromFile(juce::File(es.irFilePath));
+            }
+            if (auto wtFx = std::dynamic_pointer_cast<RackWavetableSynth>(fx))
+            {
+                if (es.irFilePath.isNotEmpty())
+                    wtFx->loadWavetableFromFile(juce::File(es.irFilePath));
             }
             auto pInfos = fx->getParameterInfos();
             for (size_t i = 0; i < pInfos.size() && i < es.parameters.size(); ++i)
