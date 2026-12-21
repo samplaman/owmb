@@ -483,7 +483,9 @@ std::vector<EffectParamInfo> RackDistortion::getParameterInfos() const
     return {
         { "drive", "Drive", 0.0f, 36.0f, 12.0f, "dB" },
         { "tone", "Tone", 0.0f, 1.0f, 0.5f, "" },
-        { "type", "Type", 0.0f, 4.0f, 0.0f, "", true, { "Tape", "Tube", "Overdrive", "Fuzz", "Hard Clip" } },
+        { "type", "Type", 0.0f, 9.0f, 0.0f, "", true,
+          { "Tape", "Tube", "Overdrive", "Fuzz", "Hard Clip",
+            "Wavefolder", "Diode", "Rectifier", "Bit-Fold", "Console" } },
         { "outgain", "Output", -18.0f, 12.0f, 0.0f, "dB" },
         { "mix", "Mix", 0.0f, 1.0f, 0.8f, "%" }
     };
@@ -493,7 +495,7 @@ void RackDistortion::setParameter(const juce::String& paramId, float value)
 {
     if (paramId == "drive") driveDb.store(juce::jlimit(0.0f, 36.0f, value), std::memory_order_relaxed);
     else if (paramId == "tone") tone.store(juce::jlimit(0.0f, 1.0f, value), std::memory_order_relaxed);
-    else if (paramId == "type") type.store(std::round(juce::jlimit(0.0f, 4.0f, value)), std::memory_order_relaxed);
+    else if (paramId == "type") type.store(std::round(juce::jlimit(0.0f, 9.0f, value)), std::memory_order_relaxed);
     else if (paramId == "outgain") outGainDb.store(juce::jlimit(-18.0f, 12.0f, value), std::memory_order_relaxed);
     else if (paramId == "mix") mix.store(juce::jlimit(0.0f, 1.0f, value), std::memory_order_relaxed);
 }
@@ -510,7 +512,22 @@ float RackDistortion::getParameter(const juce::String& paramId) const
 
 juce::StringArray RackDistortion::getPresetNames() const
 {
-    return { "Tape Saturation", "Warm Tube Amp", "Punchy Overdrive", "Heavy Fuzz", "Digital Hard Clip" };
+    return {
+        "Tape Saturation",
+        "Warm Tube Amp",
+        "Punchy Overdrive",
+        "Heavy Fuzz",
+        "Digital Hard Clip",
+        "West-Coast Wavefolder",
+        "Asymmetric Diode Grit",
+        "Octave Rectifier Fuzz",
+        "Industrial Bit-Fold",
+        "Analog Console Glue",
+        "Screaming Lead Drive",
+        "Sub Bass Warmth",
+        "Crushed Drum Smash",
+        "Broken Radio Drive"
+    };
 }
 
 void RackDistortion::loadPreset(int presetIndex)
@@ -531,6 +548,33 @@ void RackDistortion::loadPreset(int presetIndex)
             break;
         case 4: // Digital Hard Clip
             setParameter("drive", 16.0f); setParameter("tone", 0.7f); setParameter("type", 4.0f); setParameter("outgain", -3.0f); setParameter("mix", 0.65f);
+            break;
+        case 5: // West-Coast Wavefolder
+            setParameter("drive", 22.0f); setParameter("tone", 0.62f); setParameter("type", 5.0f); setParameter("outgain", -3.5f); setParameter("mix", 0.88f);
+            break;
+        case 6: // Asymmetric Diode Grit
+            setParameter("drive", 18.0f); setParameter("tone", 0.58f); setParameter("type", 6.0f); setParameter("outgain", -2.5f); setParameter("mix", 0.85f);
+            break;
+        case 7: // Octave Rectifier Fuzz
+            setParameter("drive", 24.0f); setParameter("tone", 0.68f); setParameter("type", 7.0f); setParameter("outgain", -5.0f); setParameter("mix", 0.78f);
+            break;
+        case 8: // Industrial Bit-Fold
+            setParameter("drive", 30.0f); setParameter("tone", 0.74f); setParameter("type", 8.0f); setParameter("outgain", -6.5f); setParameter("mix", 0.82f);
+            break;
+        case 9: // Analog Console Glue
+            setParameter("drive", 5.5f); setParameter("tone", 0.52f); setParameter("type", 9.0f); setParameter("outgain", -0.5f); setParameter("mix", 0.72f);
+            break;
+        case 10: // Screaming Lead Drive
+            setParameter("drive", 32.0f); setParameter("tone", 0.80f); setParameter("type", 6.0f); setParameter("outgain", -6.0f); setParameter("mix", 0.95f);
+            break;
+        case 11: // Sub Bass Warmth
+            setParameter("drive", 11.0f); setParameter("tone", 0.24f); setParameter("type", 9.0f); setParameter("outgain", -1.5f); setParameter("mix", 0.75f);
+            break;
+        case 12: // Crushed Drum Smash
+            setParameter("drive", 25.0f); setParameter("tone", 0.56f); setParameter("type", 4.0f); setParameter("outgain", -5.0f); setParameter("mix", 0.55f);
+            break;
+        case 13: // Broken Radio Drive
+            setParameter("drive", 26.0f); setParameter("tone", 0.30f); setParameter("type", 8.0f); setParameter("outgain", -4.5f); setParameter("mix", 0.92f);
             break;
         default: break;
     }
@@ -589,8 +633,33 @@ void RackDistortion::process(juce::AudioBuffer<float>& buffer)
                     saturated = std::sin(in * 1.5f);
                     break;
                 case 4: // Hard Clip
-                default:
                     saturated = juce::jlimit(-0.95f, 0.95f, in);
+                    break;
+                case 5: // Wavefolder (West-Coast harmonic folding)
+                {
+                    float x = juce::jlimit(-6.0f, 6.0f, in * 0.85f);
+                    saturated = std::sin(x * juce::MathConstants<float>::halfPi);
+                    break;
+                }
+                case 6: // Asymmetric Diode (germanium/silicon knee)
+                {
+                    const float pos = std::tanh(in * 1.35f);
+                    const float neg = in / (1.0f + std::abs(in * 0.65f));
+                    saturated = (in >= 0.0f) ? (0.85f * pos) : (0.95f * neg);
+                    break;
+                }
+                case 7: // Rectifier (full-wave octave fuzz)
+                    saturated = std::tanh(std::abs(in * 1.25f) * 1.4f - 0.35f);
+                    break;
+                case 8: // Bit-Fold (quantized wavefold crunch)
+                {
+                    const float q = std::round(in * 4.0f) * 0.25f;
+                    saturated = std::sin(juce::jlimit(-5.0f, 5.0f, q * 1.4f));
+                    break;
+                }
+                case 9: // Console (subtle analog console transformer warmth)
+                default:
+                    saturated = std::tanh(in * 0.75f) * 1.15f;
                     break;
             }
 
@@ -3679,7 +3748,16 @@ juce::StringArray PerformanceRackDSP::getRackTemplateNames() const
         "Vocals & Master: Clean Master Bus",
         "Vocals & Master: Stereo Width & Polish",
         "Vocals & Master: OTT Multiband Hype",
-        "Vocals & Master: Sci-Fi Sound Design Lab"
+        "Vocals & Master: Sci-Fi Sound Design Lab",
+        // Distortion & Grit (37..44)
+        "Distortion & Grit: Industrial Shredder",
+        "Distortion & Grit: West-Coast Wavefolder",
+        "Distortion & Grit: Screaming Metal Stack",
+        "Distortion & Grit: Analog Tape Console",
+        "Distortion & Grit: Parallel Drum Smash",
+        "Distortion & Grit: Octave Fuzz Psychedelia",
+        "Distortion & Grit: Broken Radio Lo-Fi",
+        "Distortion & Grit: Sub Bass Growl"
     };
 }
 
@@ -3912,6 +3990,52 @@ void PerformanceRackDSP::loadRackTemplate(int templateIndex)
             addWaveScript("Laser Dispersive Chirp Zap", 65.0f);
             addWaveScript("Bode-Style Frequency Shifter", 50.0f);
             addWaveScript("Alien Bio-Sonar Cavern", 55.0f);
+            break;
+        case 37: // Industrial Shredder
+            addNative(PerformanceEffectType::Distortion, 8); // Industrial Bit-Fold
+            addNative(PerformanceEffectType::Bitcrusher, 1);
+            addNative(PerformanceEffectType::ParametricEQ, 1);
+            addNative(PerformanceEffectType::Compressor, 2);
+            break;
+        case 38: // West-Coast Wavefolder
+            addNative(PerformanceEffectType::Distortion, 5); // West-Coast Wavefolder
+            addNative(PerformanceEffectType::AutoWah, 0);
+            addNative(PerformanceEffectType::Delay, 1);
+            addNative(PerformanceEffectType::ShimmerReverb, 0);
+            break;
+        case 39: // Screaming Metal Stack
+            addNative(PerformanceEffectType::Distortion, 10); // Screaming Lead Drive
+            addNative(PerformanceEffectType::AmpCabinet, 2);
+            addNative(PerformanceEffectType::ParametricEQ, 2);
+            addNative(PerformanceEffectType::Reverb, 0);
+            break;
+        case 40: // Analog Tape Console
+            addNative(PerformanceEffectType::Distortion, 9); // Analog Console Glue
+            addNative(PerformanceEffectType::TapeFlutter, 0);
+            addNative(PerformanceEffectType::Compressor, 0);
+            addNative(PerformanceEffectType::ParametricEQ, 0);
+            break;
+        case 41: // Parallel Drum Smash
+            addNative(PerformanceEffectType::Distortion, 12); // Crushed Drum Smash
+            addNative(PerformanceEffectType::TransientShaper, 0);
+            addNative(PerformanceEffectType::Compressor, 1);
+            break;
+        case 42: // Octave Fuzz Psychedelia
+            addNative(PerformanceEffectType::Distortion, 7); // Octave Rectifier Fuzz
+            addNative(PerformanceEffectType::Phaser, 0);
+            addNative(PerformanceEffectType::Delay, 0);
+            addNative(PerformanceEffectType::Reverb, 1);
+            break;
+        case 43: // Broken Radio Lo-Fi
+            addNative(PerformanceEffectType::Distortion, 13); // Broken Radio Drive
+            addNative(PerformanceEffectType::Bitcrusher, 2);
+            addNative(PerformanceEffectType::Filter, 2);
+            break;
+        case 44: // Sub Bass Growl
+            addNative(PerformanceEffectType::Distortion, 11); // Sub Bass Warmth
+            addNative(PerformanceEffectType::Distortion, 6);  // Asymmetric Diode Grit
+            addNative(PerformanceEffectType::Compressor, 1);
+            addNative(PerformanceEffectType::ParametricEQ, 1);
             break;
 
         default:
