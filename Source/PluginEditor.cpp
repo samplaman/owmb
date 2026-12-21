@@ -1095,7 +1095,7 @@ void OpenWavAudioProcessorEditor::resized() {
   headerBar.setBounds(area.removeFromTop(54));
   auto mode = headerBar.getCurrentViewMode();
   const bool showMasterKeyboard =
-      (mode == ViewMode::SamplerRack || mode == ViewMode::Performance);
+      (mode == ViewMode::SamplerRack || mode == ViewMode::Performance || mode == ViewMode::Mixer);
   waveformTransport.setVisible(!showMasterKeyboard);
   masterKeyboardBar.setVisible(showMasterKeyboard);
 
