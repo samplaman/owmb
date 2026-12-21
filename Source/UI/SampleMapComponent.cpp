@@ -3390,7 +3390,7 @@ void SampleMapComponent::downloadAndImportInstrument(const juce::String& rawInpu
             }
 
             juce::Array<juce::File> instrumentFiles;
-            searchRoot.findChildFiles(instrumentFiles, juce::File::findFiles, true, "*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml");
+            searchRoot.findChildFiles(instrumentFiles, juce::File::findFiles, true, "*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml");
 
             // Filter out non-instrument XMLs like pom.xml if .sfz/.owmap/.samplemap exist
             juce::Array<juce::File> preferred;
@@ -3508,7 +3508,7 @@ void SampleMapComponent::downloadAndImportInstrument(const juce::String& rawInpu
                     zip.uncompressEntry(i, extractDir, true);
 
                 juce::Array<juce::File> instrumentFiles;
-                extractDir.findChildFiles(instrumentFiles, juce::File::findFiles, true, "*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml");
+                extractDir.findChildFiles(instrumentFiles, juce::File::findFiles, true, "*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml");
                 juce::Array<juce::File> preferred;
                 for (const auto& f : instrumentFiles)
                 {
@@ -3700,10 +3700,10 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
             return true;
         }
 
-        // 2. Check .owmap / .samplemap / .sfz / .exs / .sf2 / .adv / .xpm / .multisample / valid SampleMap XML
+        // 2. Check .owmap / .samplemap / .sfz / .exs / .sf2 / .adv / .xpm / .multisample / .sbpack / .sbp / valid SampleMap XML
         juce::Array<juce::File> candidateFiles;
         importBaseDir.findChildFiles(candidateFiles, juce::File::findFiles, true,
-                                     "*.owmap;*.samplemap;*.sfz;*.exs;*.sf2;*.adv;*.adg;*.xpm;*.multisample;*.xml");
+                                     "*.owmap;*.samplemap;*.sfz;*.exs;*.sf2;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.xml");
         juce::Array<juce::File> sfzPresets;
         juce::Array<juce::File> exsPresets;
         juce::Array<juce::File> otherPresets;
@@ -3718,7 +3718,7 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
                 sfzPresets.add(cf);
             else if (cf.hasFileExtension("exs"))
                 exsPresets.add(cf);
-            else if (cf.hasFileExtension("sf2;adv;adg;xpm;multisample"))
+            else if (cf.hasFileExtension("sf2;adv;adg;xpm;multisample;sbpack;sbp"))
                 otherPresets.add(cf);
 
             if (cf.hasFileExtension("owmap") || cf.hasFileExtension("samplemap") || cf.getFileName().equalsIgnoreCase("SampleMap.xml"))
@@ -3761,7 +3761,7 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
 
         if (chosenFile == juce::File())
         {
-            outError = "No supported instrument preset (.owmap, .dspreset, .sfz, .sf2, .exs, .adv, .xpm, .multisample) found in ZIP archive.";
+            outError = "No supported instrument preset (.owmap, .dspreset, .sfz, .sf2, .exs, .adv, .xpm, .multisample, .sbpack, .sbp) found in ZIP archive.";
             return false;
         }
 
@@ -3785,7 +3785,7 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
             attachBundled(sfzPresets);
         else if (chosenFile.hasFileExtension("exs"))
             attachBundled(exsPresets);
-        else if (chosenFile.hasFileExtension("sf2;adv;adg;xpm;multisample"))
+        else if (chosenFile.hasFileExtension("sf2;adv;adg;xpm;multisample;sbpack;sbp"))
             attachBundled(otherPresets);
         return true;
     }
@@ -4106,10 +4106,10 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
         }
     }
 
-    // 2. OWMB .owmap / .samplemap / .sfz / .exs / .sf2 / .adv / .xpm / .multisample / SampleMap XML
+    // 2. OWMB .owmap / .samplemap / .sfz / .exs / .sf2 / .adv / .xpm / .multisample / .sbpack / .sbp / SampleMap XML
     juce::Array<juce::File> candidateFiles;
     dir.findChildFiles(candidateFiles, juce::File::findFiles, true,
-                       "*.owmap;*.samplemap;*.sfz;*.exs;*.sf2;*.adv;*.adg;*.xpm;*.multisample;*.xml");
+                       "*.owmap;*.samplemap;*.sfz;*.exs;*.sf2;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.xml");
 
     juce::Array<juce::File> sfzPresets;
     juce::Array<juce::File> exsPresets;
@@ -4125,7 +4125,7 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
             sfzPresets.add(cf);
         else if (cf.hasFileExtension("exs"))
             exsPresets.add(cf);
-        else if (cf.hasFileExtension("sf2;adv;adg;xpm;multisample"))
+        else if (cf.hasFileExtension("sf2;adv;adg;xpm;multisample;sbpack;sbp"))
             otherPresets.add(cf);
 
         if (cf.hasFileExtension("owmap") || cf.hasFileExtension("samplemap") || cf.getFileName().equalsIgnoreCase("SampleMap.xml"))
@@ -4186,7 +4186,7 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
                 attachBundled(sfzPresets);
             else if (chosenFile.hasFileExtension("exs"))
                 attachBundled(exsPresets);
-            else if (chosenFile.hasFileExtension("sf2;adv;adg;xpm;multisample"))
+            else if (chosenFile.hasFileExtension("sf2;adv;adg;xpm;multisample;sbpack;sbp"))
                 attachBundled(otherPresets);
             outSummary = chosenFile.getFileName() + " (" + juce::String(outState.zones.size()) + " zones)";
             return true;
@@ -4206,7 +4206,7 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
 
     if (audioFiles.isEmpty())
     {
-        outError = "No instrument preset (.sfz, .sf2, .exs, .adv, .xpm, .multisample, .owmap, .dspreset) or audio samples found in library.";
+        outError = "No instrument preset (.sfz, .sf2, .exs, .adv, .xpm, .multisample, .sbpack, .sbp, .owmap, .dspreset) or audio samples found in library.";
         return false;
     }
 
@@ -4421,7 +4421,7 @@ bool SampleMapComponent::loadSampleMapFile(const juce::File& file)
     juce::String parseErr;
     if (!parseSampleMapFromFile(file, parsedState, parseErr))
     {
-        if (file.hasFileExtension("sfz;sf2;exs;adv;adg;xpm;multisample;dspreset;dslibrary"))
+        if (file.hasFileExtension("sfz;sf2;exs;adv;adg;xpm;multisample;sbpack;sbp;dspreset;dslibrary"))
         {
             juce::AlertWindow::showMessageBoxAsync(
                 juce::AlertWindow::WarningIcon,
