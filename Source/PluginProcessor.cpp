@@ -233,14 +233,15 @@ struct OpenWavAudioProcessor::TinySf2RackPool
 #endif
     }
 
-    void renderAll(juce::AudioBuffer<float>& mainBus,
+    bool renderAll(juce::AudioBuffer<float>& mainBus,
                    juce::AudioBuffer<float>* auxBuses,
                    int numAuxBuses)
     {
+        bool renderedAny = false;
 #if defined(OWMB_HAS_TSF)
         const int numSamples = mainBus.getNumSamples();
         if (numSamples <= 0 || !lock.tryEnter())
-            return;
+            return false;
 
         if (!entries.empty())
         {
@@ -267,6 +268,10 @@ struct OpenWavAudioProcessor::TinySf2RackPool
                 {
                     target = &auxBuses[e->outputBus - 1];
                 }
+                else
+                {
+                    renderedAny = true;
+                }
 
                 const float panRad = (e->pan + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
                 const float gL = e->gainLinear * std::cos(panRad) * 1.4142135f;
@@ -289,6 +294,7 @@ struct OpenWavAudioProcessor::TinySf2RackPool
 #else
         juce::ignoreUnused(mainBus, auxBuses, numAuxBuses);
 #endif
+        return renderedAny;
     }
 };
 
@@ -306,6 +312,14 @@ OpenWavAudioProcessor::OpenWavAudioProcessor()
 {
     audioEngine.onStopped = [this] { stopMidiFilePlayback(false); };
     tsfRackPool = std::make_unique<TinySf2RackPool>();
+    audioEngine.onRenderPreFxInstruments = [this](juce::AudioBuffer<float>& mainBus,
+                                                  juce::AudioBuffer<float>* auxBuses,
+                                                  int numAuxBuses) -> bool {
+        if (!tsfRackPool)
+            return false;
+        tsfRackPool->setSampleRate(getSampleRate() > 0.0 ? getSampleRate() : 44100.0);
+        return tsfRackPool->renderAll(mainBus, auxBuses, numAuxBuses);
+    };
     audioEngine.onMidiFileAudition = [this](const juce::File& f) { loadAndPlayMidiFile(f); };
     audioEngine.isMidiFileCurrentlyPlaying = [this](const juce::File& f) {
         if (f == juce::File())
@@ -1482,14 +1496,6 @@ void OpenWavAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
                                       auxBusBuffers.data(),
                                       AudioEngine::MaxOutputBuses - 1,
                                       midiMessages);
-
-    if (tsfRackPool)
-    {
-        tsfRackPool->setSampleRate(getSampleRate() > 0.0 ? getSampleRate() : 44100.0);
-        tsfRackPool->renderAll(mainBusBuffer,
-                               auxBusBuffers.data(),
-                               AudioEngine::MaxOutputBuses - 1);
-    }
 }
 
 void OpenWavAudioProcessor::processIncomingMidiMessage(const juce::MidiMessage& message, bool isInternalMidiFile)

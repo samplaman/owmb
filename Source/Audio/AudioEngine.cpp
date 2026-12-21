@@ -1337,6 +1337,14 @@ void AudioEngine::processNextAudioBlock(juce::AudioBuffer<float>& outputBuffer,
 
     // 6. Process Reverb & Performance Effects Rack on Main Bus (Bus 0) if enabled
     if (busSendToFxRackAtomic[0].load(std::memory_order_relaxed))
+    // Render external in-memory sampler instances (e.g. TinySoundFont SF2 rack slots)
+    // BEFORE sampler reverb, Performance/FX Rack, and 8-bus mixer strips.
+    if (onRenderPreFxInstruments)
+    {
+        if (onRenderPreFxInstruments(busBuffers[0], busBuffers.data() + 1, MaxOutputBuses - 1))
+            busHasVoices[0] = true;
+    }
+
     {
         float revAmount = samplerReverbAmount.load(std::memory_order_relaxed);
         if (revAmount > 0.001f && busBuffers[0].getNumChannels() >= 2 && busHasVoices[0])

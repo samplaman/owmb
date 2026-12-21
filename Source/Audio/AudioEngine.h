@@ -475,6 +475,7 @@ public:
     void togglePlay();
     void toggleLoop();
     std::function<void()> onStopped;
+    std::function<bool(juce::AudioBuffer<float>& mainBus, juce::AudioBuffer<float>* auxBuses, int numAuxBuses)> onRenderPreFxInstruments;
     std::function<void(const juce::File&)> onMidiFileAudition;
     std::function<bool(const juce::File&)> isMidiFileCurrentlyPlaying;
     std::function<double()> getMidiAuditionProgressRatio;

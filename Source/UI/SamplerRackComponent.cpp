@@ -1028,8 +1028,8 @@ void SamplerRackComponent::addEmptySlot(const SampleMapState& initialMap, const 
     SamplerRackSlotState sl;
     sl.id = makeUniqueSlotId();
     sl.name = customName.isNotEmpty() ? customName : inferMapDisplayName(initialMap, "Sampler " + juce::String(newIdx + 1));
-    sl.midiChannel = (newIdx == 0 && initialMap.midiChannel == 0) ? 0 : ((newIdx < 16) ? (newIdx + 1) : 0);
-    sl.outputBus = (newIdx < AudioEngine::MaxOutputBuses) ? newIdx : 0;
+    sl.midiChannel = 0; // Always default to Omni
+    sl.outputBus = 0;   // Always default to Out 1-2 (Main)
     sl.accentHex = kSlotAccentPalette[newIdx % 8];
     sl.triggerOnNoteOff = initialMap.triggerOnNoteOff;
     sl.useLoopPoints = initialMap.useLoopPoints;
