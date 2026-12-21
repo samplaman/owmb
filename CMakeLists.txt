@@ -77,6 +77,7 @@ FetchContent_MakeAvailable(daisysp)
 if (TARGET DaisySP)
     if (MSVC)
         target_compile_options(DaisySP PRIVATE /W0 /utf-8 /bigobj)
+        target_compile_definitions(DaisySP PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX _USE_MATH_DEFINES restrict=__restrict)
     else()
         target_compile_options(DaisySP PRIVATE -w)
     endif()
@@ -272,6 +273,7 @@ if (MSVC)
     target_compile_definitions(OpenWav PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX _USE_MATH_DEFINES)
 endif()
 if (TARGET DaisySP)
+    target_link_libraries(OpenWav PRIVATE DaisySP)
     target_compile_definitions(OpenWav PRIVATE OWMB_HAS_DAISYSP=1)
 endif()
 if (tinysoundfont_SOURCE_DIR)
@@ -282,7 +284,6 @@ endif()
 target_link_libraries(OpenWav PRIVATE
     OpenWavAssets
     loris
-    DaisySP
     juce::juce_audio_basics
     juce::juce_audio_devices
     juce::juce_audio_formats
