@@ -49,6 +49,7 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
                                   p.getAudioEngine()),
       recorderComponent(p.getAudioEngine(), p.getDatabaseManager()),
       waveformTransport(p.getAudioEngine()),
+      masterKeyboardBar(p.getAudioEngine()),
       scanProgressDialog(p.getLibraryScanner()),
       mobileTransferDialog(p.getAudioEngine(), p.getDatabaseManager(),
                            p.getLibraryScanner()),
@@ -93,6 +94,7 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
   addChildComponent(performanceComponent);
   addChildComponent(multiOutMixerComponent);
   addChildComponent(cueSheetComponent);
+  addChildComponent(masterKeyboardBar);
   addAndMakeVisible(waveformTransport);
 
   tooltipWindow = std::make_unique<juce::TooltipWindow>(this, 280);
@@ -683,6 +685,141 @@ void OpenWavAudioProcessorEditor::setTagPanelWidth(int newWidth) {
   }
 }
 
+OpenWavAudioProcessorEditor::MasterKeyboardBar::MasterKeyboardBar(AudioEngine& engine)
+    : audioEngine(engine),
+      keyboard(engine.getKeyboardState(), juce::MidiKeyboardComponent::horizontalKeyboard)
+{
+  keyboard.setLowestVisibleKey(lowestVisibleNote);
+  keyboard.setKeyWidth(22.0f);
+  keyboard.setVelocity(100.0f / 127.0f, true);
+  keyboard.setMidiChannel(1);
+  keyboard.setAvailableRange(0, 127);
+  keyboard.setColour(juce::MidiKeyboardComponent::whiteNoteColourId, juce::Colour(230, 234, 240));
+  keyboard.setColour(juce::MidiKeyboardComponent::blackNoteColourId, juce::Colour(24, 28, 34));
+  keyboard.setColour(juce::MidiKeyboardComponent::keySeparatorLineColourId, juce::Colour(60, 68, 80));
+  keyboard.setColour(juce::MidiKeyboardComponent::keyDownOverlayColourId, OpenWavLookAndFeel::accentCyan);
+  keyboard.setColour(juce::MidiKeyboardComponent::mouseOverKeyOverlayColourId, OpenWavLookAndFeel::accentCyan.withAlpha(0.35f));
+  keyboard.setColour(juce::MidiKeyboardComponent::textLabelColourId, juce::Colour(90, 98, 112));
+  addAndMakeVisible(keyboard);
+
+  titleLabel.setText("MASTER KEYBOARD", juce::dontSendNotification);
+  titleLabel.setFont(OpenWavLookAndFeel::getTitleFont(12.0f));
+  titleLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
+  addAndMakeVisible(titleLabel);
+
+  octDownBtn.setTooltip("Shift keyboard down one octave");
+  octDownBtn.onClick = [this] { shiftOctave(-12); };
+  addAndMakeVisible(octDownBtn);
+
+  octUpBtn.setTooltip("Shift keyboard up one octave");
+  octUpBtn.onClick = [this] { shiftOctave(12); };
+  addAndMakeVisible(octUpBtn);
+
+  rangeLabel.setJustificationType(juce::Justification::centred);
+  rangeLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
+  rangeLabel.setFont(juce::Font(juce::FontOptions(11.5f)));
+  addAndMakeVisible(rangeLabel);
+
+  velLabel.setText("Vel", juce::dontSendNotification);
+  velLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
+  velLabel.setFont(juce::Font(juce::FontOptions(11.5f)));
+  addAndMakeVisible(velLabel);
+
+  velSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+  velSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 34, 18);
+  velSlider.setRange(1.0, 127.0, 1.0);
+  velSlider.setValue(100.0, juce::dontSendNotification);
+  velSlider.setTooltip("Click velocity for the Master Keyboard (1-127)");
+  velSlider.onValueChange = [this] {
+    keyboard.setVelocity(static_cast<float>(velSlider.getValue()) / 127.0f, true);
+  };
+  addAndMakeVisible(velSlider);
+
+  chLabel.setText("MIDI Ch", juce::dontSendNotification);
+  chLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
+  chLabel.setFont(juce::Font(juce::FontOptions(11.5f)));
+  addAndMakeVisible(chLabel);
+
+  for (int ch = 1; ch <= 16; ++ch)
+    chCombo.addItem("Ch " + juce::String(ch), ch);
+  chCombo.setSelectedId(1, juce::dontSendNotification);
+  chCombo.setTooltip("MIDI output channel for Master Keyboard notes");
+  chCombo.onChange = [this] {
+    const int ch = juce::jlimit(1, 16, chCombo.getSelectedId());
+    keyboard.setMidiChannel(ch);
+  };
+  addAndMakeVisible(chCombo);
+
+  panicBtn.setTooltip("Stop all active notes (All Notes Off)");
+  panicBtn.onClick = [this] {
+    audioEngine.getKeyboardState().allNotesOff(0);
+    audioEngine.stopAllZoneVoices(true);
+  };
+  addAndMakeVisible(panicBtn);
+
+  updateRangeLabel();
+}
+
+void OpenWavAudioProcessorEditor::MasterKeyboardBar::shiftOctave(int delta)
+{
+  lowestVisibleNote = juce::jlimit(0, 96, lowestVisibleNote + delta);
+  keyboard.setLowestVisibleKey(lowestVisibleNote);
+  updateRangeLabel();
+}
+
+void OpenWavAudioProcessorEditor::MasterKeyboardBar::updateRangeLabel()
+{
+  const juce::String low = juce::MidiMessage::getMidiNoteName(lowestVisibleNote, true, true, 3);
+  const int approxTop = juce::jmin(127, lowestVisibleNote + 48);
+  const juce::String high = juce::MidiMessage::getMidiNoteName(approxTop, true, true, 3);
+  rangeLabel.setText(low + " - " + high, juce::dontSendNotification);
+}
+
+void OpenWavAudioProcessorEditor::MasterKeyboardBar::paint(juce::Graphics& g)
+{
+  auto bounds = getLocalBounds();
+  g.fillAll(OpenWavLookAndFeel::bgDark);
+  g.setColour(OpenWavLookAndFeel::borderColour);
+  g.drawLine(0.0f, 0.5f, static_cast<float>(bounds.getWidth()), 0.5f, 1.0f);
+
+  auto header = bounds.removeFromTop(32);
+  g.setColour(OpenWavLookAndFeel::bgHeader);
+  g.fillRect(header);
+  g.setColour(OpenWavLookAndFeel::borderColour);
+  g.drawLine(0.0f, static_cast<float>(header.getBottom()) - 0.5f,
+             static_cast<float>(bounds.getWidth()), static_cast<float>(header.getBottom()) - 0.5f, 1.0f);
+}
+
+void OpenWavAudioProcessorEditor::MasterKeyboardBar::resized()
+{
+  auto area = getLocalBounds();
+  auto header = area.removeFromTop(32).reduced(10, 4);
+
+  titleLabel.setBounds(header.removeFromLeft(138));
+  header.removeFromLeft(8);
+
+  octDownBtn.setBounds(header.removeFromLeft(46));
+  header.removeFromLeft(4);
+  rangeLabel.setBounds(header.removeFromLeft(72));
+  header.removeFromLeft(4);
+  octUpBtn.setBounds(header.removeFromLeft(46));
+  header.removeFromLeft(16);
+
+  velLabel.setBounds(header.removeFromLeft(26));
+  velSlider.setBounds(header.removeFromLeft(128));
+  header.removeFromLeft(14);
+
+  chLabel.setBounds(header.removeFromLeft(50));
+  chCombo.setBounds(header.removeFromLeft(72));
+
+  panicBtn.setBounds(header.removeFromRight(62));
+
+  // Scale white key width smoothly to fit comfortably across wide windows
+  const float idealKeyW = juce::jlimit(18.0f, 32.0f, static_cast<float>(area.getWidth()) / 36.0f);
+  keyboard.setKeyWidth(idealKeyW);
+  keyboard.setBounds(area.reduced(4, 4));
+}
+
 void OpenWavAudioProcessorEditor::triggerExitSequence() {
   if (isExiting)
     return;
@@ -725,16 +862,26 @@ void OpenWavAudioProcessorEditor::resized() {
     editComponent.setVisible(false);
     sampleMapComponent.setVisible(false);
     waveformTransport.setVisible(false);
+    masterKeyboardBar.setVisible(false);
     return;
   }
 
   auto area = getLocalBounds();
 
   headerBar.setBounds(area.removeFromTop(54));
-  int transportH = juce::jlimit(200, 300, static_cast<int>(area.getHeight() * 0.28f));
-  waveformTransport.setBounds(area.removeFromBottom(transportH));
-
   auto mode = headerBar.getCurrentViewMode();
+  const bool showMasterKeyboard = (mode == ViewMode::SamplerRack);
+  waveformTransport.setVisible(!showMasterKeyboard);
+  masterKeyboardBar.setVisible(showMasterKeyboard);
+
+  if (showMasterKeyboard) {
+    int kbHeight = juce::jlimit(156, 200, static_cast<int>(area.getHeight() * 0.24f));
+    masterKeyboardBar.setBounds(area.removeFromBottom(kbHeight));
+  } else {
+    int transportH = juce::jlimit(200, 300, static_cast<int>(area.getHeight() * 0.28f));
+    waveformTransport.setBounds(area.removeFromBottom(transportH));
+  }
+
   const bool showTagPanel =
       (mode == ViewMode::List || mode == ViewMode::Folders || mode == ViewMode::Cloud);
   tagPanel.setVisible(showTagPanel);
@@ -805,7 +952,10 @@ void OpenWavAudioProcessorEditor::resized() {
     sampleTable.setBounds(area);
   }
 
-  waveformTransport.toFront(false);
+  if (showMasterKeyboard)
+    masterKeyboardBar.toFront(false);
+  else
+    waveformTransport.toFront(false);
 
   commandPalette.setBounds(getLocalBounds());
   if (commandPalette.isVisible())

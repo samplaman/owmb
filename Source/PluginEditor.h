@@ -4,6 +4,7 @@
  #include <JuceHeader.h>
 #else
  #include <juce_audio_processors/juce_audio_processors.h>
+ #include <juce_audio_utils/juce_audio_utils.h>
 #endif
 #include "PluginProcessor.h"
 #include "UI/OpenWavLookAndFeel.h"
@@ -145,6 +146,31 @@ private:
         int startWidth { 348 };
     };
 
+    class MasterKeyboardBar : public juce::Component
+    {
+    public:
+        explicit MasterKeyboardBar(AudioEngine& engine);
+        void paint(juce::Graphics& g) override;
+        void resized() override;
+
+    private:
+        void shiftOctave(int delta);
+        void updateRangeLabel();
+
+        AudioEngine& audioEngine;
+        juce::MidiKeyboardComponent keyboard;
+        juce::Label titleLabel;
+        juce::TextButton octDownBtn { "- Oct" };
+        juce::TextButton octUpBtn { "+ Oct" };
+        juce::Label rangeLabel;
+        juce::Label velLabel;
+        juce::Slider velSlider;
+        juce::Label chLabel;
+        juce::ComboBox chCombo;
+        juce::TextButton panicBtn { "All Off" };
+        int lowestVisibleNote { 36 }; // C2
+    };
+
     LeftPanelResizerBar leftPanelResizer;
     int tagPanelWidth { 348 };
     bool initialStandaloneSized { false };
@@ -156,6 +182,7 @@ private:
     CommunityLibrariesComponent communityLibrariesComponent;
     RecorderComponent recorderComponent;
     WaveformTransportComponent waveformTransport;
+    MasterKeyboardBar masterKeyboardBar;
     ScanProgressDialog scanProgressDialog;
     AboutDialog aboutDialog;
     ShortcutsDialogComponent shortcutsDialog;
