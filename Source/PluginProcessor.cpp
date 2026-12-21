@@ -1,6 +1,12 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "Models/SoundFont2Format.h"
 #include <algorithm>
+#include <map>
+#include <set>
+#if defined(OWMB_HAS_TSF)
+ #include "tsf.h"
+#endif
 
 namespace openwav
 {
@@ -28,6 +34,264 @@ SampleEditSettings makeZoneEditSettings(const SampleMapZoneState& z, bool allowL
 }
 } // namespace
 
+struct OpenWavAudioProcessor::TinySf2RackPool
+{
+    struct SlotEntry
+    {
+        juce::String sf2Path;
+        int presetIndex { 0 };
+        int transpose { 0 };
+        int outputBus { 0 };
+        float gainLinear { 1.0f };
+        float pan { 0.0f };
+        bool audible { true };
+#if defined(OWMB_HAS_TSF)
+        tsf* synth { nullptr };
+#endif
+        ~SlotEntry()
+        {
+#if defined(OWMB_HAS_TSF)
+            if (synth != nullptr)
+            {
+                tsf_close(synth);
+                synth = nullptr;
+            }
+#endif
+        }
+    };
+
+    juce::SpinLock lock;
+    std::map<juce::String, std::unique_ptr<SlotEntry>> entries;
+    std::vector<float> scratchInterleaved;
+    double sampleRate { 44100.0 };
+
+    void setSampleRate(double sr)
+    {
+        const double safeSr = (sr > 8000.0) ? sr : 44100.0;
+        if (std::abs(sampleRate - safeSr) < 1.0)
+            return;
+        sampleRate = safeSr;
+#if defined(OWMB_HAS_TSF)
+        if (lock.tryEnter())
+        {
+            for (auto& kv : entries)
+            {
+                if (kv.second && kv.second->synth != nullptr)
+                    tsf_set_output(kv.second->synth, TSF_STEREO_INTERLEAVED, static_cast<int>(sampleRate), 0.0f);
+            }
+            lock.exit();
+        }
+#endif
+    }
+
+    static bool extractSf2Preset(const SamplerRackSlotState& slot,
+                                 juce::File& outFile,
+                                 uint16_t& outBank,
+                                 uint16_t& outProgram)
+    {
+        const auto& bundled = slot.sampleMap.instrument.bundledPresetPaths;
+        if (bundled.isEmpty())
+            return false;
+        const int idx = juce::jlimit(0, bundled.size() - 1, slot.sampleMap.instrument.activeBundledPresetIndex);
+        const juce::String& ref = bundled[idx];
+        juce::String pName;
+        if (SoundFont2Format::parsePresetRef(ref, outFile, outBank, outProgram, pName))
+            return outFile.existsAsFile();
+        return false;
+    }
+
+    void sync(const SamplerRackState& rack)
+    {
+#if defined(OWMB_HAS_TSF)
+        bool anySolo = false;
+        for (const auto& sl : rack.slots)
+            if (sl.soloed) { anySolo = true; break; }
+
+        std::set<juce::String> liveIds;
+        for (const auto& sl : rack.slots)
+        {
+            juce::File sf2File;
+            uint16_t bank = 0, program = 0;
+            if (!extractSf2Preset(sl, sf2File, bank, program))
+                continue;
+
+            liveIds.insert(sl.id);
+            const juce::String path = sf2File.getFullPathName();
+            const float gainLin = juce::Decibels::decibelsToGain(sl.gainDb);
+            const bool audible = sl.enabled && !sl.muted && (!anySolo || sl.soloed);
+
+            // Reuse existing tsf handle when the same .sf2 file is already loaded for this slot
+            std::unique_ptr<SlotEntry>* existingPtr = nullptr;
+            {
+                const juce::SpinLock::ScopedLockType gl(lock);
+                auto it = entries.find(sl.id);
+                if (it != entries.end() && it->second && it->second->sf2Path == path && it->second->synth != nullptr)
+                {
+                    auto& e = *it->second;
+                    const int newPreset = std::max(0, tsf_get_presetindex(e.synth, bank, program));
+                    if (newPreset != e.presetIndex)
+                    {
+                        tsf_note_off_all(e.synth);
+                        e.presetIndex = newPreset;
+                    }
+                    e.transpose = sl.transposeSemitones;
+                    e.outputBus = juce::jlimit(0, AudioEngine::MaxOutputBuses - 1, sl.outputBus);
+                    e.gainLinear = gainLin;
+                    e.pan = juce::jlimit(-1.0f, 1.0f, sl.pan);
+                    e.audible = audible;
+                    existingPtr = &it->second;
+                }
+            }
+            if (existingPtr != nullptr)
+                continue;
+
+            // Load new .sf2 off the audio lock
+            tsf* loaded = tsf_load_filename(path.toRawUTF8());
+            if (loaded == nullptr)
+                continue;
+            tsf_set_output(loaded, TSF_STEREO_INTERLEAVED, static_cast<int>(sampleRate), 0.0f);
+            tsf_set_max_voices(loaded, 64);
+
+            auto entry = std::make_unique<SlotEntry>();
+            entry->sf2Path = path;
+            entry->presetIndex = std::max(0, tsf_get_presetindex(loaded, bank, program));
+            entry->transpose = sl.transposeSemitones;
+            entry->outputBus = juce::jlimit(0, AudioEngine::MaxOutputBuses - 1, sl.outputBus);
+            entry->gainLinear = gainLin;
+            entry->pan = juce::jlimit(-1.0f, 1.0f, sl.pan);
+            entry->audible = audible;
+            entry->synth = loaded;
+
+            const juce::SpinLock::ScopedLockType gl(lock);
+            entries[sl.id] = std::move(entry);
+        }
+
+        const juce::SpinLock::ScopedLockType gl(lock);
+        for (auto it = entries.begin(); it != entries.end(); )
+        {
+            if (liveIds.count(it->first) == 0)
+                it = entries.erase(it);
+            else
+                ++it;
+        }
+#else
+        juce::ignoreUnused(rack);
+#endif
+    }
+
+    bool noteOn(const juce::String& slotId, int note, float velocity)
+    {
+#if defined(OWMB_HAS_TSF)
+        if (!lock.tryEnter())
+            return false;
+        bool handled = false;
+        auto it = entries.find(slotId);
+        if (it != entries.end() && it->second && it->second->synth != nullptr)
+        {
+            auto& e = *it->second;
+            const int mapped = juce::jlimit(0, 127, note + e.transpose);
+            tsf_note_on(e.synth, e.presetIndex, mapped, juce::jlimit(0.01f, 1.0f, velocity));
+            handled = true;
+        }
+        lock.exit();
+        return handled;
+#else
+        juce::ignoreUnused(slotId, note, velocity);
+        return false;
+#endif
+    }
+
+    void noteOff(const juce::String& slotId, int note)
+    {
+#if defined(OWMB_HAS_TSF)
+        if (!lock.tryEnter())
+            return;
+        auto it = entries.find(slotId);
+        if (it != entries.end() && it->second && it->second->synth != nullptr)
+        {
+            auto& e = *it->second;
+            const int mapped = juce::jlimit(0, 127, note + e.transpose);
+            tsf_note_off(e.synth, e.presetIndex, mapped);
+        }
+        lock.exit();
+#else
+        juce::ignoreUnused(slotId, note);
+#endif
+    }
+
+    void allNotesOff()
+    {
+#if defined(OWMB_HAS_TSF)
+        if (!lock.tryEnter())
+            return;
+        for (auto& kv : entries)
+        {
+            if (kv.second && kv.second->synth != nullptr)
+                tsf_note_off_all(kv.second->synth);
+        }
+        lock.exit();
+#endif
+    }
+
+    void renderAll(juce::AudioBuffer<float>& mainBus,
+                   juce::AudioBuffer<float>* auxBuses,
+                   int numAuxBuses)
+    {
+#if defined(OWMB_HAS_TSF)
+        const int numSamples = mainBus.getNumSamples();
+        if (numSamples <= 0 || !lock.tryEnter())
+            return;
+
+        if (!entries.empty())
+        {
+            if (static_cast<int>(scratchInterleaved.size()) < numSamples * 2)
+                scratchInterleaved.resize(static_cast<size_t>(numSamples) * 2, 0.0f);
+
+            for (auto& kv : entries)
+            {
+                auto* e = kv.second.get();
+                if (!e || e->synth == nullptr)
+                    continue;
+
+                std::fill(scratchInterleaved.begin(),
+                          scratchInterleaved.begin() + static_cast<std::ptrdiff_t>(numSamples * 2),
+                          0.0f);
+                tsf_render_float(e->synth, scratchInterleaved.data(), numSamples, 0);
+
+                if (!e->audible)
+                    continue;
+
+                juce::AudioBuffer<float>* target = &mainBus;
+                if (e->outputBus > 0 && e->outputBus - 1 < numAuxBuses
+                    && auxBuses[e->outputBus - 1].getNumChannels() > 0)
+                {
+                    target = &auxBuses[e->outputBus - 1];
+                }
+
+                const float panRad = (e->pan + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
+                const float gL = e->gainLinear * std::cos(panRad) * 1.4142135f;
+                const float gR = e->gainLinear * std::sin(panRad) * 1.4142135f;
+
+                float* outL = target->getWritePointer(0);
+                float* outR = (target->getNumChannels() > 1) ? target->getWritePointer(1) : nullptr;
+                for (int s = 0; s < numSamples; ++s)
+                {
+                    const float l = scratchInterleaved[static_cast<size_t>(s * 2)] * gL;
+                    const float r = scratchInterleaved[static_cast<size_t>(s * 2 + 1)] * gR;
+                    outL[s] += l;
+                    if (outR != nullptr)
+                        outR[s] += r;
+                }
+            }
+        }
+
+        lock.exit();
+#else
+        juce::ignoreUnused(mainBus, auxBuses, numAuxBuses);
+#endif
+    }
+};
+
 OpenWavAudioProcessor::OpenWavAudioProcessor()
     : AudioProcessor(BusesProperties()
                      .withInput("Input", juce::AudioChannelSet::stereo(), true)
@@ -41,6 +305,7 @@ OpenWavAudioProcessor::OpenWavAudioProcessor()
                      .withOutput("Out 15-16", juce::AudioChannelSet::stereo(), false))
 {
     audioEngine.onStopped = [this] { stopMidiFilePlayback(false); };
+    tsfRackPool = std::make_unique<TinySf2RackPool>();
     audioEngine.onMidiFileAudition = [this](const juce::File& f) { loadAndPlayMidiFile(f); };
     audioEngine.isMidiFileCurrentlyPlaying = [this](const juce::File& f) {
         if (f == juce::File())
@@ -152,6 +417,34 @@ void OpenWavAudioProcessor::setSamplerRackState(const SamplerRackState& r, bool 
 
     if (!filesToPreload.empty())
         audioEngine.preloadSampleFiles(filesToPreload);
+
+    syncTinySf2RackPool(r);
+}
+
+void OpenWavAudioProcessor::syncTinySf2RackPool(const SamplerRackState& r)
+{
+    if (tsfRackPool)
+    {
+        tsfRackPool->setSampleRate(getSampleRate() > 0.0 ? getSampleRate() : 44100.0);
+        tsfRackPool->sync(r);
+    }
+}
+
+bool OpenWavAudioProcessor::noteOnTinySf2Slot(const SamplerRackSlotState& slot, int midiNoteNumber, float velocity)
+{
+    return tsfRackPool && tsfRackPool->noteOn(slot.id, midiNoteNumber, velocity);
+}
+
+void OpenWavAudioProcessor::noteOffTinySf2Slot(const juce::String& slotId, int midiNoteNumber)
+{
+    if (tsfRackPool)
+        tsfRackPool->noteOff(slotId, midiNoteNumber);
+}
+
+void OpenWavAudioProcessor::allNotesOffTinySf2()
+{
+    if (tsfRackPool)
+        tsfRackPool->allNotesOff();
 }
 
 void OpenWavAudioProcessor::clearAllHeldMidiState()
@@ -162,6 +455,7 @@ void OpenWavAudioProcessor::clearAllHeldMidiState()
         physicalNotesHeld[c].fill(false);
         sustainedNotes[c].fill(false);
     }
+    allNotesOffTinySf2();
 }
 
 MultiOutMixerState OpenWavAudioProcessor::getMixerState() const
@@ -302,6 +596,10 @@ bool OpenWavAudioProcessor::triggerSingleRackSlotNoteOn(int slotIndex, const Sam
     if (slot.triggerOnNoteOff || map.triggerOnNoteOff)
         return false;
 
+    // Route SF2 Sampler Rack slots directly through TinySoundFont for instant native SF2 playback
+    if (noteOnTinySf2Slot(slot, midiNoteNumber, velocity))
+        return true;
+
     const int mappedNote = juce::jlimit(0, 127, midiNoteNumber + slot.transposeSemitones);
     const int velInt = juce::jlimit(1, 127, static_cast<int>(std::round(velocity * 127.0f)));
 
@@ -396,6 +694,7 @@ bool OpenWavAudioProcessor::triggerSingleRackSlotNoteOn(int slotIndex, const Sam
 
 void OpenWavAudioProcessor::triggerSingleRackSlotNoteOff(int slotIndex, const SamplerRackSlotState& slot, int midiNoteNumber, float relVel)
 {
+    noteOffTinySf2Slot(slot.id, midiNoteNumber);
     audioEngine.stopZoneVoice(midiNoteNumber, slotIndex);
 
     const auto& map = slot.sampleMap;
@@ -1183,6 +1482,14 @@ void OpenWavAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
                                       auxBusBuffers.data(),
                                       AudioEngine::MaxOutputBuses - 1,
                                       midiMessages);
+
+    if (tsfRackPool)
+    {
+        tsfRackPool->setSampleRate(getSampleRate() > 0.0 ? getSampleRate() : 44100.0);
+        tsfRackPool->renderAll(mainBusBuffer,
+                               auxBusBuffers.data(),
+                               AudioEngine::MaxOutputBuses - 1);
+    }
 }
 
 void OpenWavAudioProcessor::processIncomingMidiMessage(const juce::MidiMessage& message, bool isInternalMidiFile)

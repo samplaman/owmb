@@ -119,6 +119,13 @@ public:
     juce::String getMidiOutputDeviceId() const { return midiOutputDeviceId; }
 
 private:
+    struct TinySf2RackPool;
+    std::unique_ptr<TinySf2RackPool> tsfRackPool;
+    void syncTinySf2RackPool(const SamplerRackState& r);
+    bool noteOnTinySf2Slot(const SamplerRackSlotState& slot, int midiNoteNumber, float velocity);
+    void noteOffTinySf2Slot(const juce::String& slotId, int midiNoteNumber);
+    void allNotesOffTinySf2();
+
     TagDatabaseManager dbManager;
     LibraryScanner libraryScanner { dbManager };
     AudioEngine audioEngine;

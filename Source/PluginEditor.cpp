@@ -840,6 +840,7 @@ OpenWavAudioProcessorEditor::MasterKeyboardBar::MasterKeyboardBar(OpenWavAudioPr
 {
   setInterceptsMouseClicks(true, true);
 
+  keyboard.setOctaveForMiddleC(4);
   keyboard.setLowestVisibleKey(lowestVisibleNote);
   keyboard.setKeyWidth(22.0f);
   keyboard.setVelocity(100.0f / 127.0f, false);
@@ -946,6 +947,7 @@ OpenWavAudioProcessorEditor::MasterKeyboardBar::MasterKeyboardBar(OpenWavAudioPr
 
 void OpenWavAudioProcessorEditor::MasterKeyboardBar::shiftOctave(int delta)
 {
+  userShiftedOctave = true;
   lowestVisibleNote = juce::jlimit(0, 96, lowestVisibleNote + delta);
   keyboard.setLowestVisibleKey(lowestVisibleNote);
   updateRangeLabel();
@@ -953,9 +955,9 @@ void OpenWavAudioProcessorEditor::MasterKeyboardBar::shiftOctave(int delta)
 
 void OpenWavAudioProcessorEditor::MasterKeyboardBar::updateRangeLabel()
 {
-  const juce::String low = juce::MidiMessage::getMidiNoteName(lowestVisibleNote, true, true, 3);
+  const juce::String low = juce::MidiMessage::getMidiNoteName(lowestVisibleNote, true, true, 4);
   const int approxTop = juce::jmin(127, lowestVisibleNote + 48);
-  const juce::String high = juce::MidiMessage::getMidiNoteName(approxTop, true, true, 3);
+  const juce::String high = juce::MidiMessage::getMidiNoteName(approxTop, true, true, 4);
   rangeLabel.setText(low + " - " + high, juce::dontSendNotification);
 }
 
@@ -1019,9 +1021,24 @@ void OpenWavAudioProcessorEditor::MasterKeyboardBar::resized()
   panicBtn.setBounds(header.removeFromRight(62));
 
   // Scale white key width smoothly to fit comfortably across wide windows
-  const float idealKeyW = juce::jlimit(18.0f, 32.0f, static_cast<float>(area.getWidth()) / 36.0f);
+  const auto kbArea = area.reduced(5, 4);
+  const float idealKeyW = juce::jlimit(18.0f, 32.0f, static_cast<float>(kbArea.getWidth()) / 36.0f);
   keyboard.setKeyWidth(idealKeyW);
-  keyboard.setBounds(area.reduced(5, 4));
+  keyboard.setBounds(kbArea);
+
+  // Keep C4 (MIDI 60, Middle C) centered until the user shifts octaves manually
+  if (!userShiftedOctave && kbArea.getWidth() > 100)
+  {
+    const float visibleWhiteKeys = static_cast<float>(kbArea.getWidth() - 44) / idealKeyW;
+    const int octavesBelow = juce::jlimit(1, 3, static_cast<int>(std::round((visibleWhiteKeys * 0.5f) / 7.0f)));
+    const int centeredLowest = juce::jlimit(0, 96, 60 - octavesBelow * 12);
+    if (centeredLowest != lowestVisibleNote)
+    {
+      lowestVisibleNote = centeredLowest;
+      keyboard.setLowestVisibleKey(lowestVisibleNote);
+      updateRangeLabel();
+    }
+  }
 }
 
 void OpenWavAudioProcessorEditor::triggerExitSequence() {
@@ -1074,7 +1091,8 @@ void OpenWavAudioProcessorEditor::resized() {
 
   headerBar.setBounds(area.removeFromTop(54));
   auto mode = headerBar.getCurrentViewMode();
-  const bool showMasterKeyboard = (mode == ViewMode::SamplerRack);
+  const bool showMasterKeyboard =
+      (mode == ViewMode::SamplerRack || mode == ViewMode::Performance);
   waveformTransport.setVisible(!showMasterKeyboard);
   masterKeyboardBar.setVisible(showMasterKeyboard);
 

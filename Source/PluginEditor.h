@@ -195,8 +195,9 @@ private:
         juce::Label chLabel;
         juce::ComboBox chCombo;
         juce::TextButton panicBtn { "All Off" };
-        int lowestVisibleNote { 36 }; // C2
+        int lowestVisibleNote { 36 }; // Centered around C4 (MIDI 60)
         int activeClickChannel { 1 };
+        bool userShiftedOctave { false };
     };
 
     LeftPanelResizerBar leftPanelResizer;

@@ -47,6 +47,113 @@ struct WaveformPeaks
     int numPoints { 0 };
 };
 
+// Drop-in SF2-style musical ADSR: linear attack + smooth exponential (dB-linear) decay & release.
+// Eliminates the abrupt linear fade-outs of stock juce::ADSR on pianos, strings, and pads.
+class MusicalAdsr
+{
+public:
+    void setSampleRate(double sr) noexcept
+    {
+        sampleRate = (sr > 1000.0) ? sr : 44100.0;
+        recalcRates();
+    }
+
+    void setParameters(const juce::ADSR::Parameters& p) noexcept
+    {
+        params = p;
+        recalcRates();
+    }
+
+    void noteOn() noexcept
+    {
+        stage = (params.attack > 0.0005f) ? Stage::Attack : Stage::Decay;
+        if (stage == Stage::Decay && envValue < 1.0f)
+            envValue = 1.0f;
+    }
+
+    void noteOff() noexcept
+    {
+        if (stage != Stage::Idle)
+            stage = Stage::Release;
+    }
+
+    void reset() noexcept
+    {
+        stage = Stage::Idle;
+        envValue = 0.0f;
+    }
+
+    bool isActive() const noexcept { return stage != Stage::Idle; }
+
+    float getNextSample() noexcept
+    {
+        switch (stage)
+        {
+            case Stage::Idle:
+                return 0.0f;
+
+            case Stage::Attack:
+                envValue += attackStep;
+                if (envValue >= 1.0f)
+                {
+                    envValue = 1.0f;
+                    stage = (params.decay > 0.0005f) ? Stage::Decay : Stage::Sustain;
+                }
+                return envValue;
+
+            case Stage::Decay:
+            {
+                const float target = juce::jlimit(0.0f, 1.0f, params.sustain);
+                envValue = target + (envValue - target) * decayCoeff;
+                if (envValue <= target + 0.0005f)
+                {
+                    envValue = target;
+                    stage = (target > 0.00025f) ? Stage::Sustain : Stage::Idle;
+                }
+                return envValue;
+            }
+
+            case Stage::Sustain:
+                envValue = juce::jlimit(0.0f, 1.0f, params.sustain);
+                return envValue;
+
+            case Stage::Release:
+                envValue *= releaseCoeff;
+                if (envValue <= 0.00025f)
+                {
+                    envValue = 0.0f;
+                    stage = Stage::Idle;
+                }
+                return envValue;
+        }
+        return 0.0f;
+    }
+
+private:
+    enum class Stage { Idle, Attack, Decay, Sustain, Release };
+
+    void recalcRates() noexcept
+    {
+        constexpr float kDecayLog = 6.90775528f; // ln(1000) -> ~-60 dB over decay time
+        constexpr float kReleaseLog = 8.29404964f; // ln(4000) -> ~-72 dB over release time
+        const double atkSamples = std::max(1.0, static_cast<double>(std::max(0.0005f, params.attack)) * sampleRate);
+        const double decSamples = std::max(1.0, static_cast<double>(std::max(0.0005f, params.decay)) * sampleRate);
+        const double relSamples = std::max(1.0, static_cast<double>(std::max(0.002f, params.release)) * sampleRate);
+
+        attackStep = static_cast<float>(1.0 / atkSamples);
+        decayCoeff = static_cast<float>(std::exp(-static_cast<double>(kDecayLog) / decSamples));
+        releaseCoeff = static_cast<float>(std::exp(-static_cast<double>(kReleaseLog) / relSamples));
+    }
+
+    juce::ADSR::Parameters params;
+    double sampleRate { 44100.0 };
+    Stage stage { Stage::Idle };
+    float envValue { 0.0f };
+    float attackStep { 0.01f };
+    float decayCoeff { 0.999f };
+    float releaseCoeff { 0.999f };
+};
+
 struct AudioVoice
 {
     juce::AudioBuffer<float> buffer;
@@ -54,7 +161,7 @@ struct AudioVoice
     double ratio { 1.0 };
     bool isLooping { false };
     bool finished { false };
-    juce::ADSR adsr;
+    MusicalAdsr adsr;
     double startRatio { 0.0 };
     double endRatio { 1.0 };
     int rootNote { 60 };
@@ -81,7 +188,7 @@ struct RealtimeVoiceSlot
     double ratio { 1.0 };
     bool isLooping { false };
     bool active { false };
-    juce::ADSR adsr;
+    MusicalAdsr adsr;
     double startRatio { 0.0 };
     double endRatio { 1.0 };
     int rootNote { 60 };

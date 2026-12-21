@@ -26,6 +26,7 @@ constexpr uint16_t kGenStartAddrsCoarse      = 4;
 constexpr uint16_t kGenEndAddrsCoarse        = 12;
 constexpr uint16_t kGenPan                   = 17;
 constexpr uint16_t kGenVolEnvAttack          = 34;
+constexpr uint16_t kGenVolEnvHold            = 35;
 constexpr uint16_t kGenVolEnvDecay           = 36;
 constexpr uint16_t kGenVolEnvSustain         = 37;
 constexpr uint16_t kGenVolEnvRelease         = 38;
@@ -607,10 +608,12 @@ bool SoundFont2Format::parseFile(const juce::File& sf2File,
         int loopStartOff { 0 };
         int loopEndOff { 0 };
         int atkTc { -12000 };
+        int holdTc { -12000 };
         int decTc { -12000 };
         int susCb { 0 };
         int relTc { -12000 };
         bool hasAtk { false };
+        bool hasHold { false };
         bool hasDec { false };
         bool hasSus { false };
         bool hasRel { false };
@@ -674,6 +677,10 @@ bool SoundFont2Format::parseFile(const juce::File& sf2File,
             case kGenVolEnvAttack:
                 z.atkTc = additive ? (z.atkTc + g.sAmount()) : g.sAmount();
                 z.hasAtk = true;
+                break;
+            case kGenVolEnvHold:
+                z.holdTc = additive ? (z.holdTc + g.sAmount()) : g.sAmount();
+                z.hasHold = true;
                 break;
             case kGenVolEnvDecay:
                 z.decTc = additive ? (z.decTc + g.sAmount()) : g.sAmount();
@@ -843,7 +850,7 @@ bool SoundFont2Format::parseFile(const juce::File& sf2File,
 
     SampleMapState parsed;
     parsed.instrument.instrumentName = chosenPresetName;
-    if (playablePresets.size() > 1)
+    if (!playablePresets.empty())
     {
         parsed.instrument.bundledPresetPaths.clear();
         for (const auto& pe : playablePresets)
@@ -953,10 +960,13 @@ bool SoundFont2Format::parseFile(const juce::File& sf2File,
         z.fineTuneCents = juce::jlimit(-100.0f, 100.0f, static_cast<float>(rz.fineTune + static_cast<int>(lRec.pitchCorrection)));
         z.gainDb = juce::jlimit(-24.0f, 12.0f, -static_cast<float>(rz.attenuationCb) / 10.0f);
 
-        z.attackMs = rz.hasAtk ? juce::jlimit(0.0f, 2000.0f, timecentsToMs(rz.atkTc, 5.0f)) : parsed.globalAttackMs;
-        z.decayMs = rz.hasDec ? juce::jlimit(0.0f, 2000.0f, timecentsToMs(rz.decTc, 100.0f)) : parsed.globalDecayMs;
+        const float holdMs = rz.hasHold ? juce::jlimit(0.0f, 8000.0f, timecentsToMs(rz.holdTc, 0.0f)) : 0.0f;
+        z.attackMs = rz.hasAtk ? juce::jlimit(0.0f, 10000.0f, timecentsToMs(rz.atkTc, 5.0f)) : parsed.globalAttackMs;
+        z.decayMs = (rz.hasDec || rz.hasHold)
+                        ? juce::jlimit(0.0f, 12000.0f, timecentsToMs(rz.decTc, 100.0f) + holdMs)
+                        : parsed.globalDecayMs;
         z.sustainLevel = rz.hasSus ? centibelsToSustain(rz.susCb) : parsed.globalSustainLevel;
-        z.releaseMs = rz.hasRel ? juce::jlimit(5.0f, 5000.0f, timecentsToMs(rz.relTc, 200.0f)) : parsed.globalReleaseMs;
+        z.releaseMs = rz.hasRel ? juce::jlimit(5.0f, 15000.0f, timecentsToMs(rz.relTc, 200.0f)) : parsed.globalReleaseMs;
 
         if (rz.hasAtk && !setGlobalAtk)
         {
