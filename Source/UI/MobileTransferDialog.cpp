@@ -33,7 +33,7 @@ MobileTransferDialog::MobileTransferDialog(AudioEngine& engine, TagDatabaseManag
 
     subtitleLabel.setFont(juce::Font(juce::FontOptions(11.5f)));
     subtitleLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
-    subtitleLabel.setText("Starting LocalSend v2 discovery on LAN...", juce::dontSendNotification);
+    subtitleLabel.setText("Starting LocalSend...", juce::dontSendNotification);
     addAndMakeVisible(subtitleLabel);
 
     // ── Discovery Section ──
@@ -41,7 +41,12 @@ MobileTransferDialog::MobileTransferDialog(AudioEngine& engine, TagDatabaseManag
     devicesSectionLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     addAndMakeVisible(devicesSectionLabel);
 
-    scanButton.setTooltip("Broadcast LocalSend multicast discovery announcement");
+    browseSendButton.setButtonText("Send File...");
+    openFolderButton.setButtonText("Open Folder");
+    devicesSectionLabel.setText("DEVICES", juce::dontSendNotification);
+    sendSectionLabel.setText("SEND", juce::dontSendNotification);
+    autoAcceptToggle.setButtonText("Auto-accept incoming files");
+    scanButton.setTooltip("Scan local network for LocalSend devices");
     scanButton.onClick = [this] {
         localSendManager.announceMulticast();
         syncManager.broadcastDesktopBeacon();
@@ -111,11 +116,8 @@ MobileTransferDialog::MobileTransferDialog(AudioEngine& engine, TagDatabaseManag
     receivedCountLabel.setJustificationType(juce::Justification::centredRight);
     addAndMakeVisible(receivedCountLabel);
 
-    legacySyncButton.setCustomColours(OpenWavLookAndFeel::bgHover,
-                                      OpenWavLookAndFeel::textPrimary,
-                                      OpenWavLookAndFeel::borderColour);
-    legacySyncButton.onClick = [this] { startOneButtonSync(); };
-    addAndMakeVisible(legacySyncButton);
+    legacySyncButton.setVisible(false);
+    addChildComponent(legacySyncButton);
 
     // ── Progress & Status ──
     progressBar.setColour(juce::ProgressBar::foregroundColourId, OpenWavLookAndFeel::accentCyan);
@@ -124,13 +126,13 @@ MobileTransferDialog::MobileTransferDialog(AudioEngine& engine, TagDatabaseManag
 
     transferStatusLabel.setFont(juce::Font(juce::FontOptions(12.5f).withStyle("Bold")));
     transferStatusLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textPrimary);
-    transferStatusLabel.setText("Ready — send from LocalSend app or pick a device above.", juce::dontSendNotification);
+    transferStatusLabel.setText("Ready", juce::dontSendNotification);
     transferStatusLabel.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(transferStatusLabel);
 
     fileDetailLabel.setFont(juce::Font(juce::FontOptions(11.0f)));
     fileDetailLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
-    fileDetailLabel.setText("Incoming files save to ~/Documents/OWMB_Recordings & auto-index.", juce::dontSendNotification);
+    fileDetailLabel.setText("Saved to Documents/OWMB_Recordings", juce::dontSendNotification);
     fileDetailLabel.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(fileDetailLabel);
 
@@ -144,7 +146,7 @@ MobileTransferDialog::MobileTransferDialog(AudioEngine& engine, TagDatabaseManag
     closeButton.onClick = [this] { hideDialog(); };
     addAndMakeVisible(closeButton);
 
-    setSize(600, 520);
+    setSize(520, 440);
     lookAndFeelChanged();
 }
 
@@ -206,13 +208,13 @@ void MobileTransferDialog::showDialog()
 
     const juce::String ip = localSendManager.getLocalIpAddress();
     const int port = localSendManager.getServerPort();
-    juce::String sub = "Alias: " + localSendManager.getAlias() + "  •  " + ip + ":" + juce::String(port);
+    juce::String sub = localSendManager.getAlias() + " | " + ip + ":" + juce::String(port);
     if (!localSendManager.isRunning())
-        sub += "  (Receive port busy)";
+        sub += " (port busy)";
     subtitleLabel.setText(sub, juce::dontSendNotification);
 
     lookAndFeelChanged();
-    setSize(600, 520);
+    setSize(520, 440);
     refreshPeersList();
     updateSendButtonStates();
 
@@ -274,7 +276,7 @@ void MobileTransferDialog::localSendFileReceived(const juce::File& file, const j
     progressBar.repaint();
     transferStatusLabel.setText("Received: " + file.getFileName(), juce::dontSendNotification);
     transferStatusLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
-    fileDetailLabel.setText("From " + senderAlias + " • Saved to OWMB_Recordings & indexed in library.",
+    fileDetailLabel.setText("From " + senderAlias + " - saved to OWMB_Recordings",
                             juce::dontSendNotification);
 }
 
@@ -346,7 +348,7 @@ void MobileTransferDialog::paintListBoxItem(int rowNumber, juce::Graphics& g, in
     {
         g.setColour(OpenWavLookAndFeel::textSecondary);
         g.setFont(juce::Font(juce::FontOptions(12.0f)));
-        g.drawText("No LocalSend devices found yet — open LocalSend on your device or add its IP above.",
+        g.drawText("No devices found yet. Open LocalSend or enter an IP above.",
                    12, 0, width - 24, height, juce::Justification::centred);
         return;
     }
@@ -390,7 +392,7 @@ void MobileTransferDialog::paintListBoxItem(int rowNumber, juce::Graphics& g, in
 
     juce::String sub = peer.ipAddress + ":" + juce::String(peer.port);
     if (peer.deviceModel.isNotEmpty())
-        sub = peer.deviceModel + "  •  " + sub;
+        sub = peer.deviceModel + " | " + sub;
     g.setColour(OpenWavLookAndFeel::textSecondary);
     g.setFont(juce::Font(juce::FontOptions(10.5f)));
     g.drawText(sub, textX, 22, width - textX - protoW - 12, 16, juce::Justification::centredLeft, true);
@@ -438,7 +440,7 @@ void MobileTransferDialog::probeManualIp()
         if (success)
         {
             manualIpEditor.clear();
-            fileDetailLabel.setText("Device added — select it and click Send.", juce::dontSendNotification);
+            fileDetailLabel.setText("Device added. Select it and click Send.", juce::dontSendNotification);
             refreshPeersList();
         }
         else
@@ -716,13 +718,13 @@ void MobileTransferDialog::paint(juce::Graphics& g)
     bounds.removeFromTop(10.0f);
 
     // Bottom Bar Card
-    auto bottomCard = bounds.removeFromBottom(48.0f);
+    auto bottomCard = bounds.removeFromBottom(44.0f);
     g.setColour(OpenWavLookAndFeel::bgCard);
     g.fillRoundedRectangle(bottomCard, 8.0f);
     g.setColour(OpenWavLookAndFeel::borderColour);
     g.drawRoundedRectangle(bottomCard, 8.0f, 1.0f);
 
-    bounds.removeFromBottom(10.0f);
+    bounds.removeFromBottom(8.0f);
 
     // Main Card
     g.setColour(OpenWavLookAndFeel::bgCard);
@@ -746,61 +748,59 @@ void MobileTransferDialog::resized()
 
     bounds.removeFromTop(10);
 
-    // Bottom Bar Card (48px)
-    auto bottomArea = bounds.removeFromBottom(48).reduced(12, 9);
-    openFolderButton.setBounds(bottomArea.removeFromLeft(196).withHeight(30));
-    closeButton.setBounds(bottomArea.removeFromRight(90).withHeight(30));
+    // Bottom Bar Card (44px)
+    auto bottomArea = bounds.removeFromBottom(44).reduced(12, 7);
+    openFolderButton.setBounds(bottomArea.removeFromLeft(136).withHeight(28));
+    closeButton.setBounds(bottomArea.removeFromRight(84).withHeight(28));
 
-    bounds.removeFromBottom(10);
+    bounds.removeFromBottom(8);
 
     // Main Content Card
     auto content = bounds.reduced(16, 12);
 
-    // Row 1: Discovery header + Scan
-    auto discHeader = content.removeFromTop(24);
-    scanButton.setBounds(discHeader.removeFromRight(68));
+    // Discovery header + Scan
+    auto discHeader = content.removeFromTop(22);
+    scanButton.setBounds(discHeader.removeFromRight(64));
     devicesSectionLabel.setBounds(discHeader);
     content.removeFromTop(6);
 
-    // Row 2: Manual IP row
+    // Manual IP row
     auto ipRow = content.removeFromTop(26);
-    addIpButton.setBounds(ipRow.removeFromRight(80));
+    addIpButton.setBounds(ipRow.removeFromRight(76));
     ipRow.removeFromRight(6);
     manualIpEditor.setBounds(ipRow);
     content.removeFromTop(8);
 
     // Peers ListBox
-    peersListBox.setBounds(content.removeFromTop(136));
-    content.removeFromTop(12);
+    peersListBox.setBounds(content.removeFromTop(108));
+    content.removeFromTop(10);
 
     // Send header + optional PIN
     auto sendHeader = content.removeFromTop(22);
-    pinEditor.setBounds(sendHeader.removeFromRight(92));
+    pinEditor.setBounds(sendHeader.removeFromRight(90));
     sendHeader.removeFromRight(4);
     pinLabel.setBounds(sendHeader.removeFromRight(32));
     sendSectionLabel.setBounds(sendHeader);
     content.removeFromTop(6);
 
     // Send buttons
-    auto sendBtnRow = content.removeFromTop(34);
+    auto sendBtnRow = content.removeFromTop(32);
     int halfW = (sendBtnRow.getWidth() - 8) / 2;
     sendLoadedButton.setBounds(sendBtnRow.removeFromLeft(halfW));
     sendBtnRow.removeFromLeft(8);
     browseSendButton.setBounds(sendBtnRow);
-    content.removeFromTop(12);
-
-    // Receive toggle + received count + legacy button
-    auto recvRow = content.removeFromTop(26);
-    legacySyncButton.setBounds(recvRow.removeFromRight(154));
-    recvRow.removeFromRight(8);
-    receivedCountLabel.setBounds(recvRow.removeFromRight(110));
-    autoAcceptToggle.setBounds(recvRow);
     content.removeFromTop(10);
 
+    // Receive toggle + received count
+    auto recvRow = content.removeFromTop(24);
+    receivedCountLabel.setBounds(recvRow.removeFromRight(104));
+    autoAcceptToggle.setBounds(recvRow);
+    content.removeFromTop(8);
+
     // Progress bar + status text
-    progressBar.setBounds(content.removeFromTop(16));
+    progressBar.setBounds(content.removeFromTop(12));
     content.removeFromTop(6);
-    transferStatusLabel.setBounds(content.removeFromTop(20));
+    transferStatusLabel.setBounds(content.removeFromTop(18));
     content.removeFromTop(2);
     fileDetailLabel.setBounds(content.removeFromTop(16));
 }

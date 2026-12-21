@@ -485,43 +485,185 @@ void SamplerRackUnitComponent::mouseUp(const juce::MouseEvent&)
 
 void SamplerRackUnitComponent::paint(juce::Graphics& g)
 {
-    auto bounds = getLocalBounds().toFloat();
+    auto fullBounds = getLocalBounds().toFloat();
+    auto bounds = fullBounds.withTrimmedBottom(4.0f);
     const auto accent = getSlotAccent();
     const bool isMuted = currentSlot.muted || !currentSlot.enabled;
+    const auto effectiveAccent = isMuted ? accent.withSaturation(0.25f).withAlpha(0.32f) : accent;
 
-    // 1. 19" Hardware Chassis Metallic Gradient
-    juce::ColourGradient chassisGrad(juce::Colour(34, 38, 44), 0.0f, bounds.getY(),
-                                     juce::Colour(22, 24, 28), 0.0f, bounds.getBottom(), false);
+    // 0. Deep Multi-Layer 3D Drop Shadow + Extruded Bottom Thickness Lip
+    g.setColour(juce::Colours::black.withAlpha(0.68f));
+    g.fillRoundedRectangle(bounds.translated(0.0f, 3.5f), 5.0f);
+    g.setColour(juce::Colour(6, 6, 7));
+    g.fillRoundedRectangle(bounds.translated(0.0f, 2.0f), 5.0f);
+
+    // 1. Dark Sculpted Gunmetal Chassis Gradient (strong overhead 3D lighting)
+    juce::ColourGradient chassisGrad(juce::Colour(29, 29, 27), 0.0f, bounds.getY(),
+                                     juce::Colour(10, 10, 9), 0.0f, bounds.getBottom(), false);
+    chassisGrad.addColour(0.18, juce::Colour(22, 22, 20));
+    chassisGrad.addColour(0.75, juce::Colour(13, 13, 12));
     g.setGradientFill(chassisGrad);
     g.fillRoundedRectangle(bounds, 5.0f);
 
-    g.setColour(juce::Colours::white.withAlpha(0.05f));
-    g.drawRoundedRectangle(bounds.reduced(1.0f), 4.5f, 1.0f);
-
-    // 2. 19" Rack Mounting Ears (Left & Right 38px)
+    // Deterministic grunge wear (seeded per slot so it never flickers)
     constexpr float earWidth = 38.0f;
+    const auto faceArea = bounds.withTrimmedLeft(earWidth).withTrimmedRight(earWidth);
+    {
+        g.saveState();
+        juce::Path clipPath;
+        clipPath.addRoundedRectangle(bounds, 5.0f);
+        g.reduceClipRegion(clipPath);
+
+        juce::Random rng(static_cast<juce::int64>(currentSlot.id.hashCode64() ^ 0x5A3C9E21LL));
+
+        // Scuffed brushed metal grain
+        for (float y = bounds.getY() + 2.0f; y < bounds.getBottom(); y += 3.0f)
+        {
+            const float a = 0.015f + rng.nextFloat() * 0.025f;
+            g.setColour(rng.nextBool() ? juce::Colours::white.withAlpha(a)
+                                       : juce::Colours::black.withAlpha(a * 1.4f));
+            g.fillRect(bounds.getX(), y, bounds.getWidth(), 1.0f);
+        }
+
+        // Grime / dust / oil smudges
+        const int smudgeCount = 7;
+        for (int i = 0; i < smudgeCount; ++i)
+        {
+            const float sx = bounds.getX() + rng.nextFloat() * bounds.getWidth();
+            const float sy = bounds.getY() + rng.nextFloat() * bounds.getHeight();
+            const float sr = 24.0f + rng.nextFloat() * 58.0f;
+            const juce::Colour grimeCol = rng.nextBool()
+                ? juce::Colour(10, 9, 8).withAlpha(0.16f + rng.nextFloat() * 0.14f)
+                : juce::Colour(68, 56, 40).withAlpha(0.06f + rng.nextFloat() * 0.07f);
+            juce::ColourGradient smudge(grimeCol, sx, sy, grimeCol.withAlpha(0.0f), sx + sr, sy + sr * 0.6f, true);
+            g.setGradientFill(smudge);
+            g.fillEllipse(sx - sr, sy - sr * 0.6f, sr * 2.0f, sr * 1.2f);
+        }
+
+        // Fine surface scratches
+        const int scratchCount = 14;
+        for (int i = 0; i < scratchCount; ++i)
+        {
+            const float x1 = bounds.getX() + rng.nextFloat() * bounds.getWidth();
+            const float y1 = bounds.getY() + rng.nextFloat() * bounds.getHeight();
+            const float len = 10.0f + rng.nextFloat() * 44.0f;
+            const float angle = (rng.nextFloat() - 0.5f) * 0.35f;
+            const float x2 = x1 + std::cos(angle) * len;
+            const float y2 = y1 + std::sin(angle) * len;
+            g.setColour(juce::Colour(195, 190, 178).withAlpha(0.05f + rng.nextFloat() * 0.08f));
+            g.drawLine(x1, y1, x2, y2, 0.7f + rng.nextFloat() * 0.4f);
+        }
+
+        // Paint chips & worn bare-metal flecks along top & bottom edges
+        const int chipCount = 18;
+        for (int i = 0; i < chipCount; ++i)
+        {
+            const bool onTop = rng.nextBool();
+            const float cx = bounds.getX() + rng.nextFloat() * bounds.getWidth();
+            const float cy = onTop ? (bounds.getY() + rng.nextFloat() * 3.5f)
+                                   : (bounds.getBottom() - rng.nextFloat() * 3.5f);
+            const float cw = 1.5f + rng.nextFloat() * 5.0f;
+            const float ch = 1.0f + rng.nextFloat() * 2.0f;
+            g.setColour(juce::Colour(156, 152, 142).withAlpha(0.16f + rng.nextFloat() * 0.22f));
+            g.fillRect(cx, cy, cw, ch);
+        }
+
+        // Fine dark grit speckle
+        for (int i = 0; i < 65; ++i)
+        {
+            const float px = bounds.getX() + rng.nextFloat() * bounds.getWidth();
+            const float py = bounds.getY() + rng.nextFloat() * bounds.getHeight();
+            const float sz = 1.0f + rng.nextFloat() * 1.4f;
+            g.setColour(rng.nextBool()
+                ? juce::Colour(8, 7, 6).withAlpha(0.18f + rng.nextFloat() * 0.20f)
+                : juce::Colour(160, 150, 132).withAlpha(0.04f + rng.nextFloat() * 0.07f));
+            g.fillRect(px, py, sz, sz);
+        }
+
+        // Corner/edge grime vignette
+        juce::ColourGradient edgeTop(juce::Colour(8, 7, 6).withAlpha(0.32f), 0.0f, bounds.getY(),
+                                     juce::Colours::transparentBlack, 0.0f, bounds.getY() + 14.0f, false);
+        g.setGradientFill(edgeTop);
+        g.fillRect(bounds.withHeight(14.0f));
+        juce::ColourGradient edgeBot(juce::Colours::transparentBlack, 0.0f, bounds.getBottom() - 16.0f,
+                                     juce::Colour(8, 7, 6).withAlpha(0.38f), 0.0f, bounds.getBottom(), false);
+        g.setGradientFill(edgeBot);
+        g.fillRect(bounds.withTop(bounds.getBottom() - 16.0f));
+
+        g.restoreState();
+    }
+
+    // Soft vertical accent glow wash along the top of the faceplate
+    if (!isMuted)
+    {
+        const float washH = std::min(38.0f, bounds.getHeight() * 0.7f);
+        juce::ColourGradient washGrad(accent.withAlpha(activeInEditor ? 0.20f : 0.11f), 0.0f, bounds.getY(),
+                                      accent.withAlpha(0.0f), 0.0f, bounds.getY() + washH, false);
+        g.setGradientFill(washGrad);
+        g.fillRect(faceArea.withHeight(washH));
+    }
+
+    // Hard-lit 3D top chamfer highlight + bottom shadow bevel
+    g.setColour(juce::Colours::white.withAlpha(0.17f));
+    g.fillRect(faceArea.getX() + 1.0f, bounds.getY() + 3.0f, faceArea.getWidth() - 2.0f, 1.0f);
+    g.setColour(juce::Colours::white.withAlpha(0.05f));
+    g.fillRect(faceArea.getX() + 1.0f, bounds.getY() + 4.0f, faceArea.getWidth() - 2.0f, 2.0f);
+    g.setColour(juce::Colours::black.withAlpha(0.85f));
+    g.fillRect(faceArea.getX(), bounds.getBottom() - 2.0f, faceArea.getWidth(), 2.0f);
+
+    // Etched horizontal divider below header row
+    if (!currentSlot.collapsed)
+    {
+        const float divY = bounds.getY() + 42.0f;
+        g.setColour(juce::Colours::black.withAlpha(0.75f));
+        g.fillRect(faceArea.getX() + 8.0f, divY, faceArea.getWidth() - 16.0f, 1.5f);
+        g.setColour(juce::Colours::white.withAlpha(0.07f));
+        g.fillRect(faceArea.getX() + 8.0f, divY + 1.5f, faceArea.getWidth() - 16.0f, 1.0f);
+    }
+
+    // 2. Sunken Dark 19" Rack Mounting Ears (Left & Right 38px)
     juce::Rectangle<float> leftEar(bounds.getX(), bounds.getY(), earWidth, bounds.getHeight());
     juce::Rectangle<float> rightEar(bounds.getRight() - earWidth, bounds.getY(), earWidth, bounds.getHeight());
 
-    juce::ColourGradient earGrad(juce::Colour(22, 24, 28), 0.0f, bounds.getY(),
-                                 juce::Colour(16, 18, 20), 0.0f, bounds.getBottom(), false);
+    juce::ColourGradient earGrad(juce::Colour(14, 14, 13), 0.0f, bounds.getY(),
+                                 juce::Colour(5, 5, 5), 0.0f, bounds.getBottom(), false);
     g.setGradientFill(earGrad);
     g.fillRect(leftEar);
     g.fillRect(rightEar);
 
-    g.setColour(juce::Colour(45, 50, 58));
+    // Deep vertical shadow grooves so faceplate protrudes forward from ears
+    juce::ColourGradient leftGroove(juce::Colours::black.withAlpha(0.80f), leftEar.getRight(), 0.0f,
+                                    juce::Colours::transparentBlack, leftEar.getRight() + 9.0f, 0.0f, false);
+    g.setGradientFill(leftGroove);
+    g.fillRect(leftEar.getRight(), bounds.getY(), 9.0f, bounds.getHeight());
+    juce::ColourGradient rightGroove(juce::Colours::transparentBlack, rightEar.getX() - 9.0f, 0.0f,
+                                     juce::Colours::black.withAlpha(0.80f), rightEar.getX(), 0.0f, false);
+    g.setGradientFill(rightGroove);
+    g.fillRect(rightEar.getX() - 9.0f, bounds.getY(), 9.0f, bounds.getHeight());
+
+    g.setColour(juce::Colours::black.withAlpha(0.85f));
     g.drawVerticalLine(static_cast<int>(leftEar.getRight()), bounds.getY(), bounds.getBottom());
     g.drawVerticalLine(static_cast<int>(rightEar.getX()), bounds.getY(), bounds.getBottom());
+    g.setColour(juce::Colours::white.withAlpha(0.11f));
+    g.drawVerticalLine(static_cast<int>(leftEar.getRight()) + 1, bounds.getY() + 2.0f, bounds.getBottom() - 2.0f);
+    g.drawVerticalLine(static_cast<int>(rightEar.getX()) - 1, bounds.getY() + 2.0f, bounds.getBottom() - 2.0f);
 
     auto drawScrew = [&g](float cx, float cy) {
-        const float r = 5.0f;
-        g.setColour(juce::Colour(12, 14, 16));
+        const float r = 5.2f;
+        // Soft outer recess shadow
+        g.setColour(juce::Colours::black.withAlpha(0.55f));
+        g.fillEllipse(cx - r - 1.0f, cy - r - 0.5f, (r + 1.0f) * 2.0f, (r + 1.0f) * 2.0f);
+        // Metallic screw head gradient
+        juce::ColourGradient sGrad(juce::Colour(88, 96, 108), cx - r * 0.4f, cy - r * 0.6f,
+                                   juce::Colour(24, 27, 32), cx + r * 0.6f, cy + r * 0.7f, true);
+        g.setGradientFill(sGrad);
         g.fillEllipse(cx - r, cy - r, r * 2.0f, r * 2.0f);
-        g.setColour(juce::Colour(75, 82, 92));
-        g.drawEllipse(cx - r, cy - r, r * 2.0f, r * 2.0f, 1.0f);
-        g.setColour(juce::Colour(32, 36, 42));
-        g.drawLine(cx - 2.6f, cy - 2.6f, cx + 2.6f, cy + 2.6f, 1.1f);
-        g.drawLine(cx - 2.6f, cy + 2.6f, cx + 2.6f, cy - 2.6f, 1.1f);
+        g.setColour(juce::Colours::white.withAlpha(0.18f));
+        g.drawEllipse(cx - r, cy - r, r * 2.0f, r * 2.0f, 0.8f);
+        // Precision cross slot
+        g.setColour(juce::Colour(14, 16, 20));
+        g.drawLine(cx - 2.6f, cy - 2.6f, cx + 2.6f, cy + 2.6f, 1.25f);
+        g.drawLine(cx - 2.6f, cy + 2.6f, cx + 2.6f, cy - 2.6f, 1.25f);
     };
 
     if (currentSlot.collapsed)
@@ -537,36 +679,50 @@ void SamplerRackUnitComponent::paint(juce::Graphics& g)
         drawScrew(rightEar.getCentreX(), bounds.getBottom() - 18.0f);
     }
 
-    // 3. Top Accent Strip
-    g.setColour(isMuted ? accent.withAlpha(0.30f) : accent);
-    g.fillRoundedRectangle(bounds.getX() + earWidth, bounds.getY(), bounds.getWidth() - earWidth * 2.0f, 3.0f, 1.5f);
+    // 3. Glowing Top Accent Strip
+    g.setColour(effectiveAccent);
+    g.fillRoundedRectangle(faceArea.getX(), bounds.getY(), faceArea.getWidth(), 3.0f, 1.5f);
 
-    // 4. MIDI / Voice Activity LED + Dedicated Non-Overlapping Zone Badge
+    // 4. MIDI / Voice Activity LED with Radial Glow Halo + Zone Badge
     const float ledX = static_cast<float>(slotIndexLabel.getRight() + 3);
     const float ledY = static_cast<float>(slotIndexLabel.getBounds().getCentreY()) - 4.5f;
     const float ledIntensity = juce::jlimit(0.0f, 1.0f, activityLevel * 1.4f);
-    g.setColour(juce::Colour(14, 18, 24));
-    g.fillEllipse(ledX - 1.0f, ledY - 1.0f, 11.0f, 11.0f);
-    g.setColour(ledIntensity > 0.02f ? juce::Colour(0xFF34D399).interpolatedWith(accent, 0.35f)
-                                     : OpenWavLookAndFeel::borderColour.withAlpha(0.6f));
+    const auto ledCol = juce::Colour(0xFF34D399).interpolatedWith(accent, 0.35f);
+    if (ledIntensity > 0.02f)
+    {
+        g.setColour(ledCol.withAlpha(0.28f * ledIntensity));
+        g.fillEllipse(ledX - 4.0f, ledY - 4.0f, 17.0f, 17.0f);
+    }
+    g.setColour(juce::Colour(10, 13, 18));
+    g.fillEllipse(ledX - 1.2f, ledY - 1.2f, 11.4f, 11.4f);
+    g.setColour(ledIntensity > 0.02f ? ledCol : OpenWavLookAndFeel::borderColour.withAlpha(0.55f));
     g.fillEllipse(ledX, ledY, 9.0f, 9.0f);
+    if (ledIntensity > 0.02f)
+    {
+        g.setColour(juce::Colours::white.withAlpha(0.55f * ledIntensity));
+        g.fillEllipse(ledX + 2.0f, ledY + 1.5f, 3.2f, 2.8f);
+    }
 
     if (!zoneBadgeBounds.isEmpty())
     {
         auto zp = zoneBadgeBounds.toFloat().reduced(0.0f, 3.0f);
-        g.setColour(accent.withAlpha(0.14f));
+        g.setColour(effectiveAccent.withAlpha(isMuted ? 0.10f : 0.18f));
         g.fillRoundedRectangle(zp, 4.0f);
-        g.setColour(accent);
-        g.setFont(OpenWavLookAndFeel::getMonoFont(10.0f));
+        g.setColour(effectiveAccent.withAlpha(isMuted ? 0.25f : 0.55f));
+        g.drawRoundedRectangle(zp, 4.0f, 0.9f);
+        g.setColour(isMuted ? OpenWavLookAndFeel::textSecondary : accent.brighter(0.25f));
+        g.setFont(OpenWavLookAndFeel::getMonoFont(10.0f, true));
         g.drawText(juce::String(currentSlot.sampleMap.zones.size()) + "z", zp, juce::Justification::centred, false);
     }
 
-    // 5. Expanded Mini Zone Map & Keybed Visualization
+    // 5. Expanded Mini Zone Map & Keybed Visualization (Recessed Well)
     if (!currentSlot.collapsed && !miniMapBounds.isEmpty())
     {
-        g.setColour(juce::Colour(0xFF0E1218));
+        g.setColour(juce::Colour(0xFF0A0D12));
         g.fillRoundedRectangle(miniMapBounds, 5.0f);
-        g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.75f));
+        g.setColour(juce::Colours::black.withAlpha(0.65f));
+        g.drawRoundedRectangle(miniMapBounds.reduced(0.5f), 4.5f, 1.5f);
+        g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.65f));
         g.drawRoundedRectangle(miniMapBounds, 5.0f, 1.0f);
 
         auto keyStrip = miniMapBounds.withHeight(15.0f).withBottomY(miniMapBounds.getBottom());
@@ -590,9 +746,9 @@ void SamplerRackUnitComponent::paint(juce::Graphics& g)
             }
 
             if (n == previewNoteHeld)
-                g.setColour(accent);
+                g.setColour(accent.brighter(0.25f));
             else
-                g.setColour(isBlack ? juce::Colour(0xFF1A202C) : juce::Colour(0xFFCBD5E1).withAlpha(0.72f));
+                g.setColour(isBlack ? juce::Colour(0xFF1A202C) : juce::Colour(0xFFCBD5E1).withAlpha(0.76f));
             g.fillRect(nx, keyStrip.getY(), std::max(1.0f, noteW - 0.5f), keyStrip.getHeight() - 1.0f);
         }
 
@@ -617,9 +773,9 @@ void SamplerRackUnitComponent::paint(juce::Graphics& g)
 
                 juce::Rectangle<float> zr(x1, yTop, std::max(2.0f, x2 - x1 - 0.5f), std::max(4.0f, yBot - yTop));
                 juce::Colour zCol = z.isReleaseTrigger ? juce::Colour(0xFFF59E0B) : accent;
-                g.setColour(zCol.withAlpha(0.32f));
+                g.setColour(zCol.withAlpha(isMuted ? 0.16f : 0.36f));
                 g.fillRoundedRectangle(zr, 2.0f);
-                g.setColour(zCol.withAlpha(0.85f));
+                g.setColour(zCol.withAlpha(isMuted ? 0.35f : 0.90f));
                 g.drawRoundedRectangle(zr, 2.0f, 0.9f);
             }
         }
@@ -628,18 +784,32 @@ void SamplerRackUnitComponent::paint(juce::Graphics& g)
         {
             const juce::String layerTag = "LAYER x" + juce::String(layeredPeerCount);
             auto tagRect = juce::Rectangle<float>(miniMapBounds.getRight() - 64.0f, miniMapBounds.getY() + 4.0f, 60.0f, 15.0f);
-            g.setColour(OpenWavLookAndFeel::bgDark.withAlpha(0.85f));
+            g.setColour(OpenWavLookAndFeel::bgDark.withAlpha(0.88f));
             g.fillRoundedRectangle(tagRect, 4.0f);
-            g.setColour(accent.withAlpha(0.85f));
+            g.setColour(accent.withAlpha(0.88f));
             g.drawRoundedRectangle(tagRect, 4.0f, 0.9f);
-            g.setFont(OpenWavLookAndFeel::getMonoFont(8.5f));
+            g.setFont(OpenWavLookAndFeel::getMonoFont(8.5f, true));
             g.drawText(layerTag, tagRect, juce::Justification::centred, false);
         }
     }
 
     OpenWavLookAndFeel::drawButtonGroup(g, { &moveUpBtn, &moveDownBtn, &deleteBtn });
-    g.setColour(activeInEditor ? accent.withAlpha(0.85f) : juce::Colour(52, 58, 68));
-    g.drawRoundedRectangle(bounds.reduced(0.5f), 5.0f, activeInEditor ? 1.4f : 1.0f);
+
+    // Subtle dim overlay when muted/disabled for clear active vs muted contrast
+    if (isMuted)
+    {
+        g.setColour(juce::Colour(8, 10, 14).withAlpha(0.32f));
+        g.fillRect(faceArea);
+    }
+
+    // Outer crisp border (glowing accent border when active in editor)
+    if (activeInEditor)
+    {
+        g.setColour(accent.withAlpha(0.28f));
+        g.drawRoundedRectangle(bounds.reduced(1.5f), 4.5f, 2.5f);
+    }
+    g.setColour(activeInEditor ? accent.withAlpha(0.95f) : juce::Colour(58, 65, 76));
+    g.drawRoundedRectangle(bounds.reduced(0.5f), 5.0f, activeInEditor ? 1.5f : 1.0f);
 }
 
 void SamplerRackUnitComponent::resized()

@@ -557,51 +557,194 @@ RackUnitComponent::~RackUnitComponent()
 
 void RackUnitComponent::paint(juce::Graphics& g)
 {
-    auto bounds = getLocalBounds().toFloat();
+    auto fullBounds = getLocalBounds().toFloat();
+    auto bounds = fullBounds.withTrimmedBottom(4.0f);
     bool isBypassed = effect ? effect->getBypassed() : false;
+    const juce::Colour accent = effect ? effect->getAccentColour() : OpenWavLookAndFeel::accentCyan;
+    const juce::Colour effectiveAccent = isBypassed ? accent.withSaturation(0.25f).withAlpha(0.30f) : accent;
+    constexpr float earWidth = 38.0f;
+    const auto faceArea = bounds.withTrimmedLeft(earWidth).withTrimmedRight(earWidth);
 
-    // 1. Clean Sleek Chassis Metallic Gradient
-    juce::ColourGradient chassisGrad(juce::Colour(34, 38, 44), 0.0f, bounds.getY(),
-                                     juce::Colour(22, 24, 28), 0.0f, bounds.getBottom(), false);
+    // 0. Deep Multi-Layer 3D Drop Shadow + Extruded Bottom Thickness Lip
+    g.setColour(juce::Colours::black.withAlpha(0.68f));
+    g.fillRoundedRectangle(bounds.translated(0.0f, 3.5f), 5.0f);
+    g.setColour(juce::Colour(6, 6, 7));
+    g.fillRoundedRectangle(bounds.translated(0.0f, 2.0f), 5.0f);
+
+    // 1. Dark Sculpted Gunmetal Chassis Gradient (strong overhead 3D lighting)
+    juce::ColourGradient chassisGrad(juce::Colour(29, 29, 27), 0.0f, bounds.getY(),
+                                     juce::Colour(10, 10, 9), 0.0f, bounds.getBottom(), false);
+    chassisGrad.addColour(0.18, juce::Colour(22, 22, 20));
+    chassisGrad.addColour(0.75, juce::Colour(13, 13, 12));
     g.setGradientFill(chassisGrad);
     g.fillRoundedRectangle(bounds, 5.0f);
 
-    // Subtle 1px inner chamfer highlight at the top for clean hardware depth
-    g.setColour(juce::Colours::white.withAlpha(0.06f));
-    g.drawRoundedRectangle(bounds.reduced(1.0f), 4.5f, 1.0f);
+    // Deterministic grunge wear (seeded per effect instance so it never flickers)
+    {
+        g.saveState();
+        juce::Path clipPath;
+        clipPath.addRoundedRectangle(bounds, 5.0f);
+        g.reduceClipRegion(clipPath);
+
+        const juce::int64 seed = effect ? (effect->getName().hashCode64() ^ static_cast<juce::int64>(reinterpret_cast<uintptr_t>(this) & 0xFFFF))
+                                        : static_cast<juce::int64>(0x2B7E1516LL);
+        juce::Random rng(seed);
+
+        // Scuffed brushed metal grain
+        for (float y = bounds.getY() + 2.0f; y < bounds.getBottom(); y += 3.0f)
+        {
+            const float a = 0.015f + rng.nextFloat() * 0.025f;
+            g.setColour(rng.nextBool() ? juce::Colours::white.withAlpha(a)
+                                       : juce::Colours::black.withAlpha(a * 1.4f));
+            g.fillRect(bounds.getX(), y, bounds.getWidth(), 1.0f);
+        }
+
+        // Grime / dust / oil smudges
+        for (int i = 0; i < 8; ++i)
+        {
+            const float sx = bounds.getX() + rng.nextFloat() * bounds.getWidth();
+            const float sy = bounds.getY() + rng.nextFloat() * bounds.getHeight();
+            const float sr = 26.0f + rng.nextFloat() * 64.0f;
+            const juce::Colour grimeCol = rng.nextBool()
+                ? juce::Colour(10, 9, 8).withAlpha(0.16f + rng.nextFloat() * 0.14f)
+                : juce::Colour(70, 56, 38).withAlpha(0.06f + rng.nextFloat() * 0.08f);
+            juce::ColourGradient smudge(grimeCol, sx, sy, grimeCol.withAlpha(0.0f), sx + sr, sy + sr * 0.6f, true);
+            g.setGradientFill(smudge);
+            g.fillEllipse(sx - sr, sy - sr * 0.6f, sr * 2.0f, sr * 1.2f);
+        }
+
+        // Fine surface scratches
+        for (int i = 0; i < 16; ++i)
+        {
+            const float x1 = bounds.getX() + rng.nextFloat() * bounds.getWidth();
+            const float y1 = bounds.getY() + rng.nextFloat() * bounds.getHeight();
+            const float len = 10.0f + rng.nextFloat() * 48.0f;
+            const float angle = (rng.nextFloat() - 0.5f) * 0.35f;
+            const float x2 = x1 + std::cos(angle) * len;
+            const float y2 = y1 + std::sin(angle) * len;
+            g.setColour(juce::Colour(195, 190, 178).withAlpha(0.05f + rng.nextFloat() * 0.08f));
+            g.drawLine(x1, y1, x2, y2, 0.7f + rng.nextFloat() * 0.4f);
+        }
+
+        // Paint chips & worn bare-metal flecks along top & bottom edges
+        for (int i = 0; i < 20; ++i)
+        {
+            const bool onTop = rng.nextBool();
+            const float cx = bounds.getX() + rng.nextFloat() * bounds.getWidth();
+            const float cy = onTop ? (bounds.getY() + rng.nextFloat() * 3.5f)
+                                   : (bounds.getBottom() - rng.nextFloat() * 3.5f);
+            const float cw = 1.5f + rng.nextFloat() * 5.0f;
+            const float ch = 1.0f + rng.nextFloat() * 2.0f;
+            g.setColour(juce::Colour(156, 152, 142).withAlpha(0.16f + rng.nextFloat() * 0.22f));
+            g.fillRect(cx, cy, cw, ch);
+        }
+
+        // Fine dark grit speckle
+        for (int i = 0; i < 75; ++i)
+        {
+            const float px = bounds.getX() + rng.nextFloat() * bounds.getWidth();
+            const float py = bounds.getY() + rng.nextFloat() * bounds.getHeight();
+            const float sz = 1.0f + rng.nextFloat() * 1.4f;
+            g.setColour(rng.nextBool()
+                ? juce::Colour(8, 7, 6).withAlpha(0.18f + rng.nextFloat() * 0.20f)
+                : juce::Colour(160, 150, 132).withAlpha(0.04f + rng.nextFloat() * 0.07f));
+            g.fillRect(px, py, sz, sz);
+        }
+
+        // Corner/edge grime vignette
+        juce::ColourGradient edgeTop(juce::Colour(8, 7, 6).withAlpha(0.32f), 0.0f, bounds.getY(),
+                                     juce::Colours::transparentBlack, 0.0f, bounds.getY() + 14.0f, false);
+        g.setGradientFill(edgeTop);
+        g.fillRect(bounds.withHeight(14.0f));
+        juce::ColourGradient edgeBot(juce::Colours::transparentBlack, 0.0f, bounds.getBottom() - 16.0f,
+                                     juce::Colour(8, 7, 6).withAlpha(0.38f), 0.0f, bounds.getBottom(), false);
+        g.setGradientFill(edgeBot);
+        g.fillRect(bounds.withTop(bounds.getBottom() - 16.0f));
+
+        g.restoreState();
+    }
 
     // Chassis Overlay Texture (50% opacity)
     drawRackOverlay(g, bounds);
 
-    // 2. 19" Rack Mounting Ears (Left & Right 38px)
-    float earWidth = 38.0f;
+    // Soft vertical accent glow wash along the top of the faceplate
+    if (effect && !isBypassed)
+    {
+        const float washH = std::min(38.0f, bounds.getHeight() * 0.65f);
+        juce::ColourGradient washGrad(accent.withAlpha(0.18f), 0.0f, bounds.getY(),
+                                      accent.withAlpha(0.0f), 0.0f, bounds.getY() + washH, false);
+        g.setGradientFill(washGrad);
+        g.fillRect(faceArea.withHeight(washH));
+    }
+
+    // Deeply Recessed Stamped Control Well behind the knob row
+    if (bounds.getHeight() > 74.0f)
+    {
+        auto wellRect = faceArea.withTrimmedTop(38.0f).withTrimmedBottom(8.0f).reduced(10.0f, 0.0f);
+        g.setColour(juce::Colours::black.withAlpha(0.48f));
+        g.fillRoundedRectangle(wellRect, 5.0f);
+        // Inner top shadow inside recessed well
+        juce::ColourGradient wellShadow(juce::Colours::black.withAlpha(0.65f), 0.0f, wellRect.getY(),
+                                        juce::Colours::transparentBlack, 0.0f, wellRect.getY() + 10.0f, false);
+        g.setGradientFill(wellShadow);
+        g.fillRoundedRectangle(wellRect.withHeight(10.0f), 5.0f);
+        // Lower rim catch-light
+        g.setColour(juce::Colours::white.withAlpha(0.08f));
+        g.drawHorizontalLine(static_cast<int>(wellRect.getBottom()), wellRect.getX() + 4.0f, wellRect.getRight() - 4.0f);
+        g.setColour(juce::Colours::black.withAlpha(0.75f));
+        g.drawRoundedRectangle(wellRect, 5.0f, 1.0f);
+    }
+
+    // Hard-lit 3D top chamfer highlight + bottom shadow bevel
+    g.setColour(juce::Colours::white.withAlpha(0.17f));
+    g.fillRect(faceArea.getX() + 1.0f, bounds.getY() + 3.0f, faceArea.getWidth() - 2.0f, 1.0f);
+    g.setColour(juce::Colours::white.withAlpha(0.05f));
+    g.fillRect(faceArea.getX() + 1.0f, bounds.getY() + 4.0f, faceArea.getWidth() - 2.0f, 2.0f);
+    g.setColour(juce::Colours::black.withAlpha(0.85f));
+    g.fillRect(faceArea.getX(), bounds.getBottom() - 2.0f, faceArea.getWidth(), 2.0f);
+
+    // 2. Sunken Dark 19" Rack Mounting Ears (Left & Right 38px)
     juce::Rectangle<float> leftEar(bounds.getX(), bounds.getY(), earWidth, bounds.getHeight());
     juce::Rectangle<float> rightEar(bounds.getRight() - earWidth, bounds.getY(), earWidth, bounds.getHeight());
 
-    juce::ColourGradient earGrad(juce::Colour(22, 24, 28), 0.0f, bounds.getY(),
-                                 juce::Colour(16, 18, 20), 0.0f, bounds.getBottom(), false);
+    juce::ColourGradient earGrad(juce::Colour(14, 14, 13), 0.0f, bounds.getY(),
+                                 juce::Colour(5, 5, 5), 0.0f, bounds.getBottom(), false);
     g.setGradientFill(earGrad);
     g.fillRect(leftEar);
     g.fillRect(rightEar);
 
-    // 3. Clean Seams separating rack ears from module faceplate
-    g.setColour(juce::Colour(45, 50, 58));
+    // Deep vertical shadow grooves so faceplate protrudes forward from ears
+    juce::ColourGradient leftGroove(juce::Colours::black.withAlpha(0.80f), leftEar.getRight(), 0.0f,
+                                    juce::Colours::transparentBlack, leftEar.getRight() + 9.0f, 0.0f, false);
+    g.setGradientFill(leftGroove);
+    g.fillRect(leftEar.getRight(), bounds.getY(), 9.0f, bounds.getHeight());
+    juce::ColourGradient rightGroove(juce::Colours::transparentBlack, rightEar.getX() - 9.0f, 0.0f,
+                                     juce::Colours::black.withAlpha(0.80f), rightEar.getX(), 0.0f, false);
+    g.setGradientFill(rightGroove);
+    g.fillRect(rightEar.getX() - 9.0f, bounds.getY(), 9.0f, bounds.getHeight());
+
+    // 3. Recessed Seams separating rack ears from module faceplate
+    g.setColour(juce::Colours::black.withAlpha(0.85f));
     g.drawVerticalLine(static_cast<int>(leftEar.getRight()), bounds.getY(), bounds.getBottom());
     g.drawVerticalLine(static_cast<int>(rightEar.getX()), bounds.getY(), bounds.getBottom());
+    g.setColour(juce::Colours::white.withAlpha(0.11f));
+    g.drawVerticalLine(static_cast<int>(leftEar.getRight()) + 1, bounds.getY() + 2.0f, bounds.getBottom() - 2.0f);
+    g.drawVerticalLine(static_cast<int>(rightEar.getX()) - 1, bounds.getY() + 2.0f, bounds.getBottom() - 2.0f);
 
-    // 4. Precision Rack Mount Screws
+    // 4. Precision Metallic Rack Mount Screws
     auto drawScrew = [&g](float cx, float cy) {
-        float r = 5.5f;
-        // Screw recess
-        g.setColour(juce::Colour(12, 14, 16));
+        const float r = 5.4f;
+        g.setColour(juce::Colours::black.withAlpha(0.55f));
+        g.fillEllipse(cx - r - 1.0f, cy - r - 0.5f, (r + 1.0f) * 2.0f, (r + 1.0f) * 2.0f);
+        juce::ColourGradient sGrad(juce::Colour(88, 96, 108), cx - r * 0.4f, cy - r * 0.6f,
+                                   juce::Colour(24, 27, 32), cx + r * 0.6f, cy + r * 0.7f, true);
+        g.setGradientFill(sGrad);
         g.fillEllipse(cx - r, cy - r, r * 2.0f, r * 2.0f);
-        // Polished metal rim
-        g.setColour(juce::Colour(75, 82, 92));
-        g.drawEllipse(cx - r, cy - r, r * 2.0f, r * 2.0f, 1.0f);
-        // Precision screw slot cross
-        g.setColour(juce::Colour(32, 36, 42));
-        g.drawLine(cx - 3.0f, cy - 3.0f, cx + 3.0f, cy + 3.0f, 1.2f);
-        g.drawLine(cx - 3.0f, cy + 3.0f, cx + 3.0f, cy - 3.0f, 1.2f);
+        g.setColour(juce::Colours::white.withAlpha(0.18f));
+        g.drawEllipse(cx - r, cy - r, r * 2.0f, r * 2.0f, 0.8f);
+        g.setColour(juce::Colour(14, 16, 20));
+        g.drawLine(cx - 2.8f, cy - 2.8f, cx + 2.8f, cy + 2.8f, 1.25f);
+        g.drawLine(cx - 2.8f, cy + 2.8f, cx + 2.8f, cy - 2.8f, 1.25f);
     };
 
     drawScrew(leftEar.getCentreX(), bounds.getY() + 18.0f);
@@ -609,28 +752,26 @@ void RackUnitComponent::paint(juce::Graphics& g)
     drawScrew(rightEar.getCentreX(), bounds.getY() + 18.0f);
     drawScrew(rightEar.getCentreX(), bounds.getBottom() - 18.0f);
 
-    // 5. Clean Top Accent Color Strip
+    // 5. Glowing Top Accent Color Strip
     if (effect)
     {
-        auto accent = effect->getAccentColour();
-        if (isBypassed) accent = accent.withAlpha(0.35f);
-        g.setColour(accent);
-        g.fillRoundedRectangle(bounds.getX() + earWidth, bounds.getY(), bounds.getWidth() - earWidth * 2.0f, 3.0f, 1.5f);
+        g.setColour(effectiveAccent);
+        g.fillRoundedRectangle(faceArea.getX(), bounds.getY(), faceArea.getWidth(), 3.0f, 1.5f);
     }
 
     // 6. SampleSonics Brand Logo
     drawSampleSonicsLogo(g, bounds, earWidth);
 
-    // 7. Outer Bevel / Border
-    g.setColour(juce::Colour(52, 58, 68));
-    g.drawRoundedRectangle(bounds.reduced(0.5f), 5.0f, 1.0f);
-
-    // 8. If bypassed, draw subtle darkening overlay
+    // 7. If bypassed, draw subtle cool darkening overlay
     if (isBypassed)
     {
-        g.setColour(juce::Colours::black.withAlpha(0.35f));
-        g.fillRoundedRectangle(bounds.reduced(earWidth, 0.0f), 0.0f);
+        g.setColour(juce::Colour(8, 10, 14).withAlpha(0.38f));
+        g.fillRect(faceArea);
     }
+
+    // 8. Outer Crisp Bevel / Border (subtle accent tint when active)
+    g.setColour(isBypassed ? juce::Colour(48, 54, 62) : accent.withAlpha(0.45f));
+    g.drawRoundedRectangle(bounds.reduced(0.5f), 5.0f, 1.1f);
 
     // 9. Drop highlight overlay for Wavetable / TinySoundFont drag-and-drop
     if (isFileDragHovering)

@@ -1683,101 +1683,84 @@ void SampleCloudComponent::paintOverlay(juce::Graphics &g) {
     }
   }
 
-  // 3. Bottom Category Legend Dock (Auto-scales & wraps cleanly without clipping)
+  // 3. Bottom Category Legend Dock (Single row, horizontally scrollable)
   if (!clusters.empty()) {
     const float leftMargin = 18.0f;
     const float rightReserve = 285.0f;
     const float availW = std::max(140.0f, effW - rightReserve - leftMargin);
-    const float bottomY = effH - 18.0f;
+    const float itemH = 26.0f;
+    const float rowY = effH - 18.0f - itemH;
+    const float padL = 19.0f;
+    const float padR = 10.0f;
+    const float gapX = 6.0f;
+    const float dotSz = 6.0f;
 
-    auto measureRowCount = [&](float fontSz, float padL, float padR, float gapX) -> int {
-      juce::Font f(juce::FontOptions(fontSz).withStyle("Bold"));
-      float cx = 0.0f;
-      int rows = 1;
-      for (const auto &cluster : clusters) {
-        juce::String fullTag = getAtlasCategoryName(cluster.tag);
-        float w = padL + f.getStringWidthFloat(fullTag) + padR;
-        if (cx > 0.0f && cx + w > availW) {
-          ++rows;
-          cx = 0.0f;
-        }
-        cx += w + gapX;
-      }
-      return rows;
-    };
-
-    // Pick the largest clean scale that fits in 1 row (or 2 rows for very large tag sets)
-    float fontSz = 11.5f;
-    float itemH = 28.0f;
-    float padL = 20.0f;
-    float padR = 11.0f;
-    float gapX = 6.0f;
-    float gapY = 5.0f;
-    float dotSz = 6.5f;
-
-    if (measureRowCount(fontSz, padL, padR, gapX) > 1) {
-      const float candidateScales[] = { 0.90f, 0.82f, 0.74f };
-      bool fitsOne = false;
-      for (float sc : candidateScales) {
-        if (measureRowCount(11.5f * sc, 20.0f * sc, 11.0f * sc, 6.0f * sc) == 1) {
-          fontSz = 11.5f * sc;
-          itemH = 28.0f * sc;
-          padL = 20.0f * sc;
-          padR = 11.0f * sc;
-          gapX = 6.0f * sc;
-          dotSz = std::max(5.0f, 6.5f * sc);
-          fitsOne = true;
-          break;
-        }
-      }
-      if (!fitsOne) {
-        // Wrap smoothly onto multiple compact rows
-        fontSz = 10.0f;
-        itemH = 23.0f;
-        padL = 17.0f;
-        padR = 9.0f;
-        gapX = 5.0f;
-        gapY = 4.0f;
-        dotSz = 5.5f;
-      }
-    }
-
-    const int numRows = measureRowCount(fontSz, padL, padR, gapX);
-    const float totalBlockH = static_cast<float>(numRows) * itemH + static_cast<float>(numRows - 1) * gapY;
-    float rowY = bottomY - totalBlockH;
-    float x = leftMargin;
-
-    juce::Font legendFont(juce::FontOptions(fontSz).withStyle("Bold"));
+    juce::Font legendFont(juce::FontOptions(11.0f).withStyle("Bold"));
     g.setFont(legendFont);
 
+    float totalW = 0.0f;
+    for (const auto &cluster : clusters) {
+      juce::String fullTag = getAtlasCategoryName(cluster.tag);
+      totalW += padL + legendFont.getStringWidthFloat(fullTag) + padR + gapX;
+    }
+    if (totalW > gapX)
+      totalW -= gapX;
+
+    const float maxScroll = std::max(0.0f, totalW - availW);
+    legendScrollOffset = juce::jlimit(-maxScroll, 0.0f, legendScrollOffset);
+
+    g.saveState();
+    g.reduceClipRegion(juce::Rectangle<int>(
+        static_cast<int>(leftMargin),
+        static_cast<int>(rowY - 2.0f),
+        static_cast<int>(availW),
+        static_cast<int>(itemH + 4.0f)));
+
+    float x = leftMargin + legendScrollOffset;
     for (const auto &cluster : clusters) {
       juce::String fullTag = getAtlasCategoryName(cluster.tag);
       float textW = legendFont.getStringWidthFloat(fullTag);
       float itemW = padL + textW + padR;
 
-      if (x > leftMargin + 0.5f && (x - leftMargin) + itemW > availW) {
-        x = leftMargin;
-        rowY += itemH + gapY;
+      if (x + itemW >= leftMargin && x <= leftMargin + availW) {
+        juce::Rectangle<float> itemBounds(x, rowY, itemW, itemH);
+
+        // Clean dark anthracite pill background & border
+        g.setColour(juce::Colour::fromRGB(24, 25, 28).withAlpha(0.88f * revealAlpha));
+        g.fillRoundedRectangle(itemBounds, itemH * 0.22f);
+        g.setColour(cluster.colour.withAlpha(0.45f * revealAlpha));
+        g.drawRoundedRectangle(itemBounds, itemH * 0.22f, 1.0f);
+
+        // Neon color indicator dot
+        const float dotX = x + (padL - dotSz) * 0.45f;
+        g.setColour(cluster.colour.withAlpha(0.95f * revealAlpha));
+        g.fillEllipse(dotX, rowY + (itemH - dotSz) * 0.5f, dotSz, dotSz);
+
+        // Category label text
+        g.setColour(juce::Colours::white.withAlpha(0.92f * revealAlpha));
+        g.drawText(fullTag, x + padL - 2.0f, rowY, textW + 6.0f, itemH, juce::Justification::centredLeft);
       }
 
-      juce::Rectangle<float> itemBounds(x, rowY, itemW, itemH);
-
-      // Clean dark anthracite pill background & border
-      g.setColour(juce::Colour::fromRGB(24, 25, 28).withAlpha(0.88f * revealAlpha));
-      g.fillRoundedRectangle(itemBounds, itemH * 0.22f);
-      g.setColour(cluster.colour.withAlpha(0.45f * revealAlpha));
-      g.drawRoundedRectangle(itemBounds, itemH * 0.22f, 1.0f);
-
-      // Neon color indicator dot
-      const float dotX = x + (padL - dotSz) * 0.45f;
-      g.setColour(cluster.colour.withAlpha(0.95f * revealAlpha));
-      g.fillEllipse(dotX, rowY + (itemH - dotSz) * 0.5f, dotSz, dotSz);
-
-      // Category label text
-      g.setColour(juce::Colours::white.withAlpha(0.92f * revealAlpha));
-      g.drawText(fullTag, x + padL - 2.0f, rowY, textW + 6.0f, itemH, juce::Justification::centredLeft);
-
       x += itemW + gapX;
+    }
+
+    g.restoreState();
+
+    // Subtle edge scroll indicators when legend overflows horizontally
+    if (maxScroll > 1.0f) {
+      if (legendScrollOffset < -1.0f) {
+        g.setColour(juce::Colour::fromRGB(16, 18, 22).withAlpha(0.85f * revealAlpha));
+        g.fillRoundedRectangle(leftMargin - 2.0f, rowY, 16.0f, itemH, 4.0f);
+        g.setColour(juce::Colours::white.withAlpha(0.8f * revealAlpha));
+        g.drawText("<", leftMargin - 2.0f, rowY, 16.0f, itemH, juce::Justification::centred);
+      }
+      if (legendScrollOffset > -maxScroll + 1.0f) {
+        const float rx = leftMargin + availW - 14.0f;
+        g.setColour(juce::Colour::fromRGB(16, 18, 22).withAlpha(0.85f * revealAlpha));
+        g.fillRoundedRectangle(rx, rowY, 16.0f, itemH, 4.0f);
+        g.setColour(juce::Colours::white.withAlpha(0.8f * revealAlpha));
+        g.drawText(">", rx, rowY, 16.0f, itemH, juce::Justification::centred);
+      }
     }
   }
 
@@ -2662,73 +2645,31 @@ void SampleCloudComponent::mouseDown(const juce::MouseEvent &e) {
   float effW = getEffectiveWidth();
   float effH = getEffectiveHeight();
 
-  // Check if a bottom category in legend was clicked (exact match with scaled/wrapped paintOverlay geometry)
-  if (!clusters.empty() && e.x < effW - 280.0f && e.y >= effH - 160.0f && e.y <= effH - 12.0f) {
+  // Check if a bottom category in legend was clicked (exact match with single-row scrollable paintOverlay geometry)
+  if (!clusters.empty()) {
     const float leftMargin = 18.0f;
     const float rightReserve = 285.0f;
     const float availW = std::max(140.0f, effW - rightReserve - leftMargin);
-    const float bottomY = effH - 18.0f;
+    const float itemH = 26.0f;
+    const float rowY = effH - 18.0f - itemH;
+    const float padL = 19.0f;
+    const float padR = 10.0f;
+    const float gapX = 6.0f;
 
-    auto measureRowCount = [&](float fontSz, float padL, float padR, float gapX) -> int {
-      juce::Font f(juce::FontOptions(fontSz).withStyle("Bold"));
-      float cx = 0.0f;
-      int rows = 1;
-      for (const auto &cluster : clusters) {
-        juce::String fullTag = getAtlasCategoryName(cluster.tag);
-        float w = padL + f.getStringWidthFloat(fullTag) + padR;
-        if (cx > 0.0f && cx + w > availW) {
-          ++rows;
-          cx = 0.0f;
+    juce::Rectangle<float> clipRect(leftMargin, rowY - 2.0f, availW, itemH + 4.0f);
+    if (clipRect.contains(e.position)) {
+      juce::Font legendFont(juce::FontOptions(11.0f).withStyle("Bold"));
+      float x = leftMargin + legendScrollOffset;
+      for (size_t i = 0; i < clusters.size(); ++i) {
+        juce::String fullTag = getAtlasCategoryName(clusters[i].tag);
+        float itemW = padL + legendFont.getStringWidthFloat(fullTag) + padR;
+        juce::Rectangle<float> itemBounds(x, rowY, itemW, itemH);
+        if (itemBounds.contains(e.position)) {
+          flyToCluster(static_cast<int>(i));
+          return;
         }
-        cx += w + gapX;
+        x += itemW + gapX;
       }
-      return rows;
-    };
-
-    float fontSz = 11.5f, itemH = 28.0f, padL = 20.0f, padR = 11.0f, gapX = 6.0f, gapY = 5.0f;
-    if (measureRowCount(fontSz, padL, padR, gapX) > 1) {
-      const float candidateScales[] = { 0.90f, 0.82f, 0.74f };
-      bool fitsOne = false;
-      for (float sc : candidateScales) {
-        if (measureRowCount(11.5f * sc, 20.0f * sc, 11.0f * sc, 6.0f * sc) == 1) {
-          fontSz = 11.5f * sc;
-          itemH = 28.0f * sc;
-          padL = 20.0f * sc;
-          padR = 11.0f * sc;
-          gapX = 6.0f * sc;
-          fitsOne = true;
-          break;
-        }
-      }
-      if (!fitsOne) {
-        fontSz = 10.0f;
-        itemH = 23.0f;
-        padL = 17.0f;
-        padR = 9.0f;
-        gapX = 5.0f;
-        gapY = 4.0f;
-      }
-    }
-
-    const int numRows = measureRowCount(fontSz, padL, padR, gapX);
-    const float totalBlockH = static_cast<float>(numRows) * itemH + static_cast<float>(numRows - 1) * gapY;
-    float rowY = bottomY - totalBlockH;
-    float x = leftMargin;
-    juce::Font legendFont(juce::FontOptions(fontSz).withStyle("Bold"));
-
-    for (size_t i = 0; i < clusters.size(); ++i) {
-      juce::String fullTag = getAtlasCategoryName(clusters[i].tag);
-      float itemW = padL + legendFont.getStringWidthFloat(fullTag) + padR;
-      if (x > leftMargin + 0.5f && (x - leftMargin) + itemW > availW) {
-        x = leftMargin;
-        rowY += itemH + gapY;
-      }
-      juce::Rectangle<float> itemBounds(x, rowY, itemW, itemH);
-      if (itemBounds.contains(e.position)) {
-        flyToCluster(static_cast<int>(i));
-        return;
-      }
-      x += itemW + gapX;
     }
   }
 
@@ -3085,21 +3026,24 @@ void SampleCloudComponent::mouseWheelMove(
   float effW = getEffectiveWidth();
   float effH = getEffectiveHeight();
 
-  if (e.y >= effH - 55.0f && e.y <= effH - 15.0f && e.x < effW - 280.0f) {
+  if (e.y >= effH - 52.0f && e.y <= effH - 12.0f && e.x < effW - 280.0f) {
+    const float leftMargin = 18.0f;
+    const float rightReserve = 285.0f;
+    const float availW = std::max(140.0f, effW - rightReserve - leftMargin);
+    const float padL = 19.0f;
+    const float padR = 10.0f;
+    const float gapX = 6.0f;
+
     float totalWidth = 0.0f;
-    juce::Font legendFont(juce::FontOptions(12.0f).withStyle("Bold"));
+    juce::Font legendFont(juce::FontOptions(11.0f).withStyle("Bold"));
     for (const auto &cluster : clusters) {
       juce::String fullTag = getAtlasCategoryName(cluster.tag);
-      totalWidth += 24.0f +
-                    legendFont.getStringWidthFloat(fullTag) +
-                    14.0f + 8.0f;
+      totalWidth += padL + legendFont.getStringWidthFloat(fullTag) + padR + gapX;
     }
+    if (totalWidth > gapX)
+      totalWidth -= gapX;
 
-    float viewWidth = effW - 280.0f - 20.0f;
-    float maxScroll = 0.0f;
-    if (totalWidth > viewWidth)
-      maxScroll = totalWidth - viewWidth;
-
+    const float maxScroll = std::max(0.0f, totalWidth - availW);
     legendScrollOffset += wheel.deltaX * 150.0f + wheel.deltaY * 150.0f;
     legendScrollOffset = juce::jlimit(-maxScroll, 0.0f, legendScrollOffset);
     overlayComponent.repaint();
