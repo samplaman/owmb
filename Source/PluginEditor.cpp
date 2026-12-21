@@ -49,7 +49,7 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
                                   p.getAudioEngine()),
       recorderComponent(p.getAudioEngine(), p.getDatabaseManager()),
       waveformTransport(p.getAudioEngine()),
-      masterKeyboardBar(p.getAudioEngine()),
+      masterKeyboardBar(p, p.getAudioEngine()),
       scanProgressDialog(p.getLibraryScanner()),
       mobileTransferDialog(p.getAudioEngine(), p.getDatabaseManager(),
                            p.getLibraryScanner()),
@@ -685,21 +685,100 @@ void OpenWavAudioProcessorEditor::setTagPanelWidth(int newWidth) {
   }
 }
 
-OpenWavAudioProcessorEditor::MasterKeyboardBar::MasterKeyboardBar(AudioEngine& engine)
-    : audioEngine(engine),
+OpenWavAudioProcessorEditor::MasterKeyboardBar::ClickableDarkKeyboard::ClickableDarkKeyboard(
+    juce::MidiKeyboardState& state, Orientation orientation)
+    : juce::MidiKeyboardComponent(state, orientation)
+{
+  setInterceptsMouseClicks(true, true);
+  setWantsKeyboardFocus(false);
+}
+
+bool OpenWavAudioProcessorEditor::MasterKeyboardBar::ClickableDarkKeyboard::mouseDownOnKey(
+    int midiNoteNumber, const juce::MouseEvent& /*e*/)
+{
+  if (onMouseNoteOn)
+    onMouseNoteOn(midiNoteNumber, clickVel);
+  return true;
+}
+
+void OpenWavAudioProcessorEditor::MasterKeyboardBar::ClickableDarkKeyboard::mouseUpOnKey(
+    int midiNoteNumber, const juce::MouseEvent& /*e*/)
+{
+  if (onMouseNoteOff)
+    onMouseNoteOff(midiNoteNumber);
+}
+
+void OpenWavAudioProcessorEditor::MasterKeyboardBar::ClickableDarkKeyboard::drawWhiteNote(
+    int midiNoteNumber, juce::Graphics& g, juce::Rectangle<float> area,
+    bool isDown, bool isOver, juce::Colour lineColour, juce::Colour textColour)
+{
+  juce::Colour fill = isDown ? OpenWavLookAndFeel::accentCyan.withAlpha(0.82f)
+                             : isOver ? juce::Colour(62, 70, 84)
+                                      : juce::Colour(44, 49, 59);
+  g.setColour(fill);
+  g.fillRect(area.reduced(0.5f, 0.0f));
+
+  if (!isDown)
+  {
+    juce::ColourGradient grad(juce::Colour(54, 60, 72).withAlpha(0.55f), area.getX(), area.getY(),
+                              juce::Colour(28, 32, 40).withAlpha(0.65f), area.getX(), area.getBottom(), false);
+    g.setGradientFill(grad);
+    g.fillRect(area.reduced(0.5f, 0.0f));
+  }
+
+  g.setColour(lineColour);
+  g.drawRect(area, 1.0f);
+
+  const juce::String text = getWhiteNoteText(midiNoteNumber);
+  if (text.isNotEmpty())
+  {
+    g.setColour(isDown ? juce::Colours::black.withAlpha(0.85f) : textColour);
+    g.setFont(juce::Font(juce::FontOptions(juce::jmin(11.0f, area.getWidth() * 0.48f))));
+    g.drawText(text, area.withTrimmedBottom(4.0f), juce::Justification::centredBottom, false);
+  }
+}
+
+void OpenWavAudioProcessorEditor::MasterKeyboardBar::ClickableDarkKeyboard::drawBlackNote(
+    int /*midiNoteNumber*/, juce::Graphics& g, juce::Rectangle<float> area,
+    bool isDown, bool isOver, juce::Colour /*noteFillColour*/)
+{
+  juce::Colour fill = isDown ? OpenWavLookAndFeel::accentCyan
+                             : isOver ? juce::Colour(46, 52, 64)
+                                      : juce::Colour(18, 20, 25);
+  g.setColour(fill);
+  g.fillRoundedRectangle(area, 2.0f);
+
+  g.setColour(isDown ? OpenWavLookAndFeel::accentCyan.brighter(0.2f)
+                     : juce::Colour(64, 72, 86).withAlpha(0.65f));
+  g.drawRoundedRectangle(area.reduced(0.5f), 2.0f, 1.0f);
+}
+
+OpenWavAudioProcessorEditor::MasterKeyboardBar::MasterKeyboardBar(OpenWavAudioProcessor& processor, AudioEngine& engine)
+    : audioProcessor(processor),
+      audioEngine(engine),
       keyboard(engine.getKeyboardState(), juce::MidiKeyboardComponent::horizontalKeyboard)
 {
+  setInterceptsMouseClicks(true, true);
+
   keyboard.setLowestVisibleKey(lowestVisibleNote);
   keyboard.setKeyWidth(22.0f);
-  keyboard.setVelocity(100.0f / 127.0f, true);
+  keyboard.setVelocity(100.0f / 127.0f, false);
+  keyboard.setClickVelocity(100.0f / 127.0f);
   keyboard.setMidiChannel(1);
   keyboard.setAvailableRange(0, 127);
-  keyboard.setColour(juce::MidiKeyboardComponent::whiteNoteColourId, juce::Colour(230, 234, 240));
-  keyboard.setColour(juce::MidiKeyboardComponent::blackNoteColourId, juce::Colour(24, 28, 34));
-  keyboard.setColour(juce::MidiKeyboardComponent::keySeparatorLineColourId, juce::Colour(60, 68, 80));
+  keyboard.setColour(juce::MidiKeyboardComponent::whiteNoteColourId, juce::Colour(44, 49, 59));
+  keyboard.setColour(juce::MidiKeyboardComponent::blackNoteColourId, juce::Colour(18, 20, 25));
+  keyboard.setColour(juce::MidiKeyboardComponent::keySeparatorLineColourId, OpenWavLookAndFeel::borderColour);
   keyboard.setColour(juce::MidiKeyboardComponent::keyDownOverlayColourId, OpenWavLookAndFeel::accentCyan);
-  keyboard.setColour(juce::MidiKeyboardComponent::mouseOverKeyOverlayColourId, OpenWavLookAndFeel::accentCyan.withAlpha(0.35f));
-  keyboard.setColour(juce::MidiKeyboardComponent::textLabelColourId, juce::Colour(90, 98, 112));
+  keyboard.setColour(juce::MidiKeyboardComponent::mouseOverKeyOverlayColourId, OpenWavLookAndFeel::accentCyan.withAlpha(0.28f));
+  keyboard.setColour(juce::MidiKeyboardComponent::textLabelColourId, OpenWavLookAndFeel::textSecondary);
+
+  keyboard.onMouseNoteOn = [this](int noteNumber, float velocity) {
+    audioProcessor.handleNoteOn(&audioEngine.getKeyboardState(), activeClickChannel, noteNumber, velocity);
+  };
+  keyboard.onMouseNoteOff = [this](int noteNumber) {
+    audioProcessor.handleNoteOff(&audioEngine.getKeyboardState(), activeClickChannel, noteNumber, 0.0f);
+  };
   addAndMakeVisible(keyboard);
 
   titleLabel.setText("MASTER KEYBOARD", juce::dontSendNotification);
@@ -707,10 +786,18 @@ OpenWavAudioProcessorEditor::MasterKeyboardBar::MasterKeyboardBar(AudioEngine& e
   titleLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
   addAndMakeVisible(titleLabel);
 
+  auto styleDarkBtn = [](juce::TextButton& b) {
+    b.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::bgCard);
+    b.setColour(juce::TextButton::buttonOnColourId, OpenWavLookAndFeel::bgHover);
+    b.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::textPrimary);
+  };
+
+  styleDarkBtn(octDownBtn);
   octDownBtn.setTooltip("Shift keyboard down one octave");
   octDownBtn.onClick = [this] { shiftOctave(-12); };
   addAndMakeVisible(octDownBtn);
 
+  styleDarkBtn(octUpBtn);
   octUpBtn.setTooltip("Shift keyboard up one octave");
   octUpBtn.onClick = [this] { shiftOctave(12); };
   addAndMakeVisible(octUpBtn);
@@ -729,9 +816,17 @@ OpenWavAudioProcessorEditor::MasterKeyboardBar::MasterKeyboardBar(AudioEngine& e
   velSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 34, 18);
   velSlider.setRange(1.0, 127.0, 1.0);
   velSlider.setValue(100.0, juce::dontSendNotification);
+  velSlider.setColour(juce::Slider::trackColourId, OpenWavLookAndFeel::accentCyan);
+  velSlider.setColour(juce::Slider::backgroundColourId, OpenWavLookAndFeel::bgCard);
+  velSlider.setColour(juce::Slider::thumbColourId, OpenWavLookAndFeel::textPrimary);
+  velSlider.setColour(juce::Slider::textBoxTextColourId, OpenWavLookAndFeel::textPrimary);
+  velSlider.setColour(juce::Slider::textBoxBackgroundColourId, OpenWavLookAndFeel::bgCard);
+  velSlider.setColour(juce::Slider::textBoxOutlineColourId, OpenWavLookAndFeel::borderColour);
   velSlider.setTooltip("Click velocity for the Master Keyboard (1-127)");
   velSlider.onValueChange = [this] {
-    keyboard.setVelocity(static_cast<float>(velSlider.getValue()) / 127.0f, true);
+    const float v = static_cast<float>(velSlider.getValue()) / 127.0f;
+    keyboard.setVelocity(v, false);
+    keyboard.setClickVelocity(v);
   };
   addAndMakeVisible(velSlider);
 
@@ -743,13 +838,18 @@ OpenWavAudioProcessorEditor::MasterKeyboardBar::MasterKeyboardBar(AudioEngine& e
   for (int ch = 1; ch <= 16; ++ch)
     chCombo.addItem("Ch " + juce::String(ch), ch);
   chCombo.setSelectedId(1, juce::dontSendNotification);
+  chCombo.setColour(juce::ComboBox::backgroundColourId, OpenWavLookAndFeel::bgCard);
+  chCombo.setColour(juce::ComboBox::textColourId, OpenWavLookAndFeel::textPrimary);
+  chCombo.setColour(juce::ComboBox::outlineColourId, OpenWavLookAndFeel::borderColour);
+  chCombo.setColour(juce::ComboBox::arrowColourId, OpenWavLookAndFeel::textSecondary);
   chCombo.setTooltip("MIDI output channel for Master Keyboard notes");
   chCombo.onChange = [this] {
-    const int ch = juce::jlimit(1, 16, chCombo.getSelectedId());
-    keyboard.setMidiChannel(ch);
+    activeClickChannel = juce::jlimit(1, 16, chCombo.getSelectedId());
+    keyboard.setMidiChannel(activeClickChannel);
   };
   addAndMakeVisible(chCombo);
 
+  styleDarkBtn(panicBtn);
   panicBtn.setTooltip("Stop all active notes (All Notes Off)");
   panicBtn.onClick = [this] {
     audioEngine.getKeyboardState().allNotesOff(0);

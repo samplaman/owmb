@@ -149,16 +149,41 @@ private:
     class MasterKeyboardBar : public juce::Component
     {
     public:
-        explicit MasterKeyboardBar(AudioEngine& engine);
+        MasterKeyboardBar(OpenWavAudioProcessor& processor, AudioEngine& engine);
         void paint(juce::Graphics& g) override;
         void resized() override;
 
     private:
+        class ClickableDarkKeyboard : public juce::MidiKeyboardComponent
+        {
+        public:
+            ClickableDarkKeyboard(juce::MidiKeyboardState& state, Orientation orientation);
+            std::function<void(int noteNumber, float velocity)> onMouseNoteOn;
+            std::function<void(int noteNumber)> onMouseNoteOff;
+            void setClickVelocity(float v) { clickVel = juce::jlimit(0.05f, 1.0f, v); }
+
+        protected:
+            bool mouseDownOnKey(int midiNoteNumber, const juce::MouseEvent& e) override;
+            void mouseUpOnKey(int midiNoteNumber, const juce::MouseEvent& e) override;
+            void drawWhiteNote(int midiNoteNumber, juce::Graphics& g,
+                               juce::Rectangle<float> area,
+                               bool isDown, bool isOver,
+                               juce::Colour lineColour, juce::Colour textColour) override;
+            void drawBlackNote(int midiNoteNumber, juce::Graphics& g,
+                               juce::Rectangle<float> area,
+                               bool isDown, bool isOver,
+                               juce::Colour noteFillColour) override;
+
+        private:
+            float clickVel { 100.0f / 127.0f };
+        };
+
         void shiftOctave(int delta);
         void updateRangeLabel();
 
+        OpenWavAudioProcessor& audioProcessor;
         AudioEngine& audioEngine;
-        juce::MidiKeyboardComponent keyboard;
+        ClickableDarkKeyboard keyboard;
         juce::Label titleLabel;
         juce::TextButton octDownBtn { "- Oct" };
         juce::TextButton octUpBtn { "+ Oct" };
@@ -169,6 +194,7 @@ private:
         juce::ComboBox chCombo;
         juce::TextButton panicBtn { "All Off" };
         int lowestVisibleNote { 36 }; // C2
+        int activeClickChannel { 1 };
     };
 
     LeftPanelResizerBar leftPanelResizer;
