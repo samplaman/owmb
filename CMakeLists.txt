@@ -87,7 +87,7 @@ endif()
 FetchContent_Declare(
     tinysoundfont
     GIT_REPOSITORY https://github.com/schellingb/TinySoundFont.git
-    GIT_TAG        master
+    GIT_TAG        main
     GIT_SHALLOW    TRUE
 )
 FetchContent_MakeAvailable(tinysoundfont)
