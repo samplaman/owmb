@@ -736,29 +736,54 @@ void OpenWavAudioProcessorEditor::MasterKeyboardBar::ClickableDarkKeyboard::draw
     int midiNoteNumber, juce::Graphics& g, juce::Rectangle<float> area,
     bool isDown, bool isOver, juce::Colour lineColour, juce::Colour textColour)
 {
-  juce::Colour fill = isDown ? OpenWavLookAndFeel::accentCyan.withAlpha(0.82f)
-                             : isOver ? juce::Colour(62, 70, 84)
-                                      : juce::Colour(44, 49, 59);
-  g.setColour(fill);
-  g.fillRect(area.reduced(0.5f, 0.0f));
+  const auto keyRect = area.reduced(0.6f, 0.0f);
+  const float cornerR = 3.0f;
 
-  if (!isDown)
+  // Build rounded-bottom key path
+  juce::Path keyPath;
+  keyPath.addRoundedRectangle(keyRect.getX(), keyRect.getY(),
+                              keyRect.getWidth(), keyRect.getHeight() - 1.0f,
+                              cornerR, cornerR, false, false, true, true);
+
+  if (isDown)
   {
-    juce::ColourGradient grad(juce::Colour(54, 60, 72).withAlpha(0.55f), area.getX(), area.getY(),
-                              juce::Colour(28, 32, 40).withAlpha(0.65f), area.getX(), area.getBottom(), false);
+    juce::ColourGradient downGrad(OpenWavLookAndFeel::accentCyan.brighter(0.18f), keyRect.getX(), keyRect.getY(),
+                                  OpenWavLookAndFeel::accentCyan.darker(0.32f), keyRect.getX(), keyRect.getBottom(), false);
+    g.setGradientFill(downGrad);
+    g.fillPath(keyPath);
+  }
+  else
+  {
+    const auto topCol = isOver ? juce::Colour(68, 78, 94) : juce::Colour(52, 58, 70);
+    const auto midCol = isOver ? juce::Colour(52, 60, 74) : juce::Colour(38, 43, 52);
+    const auto botCol = isOver ? juce::Colour(40, 46, 58) : juce::Colour(26, 30, 37);
+    juce::ColourGradient grad(topCol, keyRect.getX(), keyRect.getY(),
+                              botCol, keyRect.getX(), keyRect.getBottom(), false);
+    grad.addColour(0.55, midCol);
     g.setGradientFill(grad);
-    g.fillRect(area.reduced(0.5f, 0.0f));
+    g.fillPath(keyPath);
+
+    // Subtle keybed lip shadow along bottom
+    g.setColour(juce::Colours::white.withAlpha(isOver ? 0.12f : 0.06f));
+    g.drawHorizontalLine(static_cast<int>(keyRect.getBottom() - 2.5f),
+                         keyRect.getX() + 2.0f, keyRect.getRight() - 2.0f);
+
+    // Soft overhang shadow at top edge (beneath felt strip)
+    juce::ColourGradient topShadow(juce::Colours::black.withAlpha(0.45f), keyRect.getX(), keyRect.getY(),
+                                   juce::Colours::transparentBlack, keyRect.getX(), keyRect.getY() + 10.0f, false);
+    g.setGradientFill(topShadow);
+    g.fillRect(keyRect.getX(), keyRect.getY(), keyRect.getWidth(), 10.0f);
   }
 
-  g.setColour(lineColour);
-  g.drawRect(area, 1.0f);
+  g.setColour(isDown ? OpenWavLookAndFeel::accentCyan.brighter(0.35f) : lineColour.withAlpha(0.9f));
+  g.strokePath(keyPath, juce::PathStrokeType(1.0f));
 
   const juce::String text = getWhiteNoteText(midiNoteNumber);
   if (text.isNotEmpty())
   {
-    g.setColour(isDown ? juce::Colours::black.withAlpha(0.85f) : textColour);
-    g.setFont(juce::Font(juce::FontOptions(juce::jmin(11.0f, area.getWidth() * 0.48f))));
-    g.drawText(text, area.withTrimmedBottom(4.0f), juce::Justification::centredBottom, false);
+    g.setColour(isDown ? juce::Colours::black.withAlpha(0.88f) : textColour.withAlpha(0.85f));
+    g.setFont(juce::Font(juce::FontOptions(juce::jmin(11.0f, area.getWidth() * 0.46f)).withStyle("Bold")));
+    g.drawText(text, area.withTrimmedBottom(5.0f), juce::Justification::centredBottom, false);
   }
 }
 
@@ -766,15 +791,46 @@ void OpenWavAudioProcessorEditor::MasterKeyboardBar::ClickableDarkKeyboard::draw
     int /*midiNoteNumber*/, juce::Graphics& g, juce::Rectangle<float> area,
     bool isDown, bool isOver, juce::Colour /*noteFillColour*/)
 {
-  juce::Colour fill = isDown ? OpenWavLookAndFeel::accentCyan
-                             : isOver ? juce::Colour(46, 52, 64)
-                                      : juce::Colour(18, 20, 25);
-  g.setColour(fill);
-  g.fillRoundedRectangle(area, 2.0f);
+  // Grounded drop shadow below sharp/flat key
+  if (!isDown)
+  {
+    g.setColour(juce::Colours::black.withAlpha(0.55f));
+    g.fillRoundedRectangle(area.translated(0.0f, 2.5f).expanded(0.5f, 0.0f), 3.0f);
+  }
 
-  g.setColour(isDown ? OpenWavLookAndFeel::accentCyan.brighter(0.2f)
-                     : juce::Colour(64, 72, 86).withAlpha(0.65f));
-  g.drawRoundedRectangle(area.reduced(0.5f), 2.0f, 1.0f);
+  const auto keyRect = area.reduced(0.5f, 0.0f);
+  const float cornerR = 3.0f;
+
+  if (isDown)
+  {
+    juce::ColourGradient downGrad(OpenWavLookAndFeel::accentCyan.brighter(0.25f), keyRect.getX(), keyRect.getY(),
+                                  OpenWavLookAndFeel::accentCyan.darker(0.25f), keyRect.getX(), keyRect.getBottom(), false);
+    g.setGradientFill(downGrad);
+    g.fillRoundedRectangle(keyRect, cornerR);
+    g.setColour(OpenWavLookAndFeel::accentCyan.brighter(0.45f));
+    g.drawRoundedRectangle(keyRect.reduced(0.5f), cornerR, 1.1f);
+  }
+  else
+  {
+    const auto topCol = isOver ? juce::Colour(54, 62, 76) : juce::Colour(30, 34, 42);
+    const auto botCol = isOver ? juce::Colour(32, 38, 48) : juce::Colour(14, 16, 21);
+    juce::ColourGradient grad(topCol, keyRect.getX(), keyRect.getY(),
+                              botCol, keyRect.getX(), keyRect.getBottom(), false);
+    g.setGradientFill(grad);
+    g.fillRoundedRectangle(keyRect, cornerR);
+
+    // Subtle key-top bevel face
+    auto bevel = keyRect.reduced(2.0f, 1.5f).withTrimmedBottom(6.0f);
+    if (bevel.getHeight() > 6.0f && bevel.getWidth() > 4.0f)
+    {
+      g.setColour(juce::Colours::white.withAlpha(isOver ? 0.14f : 0.07f));
+      g.drawRoundedRectangle(bevel, 2.0f, 0.8f);
+    }
+
+    g.setColour(isOver ? OpenWavLookAndFeel::accentCyan.withAlpha(0.55f)
+                       : juce::Colour(70, 78, 94).withAlpha(0.65f));
+    g.drawRoundedRectangle(keyRect.reduced(0.5f), cornerR, 1.0f);
+  }
 }
 
 OpenWavAudioProcessorEditor::MasterKeyboardBar::MasterKeyboardBar(OpenWavAudioProcessor& processor, AudioEngine& engine)
@@ -796,6 +852,9 @@ OpenWavAudioProcessorEditor::MasterKeyboardBar::MasterKeyboardBar(OpenWavAudioPr
   keyboard.setColour(juce::MidiKeyboardComponent::keyDownOverlayColourId, OpenWavLookAndFeel::accentCyan);
   keyboard.setColour(juce::MidiKeyboardComponent::mouseOverKeyOverlayColourId, OpenWavLookAndFeel::accentCyan.withAlpha(0.28f));
   keyboard.setColour(juce::MidiKeyboardComponent::textLabelColourId, OpenWavLookAndFeel::textSecondary);
+  keyboard.setColour(juce::MidiKeyboardComponent::upDownButtonBackgroundColourId, OpenWavLookAndFeel::bgCard);
+  keyboard.setColour(juce::MidiKeyboardComponent::upDownButtonArrowColourId, OpenWavLookAndFeel::accentCyan);
+  keyboard.setScrollButtonWidth(22);
 
   keyboard.onMouseNoteOn = [this](int noteNumber, float velocity) {
     audioProcessor.handleNoteOn(&audioEngine.getKeyboardState(), activeClickChannel, noteNumber, velocity);
@@ -813,7 +872,8 @@ OpenWavAudioProcessorEditor::MasterKeyboardBar::MasterKeyboardBar(OpenWavAudioPr
   auto styleDarkBtn = [](juce::TextButton& b) {
     b.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::bgCard);
     b.setColour(juce::TextButton::buttonOnColourId, OpenWavLookAndFeel::bgHover);
-    b.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::textPrimary);
+    b.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::accentCyan);
+    b.setColour(juce::TextButton::textColourOnId, OpenWavLookAndFeel::textPrimary);
   };
 
   styleDarkBtn(octDownBtn);
@@ -902,30 +962,50 @@ void OpenWavAudioProcessorEditor::MasterKeyboardBar::updateRangeLabel()
 void OpenWavAudioProcessorEditor::MasterKeyboardBar::paint(juce::Graphics& g)
 {
   auto bounds = getLocalBounds();
-  g.fillAll(OpenWavLookAndFeel::bgDark);
-  g.setColour(OpenWavLookAndFeel::borderColour);
-  g.drawLine(0.0f, 0.5f, static_cast<float>(bounds.getWidth()), 0.5f, 1.0f);
+  g.fillAll(OpenWavLookAndFeel::bgDark.darker(0.25f));
 
-  auto header = bounds.removeFromTop(32);
-  g.setColour(OpenWavLookAndFeel::bgHeader);
+  // Header gradient strip
+  auto header = bounds.removeFromTop(34);
+  juce::ColourGradient hdrGrad(OpenWavLookAndFeel::bgHeader.brighter(0.08f), 0.0f, 0.0f,
+                               OpenWavLookAndFeel::bgDark, 0.0f, static_cast<float>(header.getBottom()), false);
+  g.setGradientFill(hdrGrad);
   g.fillRect(header);
+
+  // Subtle top cyan accent trim
+  g.setColour(OpenWavLookAndFeel::accentCyan.withAlpha(0.55f));
+  g.drawLine(0.0f, 0.5f, static_cast<float>(bounds.getWidth()), 0.5f, 1.5f);
+
+  // Range pill background
+  const auto pillArea = rangeLabel.getBounds().toFloat().expanded(3.0f, 1.0f);
+  g.setColour(OpenWavLookAndFeel::bgCard);
+  g.fillRoundedRectangle(pillArea, 4.0f);
   g.setColour(OpenWavLookAndFeel::borderColour);
-  g.drawLine(0.0f, static_cast<float>(header.getBottom()) - 0.5f,
-             static_cast<float>(bounds.getWidth()), static_cast<float>(header.getBottom()) - 0.5f, 1.0f);
+  g.drawRoundedRectangle(pillArea, 4.0f, 1.0f);
+
+  // Boutique controller felt strip right above keys
+  g.setColour(OpenWavLookAndFeel::accentCyan.withAlpha(0.32f));
+  g.fillRect(bounds.getX() + 4, bounds.getY(), bounds.getWidth() - 8, 2);
+
+  // Recessed keybed border
+  auto bed = bounds.reduced(4, 3).toFloat();
+  g.setColour(juce::Colour(12, 14, 18));
+  g.fillRoundedRectangle(bed, 4.0f);
+  g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.85f));
+  g.drawRoundedRectangle(bed, 4.0f, 1.0f);
 }
 
 void OpenWavAudioProcessorEditor::MasterKeyboardBar::resized()
 {
   auto area = getLocalBounds();
-  auto header = area.removeFromTop(32).reduced(10, 4);
+  auto header = area.removeFromTop(34).reduced(10, 5);
 
   titleLabel.setBounds(header.removeFromLeft(138));
   header.removeFromLeft(8);
 
   octDownBtn.setBounds(header.removeFromLeft(46));
-  header.removeFromLeft(4);
-  rangeLabel.setBounds(header.removeFromLeft(72));
-  header.removeFromLeft(4);
+  header.removeFromLeft(6);
+  rangeLabel.setBounds(header.removeFromLeft(74));
+  header.removeFromLeft(6);
   octUpBtn.setBounds(header.removeFromLeft(46));
   header.removeFromLeft(16);
 
@@ -941,7 +1021,7 @@ void OpenWavAudioProcessorEditor::MasterKeyboardBar::resized()
   // Scale white key width smoothly to fit comfortably across wide windows
   const float idealKeyW = juce::jlimit(18.0f, 32.0f, static_cast<float>(area.getWidth()) / 36.0f);
   keyboard.setKeyWidth(idealKeyW);
-  keyboard.setBounds(area.reduced(4, 4));
+  keyboard.setBounds(area.reduced(5, 4));
 }
 
 void OpenWavAudioProcessorEditor::triggerExitSequence() {
