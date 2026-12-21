@@ -9,6 +9,7 @@
 #include "../Models/AbletonAdvFormat.h"
 #include "../Models/MpcXpmFormat.h"
 #include "../Models/BitwigMultisampleFormat.h"
+#include "../Models/SoundboxFormat.h"
 #include "AutoSamplerDialog.h"
 #include "ToastOverlay.h"
 #include <algorithm>
@@ -1525,6 +1526,7 @@ bool SampleMapComponent::isInterestedInFileDrag(const juce::StringArray& files)
             file.hasFileExtension("samplemap") || file.hasFileExtension("owmap") ||
             file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary") ||
             file.hasFileExtension("sfz") || file.hasFileExtension("sf2") ||
+            file.hasFileExtension("sbpack") || file.hasFileExtension("sbp") ||
             file.hasFileExtension("exs") || file.hasFileExtension("adv") ||
             file.hasFileExtension("adg") || file.hasFileExtension("xpm") ||
             file.hasFileExtension("multisample") || file.hasFileExtension("zip"))
@@ -3110,7 +3112,7 @@ void SampleMapComponent::loadSampleMapFromFile()
     auto chooser = std::make_shared<juce::FileChooser>(
         "Load Sample Map / Instrument Preset",
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
-        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.xml;*.zip");
+        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.xml;*.zip");
 
     juce::Component::SafePointer<SampleMapComponent> safeThis(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -3620,6 +3622,11 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
     if (file.hasFileExtension("multisample"))
     {
         return BitwigMultisampleFormat::parseFile(file, outState, outError);
+    }
+
+    if (file.hasFileExtension("sbpack;sbp"))
+    {
+        return SoundboxFormat::parseFile(file, outState, outError);
     }
 
     if (file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary"))

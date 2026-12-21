@@ -126,6 +126,8 @@ target_sources(OpenWav PRIVATE
     Source/Models/MpcXpmFormat.cpp
     Source/Models/BitwigMultisampleFormat.h
     Source/Models/BitwigMultisampleFormat.cpp
+    Source/Models/SoundboxFormat.h
+    Source/Models/SoundboxFormat.cpp
     Source/Database/TagDatabaseManager.h
     Source/Database/TagDatabaseManager.cpp
     Source/Scanner/LibraryScanner.h
