@@ -6454,19 +6454,34 @@ void SampleMapComponent::setState(const SampleMapState& state)
 
     if (!zones.empty())
     {
-        std::vector<juce::File> filesToPreload;
-        for (const auto& z : zones)
+        // Skip heavy WAV preloading for sfizz (.sfz) and TinySoundFont (.sf2) instruments
+        // since those engines handle streaming/memory directly (fixes UI freeze on large SFZ like Salamander).
+        bool usesNativeEngine = false;
+        if (!state.instrument.bundledPresetPaths.isEmpty())
         {
-            if (z.filePath.isNotEmpty())
-            {
-                juce::File f(z.filePath);
-                if (f.existsAsFile())
-                    filesToPreload.push_back(f);
-            }
+            const int bIdx = juce::jlimit(0, state.instrument.bundledPresetPaths.size() - 1,
+                                          state.instrument.activeBundledPresetIndex);
+            const juce::String& activeRef = state.instrument.bundledPresetPaths[bIdx];
+            usesNativeEngine = SoundFont2Format::isPresetRef(activeRef)
+                               || juce::File(activeRef).hasFileExtension("sfz");
         }
-        if (!filesToPreload.empty())
+
+        if (!usesNativeEngine && zones.size() <= 128)
         {
-            audioEngine.preloadSampleFiles(filesToPreload);
+            std::vector<juce::File> filesToPreload;
+            for (const auto& z : zones)
+            {
+                if (z.filePath.isNotEmpty())
+                {
+                    juce::File f(z.filePath);
+                    if (f.existsAsFile())
+                        filesToPreload.push_back(f);
+                }
+            }
+            if (!filesToPreload.empty())
+            {
+                audioEngine.preloadSampleFiles(filesToPreload);
+            }
         }
 
         selectedZoneIndex = 0;

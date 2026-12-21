@@ -98,6 +98,48 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(tinysoundfont)
 
+# sfizz full SFZ 1.0/2.0/ARIA engine (BSD-2-Clause)
+set(SFIZZ_SHARED     OFF CACHE BOOL "Build sfizz as static library" FORCE)
+set(SFIZZ_STATIC_DEPENDENCIES ON CACHE BOOL "Static link sfizz dependencies" FORCE)
+set(SFIZZ_JACK       OFF CACHE BOOL "Disable sfizz JACK standalone" FORCE)
+set(SFIZZ_RENDER     OFF CACHE BOOL "Disable sfizz renderer CLI" FORCE)
+set(SFIZZ_TESTS      OFF CACHE BOOL "Disable sfizz tests" FORCE)
+set(SFIZZ_BENCHMARKS OFF CACHE BOOL "Disable sfizz benchmarks" FORCE)
+set(SFIZZ_DEMOS      OFF CACHE BOOL "Disable sfizz demos" FORCE)
+set(SFIZZ_DEVTOOLS   OFF CACHE BOOL "Disable sfizz devtools" FORCE)
+set(ENABLE_LTO       OFF CACHE BOOL "Disable LTO for sfizz" FORCE)
+FetchContent_Declare(
+    sfizz
+    GIT_REPOSITORY https://github.com/sfztools/sfizz.git
+    GIT_TAG        1.2.3
+    GIT_SHALLOW    TRUE
+    GIT_SUBMODULES_RECURSE TRUE
+)
+if (POLICY CMP0169)
+    cmake_policy(SET CMP0169 OLD)
+endif()
+FetchContent_GetProperties(sfizz)
+if (NOT sfizz_POPULATED)
+    FetchContent_Populate(sfizz)
+    # Remove 32-bit ARM flags that break arm64 (Apple Silicon / aarch64) builds
+    set(SFIZZ_CFG_CMAKE "${sfizz_SOURCE_DIR}/cmake/SfizzConfig.cmake")
+    if (EXISTS "${SFIZZ_CFG_CMAKE}")
+        file(READ "${SFIZZ_CFG_CMAKE}" SFIZZ_CFG_SRC)
+        string(REPLACE "add_compile_options(-mfpu=neon)" "# patched for arm64" SFIZZ_CFG_SRC "${SFIZZ_CFG_SRC}")
+        string(REPLACE "add_compile_options(-mfloat-abi=hard)" "# patched for arm64" SFIZZ_CFG_SRC "${SFIZZ_CFG_SRC}")
+        file(WRITE "${SFIZZ_CFG_CMAKE}" "${SFIZZ_CFG_SRC}")
+    endif()
+    # Fix Clang 19+ -Wmissing-template-arg-list-after-template-kw in bundled atomic_queue.h
+    set(SFIZZ_AQ_H "${sfizz_SOURCE_DIR}/external/atomic_queue/include/atomic_queue/atomic_queue.h")
+    if (EXISTS "${SFIZZ_AQ_H}")
+        file(READ "${SFIZZ_AQ_H}" SFIZZ_AQ_SRC)
+        string(REPLACE "Base::template do_pop_any" "Base::do_pop_any" SFIZZ_AQ_SRC "${SFIZZ_AQ_SRC}")
+        string(REPLACE "Base::template do_push_any" "Base::do_push_any" SFIZZ_AQ_SRC "${SFIZZ_AQ_SRC}")
+        file(WRITE "${SFIZZ_AQ_H}" "${SFIZZ_AQ_SRC}")
+    endif()
+    add_subdirectory("${sfizz_SOURCE_DIR}" "${sfizz_BINARY_DIR}" EXCLUDE_FROM_ALL)
+endif()
+
 option(OWMB_COPY_PLUGIN_AFTER_BUILD "Copy plugin to system folder after build" ON)
 
 # Declare Audio Plugin & Standalone application target
@@ -285,6 +327,13 @@ endif()
 if (tinysoundfont_SOURCE_DIR)
     target_include_directories(OpenWav PRIVATE "${tinysoundfont_SOURCE_DIR}")
     target_compile_definitions(OpenWav PRIVATE OWMB_HAS_TSF=1)
+endif()
+if (TARGET sfizz::sfizz)
+    target_link_libraries(OpenWav PRIVATE sfizz::sfizz)
+    target_compile_definitions(OpenWav PRIVATE OWMB_HAS_SFIZZ=1)
+elseif (TARGET sfizz)
+    target_link_libraries(OpenWav PRIVATE sfizz)
+    target_compile_definitions(OpenWav PRIVATE OWMB_HAS_SFIZZ=1)
 endif()
 
 target_link_libraries(OpenWav PRIVATE

@@ -7,12 +7,25 @@
 #if defined(OWMB_HAS_TSF)
  #include "tsf.h"
 #endif
+#if defined(OWMB_HAS_SFIZZ)
+ #include "sfizz.hpp"
+#endif
 
 namespace openwav
 {
 
 namespace
 {
+bool usesNativeStreamingEngine(const SampleMapState& s)
+{
+    if (s.instrument.bundledPresetPaths.isEmpty())
+        return false;
+    const int idx = juce::jlimit(0, s.instrument.bundledPresetPaths.size() - 1,
+                                 s.instrument.activeBundledPresetIndex);
+    const juce::String& ref = s.instrument.bundledPresetPaths[idx];
+    return SoundFont2Format::isPresetRef(ref) || juce::File(ref).hasFileExtension("sfz");
+}
+
 SampleEditSettings makeZoneEditSettings(const SampleMapZoneState& z, bool allowLoopPoints)
 {
     SampleEditSettings es;
@@ -298,6 +311,284 @@ struct OpenWavAudioProcessor::TinySf2RackPool
     }
 };
 
+struct OpenWavAudioProcessor::SfizzRackPool
+{
+    struct SlotEntry
+    {
+        juce::String sfzPath;
+        int transpose { 0 };
+        int outputBus { 0 };
+        float gainLinear { 1.0f };
+        float pan { 0.0f };
+        bool audible { true };
+#if defined(OWMB_HAS_SFIZZ)
+        std::unique_ptr<sfz::Sfizz> synth;
+#endif
+    };
+
+    juce::SpinLock lock;
+    std::map<juce::String, std::unique_ptr<SlotEntry>> entries;
+    std::vector<float> scratchL;
+    std::vector<float> scratchR;
+    double sampleRate { 44100.0 };
+    int blockSize { 512 };
+
+    void setSampleRateAndBlock(double sr, int bs)
+    {
+        const double safeSr = (sr > 8000.0) ? sr : 44100.0;
+        const int safeBs = std::max(64, bs);
+        if (std::abs(sampleRate - safeSr) < 1.0 && blockSize == safeBs)
+            return;
+        sampleRate = safeSr;
+        blockSize = safeBs;
+#if defined(OWMB_HAS_SFIZZ)
+        if (lock.tryEnter())
+        {
+            for (auto& kv : entries)
+            {
+                if (kv.second && kv.second->synth)
+                {
+                    kv.second->synth->setSampleRate(static_cast<float>(sampleRate));
+                    kv.second->synth->setSamplesPerBlock(blockSize);
+                }
+            }
+            lock.exit();
+        }
+#endif
+    }
+
+    static bool extractSfzFile(const SamplerRackSlotState& slot, juce::File& outFile)
+    {
+        const auto& bundled = slot.sampleMap.instrument.bundledPresetPaths;
+        if (bundled.isEmpty())
+            return false;
+        const int idx = juce::jlimit(0, bundled.size() - 1, slot.sampleMap.instrument.activeBundledPresetIndex);
+        juce::File f(bundled[idx]);
+        if (f.hasFileExtension("sfz") && f.existsAsFile())
+        {
+            outFile = f;
+            return true;
+        }
+        return false;
+    }
+
+    void sync(const SamplerRackState& rack)
+    {
+#if defined(OWMB_HAS_SFIZZ)
+        bool anySolo = false;
+        for (const auto& sl : rack.slots)
+            if (sl.soloed) { anySolo = true; break; }
+
+        std::set<juce::String> liveIds;
+        for (const auto& sl : rack.slots)
+        {
+            juce::File sfzFile;
+            if (!extractSfzFile(sl, sfzFile))
+                continue;
+
+            liveIds.insert(sl.id);
+            const juce::String path = sfzFile.getFullPathName();
+            const float gainLin = juce::Decibels::decibelsToGain(sl.gainDb);
+            const bool audible = sl.enabled && !sl.muted && (!anySolo || sl.soloed);
+
+            bool reused = false;
+            {
+                const juce::SpinLock::ScopedLockType gl(lock);
+                auto it = entries.find(sl.id);
+                if (it != entries.end() && it->second && it->second->sfzPath == path && it->second->synth)
+                {
+                    auto& e = *it->second;
+                    e.transpose = sl.transposeSemitones;
+                    e.outputBus = juce::jlimit(0, AudioEngine::MaxOutputBuses - 1, sl.outputBus);
+                    e.gainLinear = gainLin;
+                    e.pan = juce::jlimit(-1.0f, 1.0f, sl.pan);
+                    e.audible = audible;
+                    reused = true;
+                }
+            }
+            if (reused)
+                continue;
+
+            auto synth = std::make_unique<sfz::Sfizz>();
+            synth->setSampleRate(static_cast<float>(sampleRate));
+            synth->setSamplesPerBlock(blockSize);
+            if (!synth->loadSfzFile(path.toStdString()))
+                continue;
+
+            auto entry = std::make_unique<SlotEntry>();
+            entry->sfzPath = path;
+            entry->transpose = sl.transposeSemitones;
+            entry->outputBus = juce::jlimit(0, AudioEngine::MaxOutputBuses - 1, sl.outputBus);
+            entry->gainLinear = gainLin;
+            entry->pan = juce::jlimit(-1.0f, 1.0f, sl.pan);
+            entry->audible = audible;
+            entry->synth = std::move(synth);
+
+            const juce::SpinLock::ScopedLockType gl(lock);
+            entries[sl.id] = std::move(entry);
+        }
+
+        const juce::SpinLock::ScopedLockType gl(lock);
+        for (auto it = entries.begin(); it != entries.end(); )
+        {
+            if (liveIds.count(it->first) == 0)
+                it = entries.erase(it);
+            else
+                ++it;
+        }
+#else
+        juce::ignoreUnused(rack);
+#endif
+    }
+
+    bool noteOn(const juce::String& slotId, int note, float velocity)
+    {
+#if defined(OWMB_HAS_SFIZZ)
+        if (!lock.tryEnter())
+            return false;
+        bool handled = false;
+        auto it = entries.find(slotId);
+        if (it != entries.end() && it->second && it->second->synth)
+        {
+            auto& e = *it->second;
+            const int mapped = juce::jlimit(0, 127, note + e.transpose);
+            const uint8_t vel = static_cast<uint8_t>(juce::jlimit(1, 127, static_cast<int>(std::round(velocity * 127.0f))));
+            e.synth->noteOn(0, mapped, vel);
+            handled = true;
+        }
+        lock.exit();
+        return handled;
+#else
+        juce::ignoreUnused(slotId, note, velocity);
+        return false;
+#endif
+    }
+
+    void noteOff(const juce::String& slotId, int note)
+    {
+#if defined(OWMB_HAS_SFIZZ)
+        if (!lock.tryEnter())
+            return;
+        auto it = entries.find(slotId);
+        if (it != entries.end() && it->second && it->second->synth)
+        {
+            auto& e = *it->second;
+            const int mapped = juce::jlimit(0, 127, note + e.transpose);
+            e.synth->noteOff(0, mapped, 0);
+        }
+        lock.exit();
+#else
+        juce::ignoreUnused(slotId, note);
+#endif
+    }
+
+    void ccAll(int ccNumber, int ccValue)
+    {
+#if defined(OWMB_HAS_SFIZZ)
+        if (!lock.tryEnter())
+            return;
+        for (auto& kv : entries)
+            if (kv.second && kv.second->synth)
+                kv.second->synth->cc(0, ccNumber, static_cast<uint8_t>(juce::jlimit(0, 127, ccValue)));
+        lock.exit();
+#else
+        juce::ignoreUnused(ccNumber, ccValue);
+#endif
+    }
+
+    void pitchWheelAll(int wheelValue)
+    {
+#if defined(OWMB_HAS_SFIZZ)
+        if (!lock.tryEnter())
+            return;
+        const int centered = juce::jlimit(-8192, 8191, wheelValue - 8192);
+        for (auto& kv : entries)
+            if (kv.second && kv.second->synth)
+                kv.second->synth->pitchWheel(0, centered);
+        lock.exit();
+#else
+        juce::ignoreUnused(wheelValue);
+#endif
+    }
+
+    void allNotesOff()
+    {
+#if defined(OWMB_HAS_SFIZZ)
+        if (!lock.tryEnter())
+            return;
+        for (auto& kv : entries)
+            if (kv.second && kv.second->synth)
+                kv.second->synth->allSoundOff();
+        lock.exit();
+#endif
+    }
+
+    bool renderAll(juce::AudioBuffer<float>& mainBus,
+                   juce::AudioBuffer<float>* auxBuses,
+                   int numAuxBuses)
+    {
+        bool renderedAny = false;
+#if defined(OWMB_HAS_SFIZZ)
+        const int numSamples = mainBus.getNumSamples();
+        if (numSamples <= 0 || !lock.tryEnter())
+            return false;
+
+        if (!entries.empty())
+        {
+            if (static_cast<int>(scratchL.size()) < numSamples)
+            {
+                scratchL.resize(static_cast<size_t>(numSamples), 0.0f);
+                scratchR.resize(static_cast<size_t>(numSamples), 0.0f);
+            }
+            float* outputs[2] = { scratchL.data(), scratchR.data() };
+
+            for (auto& kv : entries)
+            {
+                auto* e = kv.second.get();
+                if (!e || !e->synth)
+                    continue;
+
+                std::fill(scratchL.begin(), scratchL.begin() + static_cast<std::ptrdiff_t>(numSamples), 0.0f);
+                std::fill(scratchR.begin(), scratchR.begin() + static_cast<std::ptrdiff_t>(numSamples), 0.0f);
+                e->synth->renderBlock(outputs, static_cast<size_t>(numSamples));
+
+                if (!e->audible)
+                    continue;
+
+                juce::AudioBuffer<float>* target = &mainBus;
+                if (e->outputBus > 0 && e->outputBus - 1 < numAuxBuses
+                    && auxBuses[e->outputBus - 1].getNumChannels() > 0)
+                {
+                    target = &auxBuses[e->outputBus - 1];
+                }
+                else
+                {
+                    renderedAny = true;
+                }
+
+                const float panRad = (e->pan + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
+                const float gL = e->gainLinear * std::cos(panRad) * 1.4142135f;
+                const float gR = e->gainLinear * std::sin(panRad) * 1.4142135f;
+
+                float* outL = target->getWritePointer(0);
+                float* outR = (target->getNumChannels() > 1) ? target->getWritePointer(1) : nullptr;
+                for (int s = 0; s < numSamples; ++s)
+                {
+                    outL[s] += scratchL[static_cast<size_t>(s)] * gL;
+                    if (outR != nullptr)
+                        outR[s] += scratchR[static_cast<size_t>(s)] * gR;
+                }
+            }
+        }
+
+        lock.exit();
+#else
+        juce::ignoreUnused(mainBus, auxBuses, numAuxBuses);
+#endif
+        return renderedAny;
+    }
+};
+
 OpenWavAudioProcessor::OpenWavAudioProcessor()
     : AudioProcessor(BusesProperties()
                      .withInput("Input", juce::AudioChannelSet::stereo(), true)
@@ -312,13 +603,24 @@ OpenWavAudioProcessor::OpenWavAudioProcessor()
 {
     audioEngine.onStopped = [this] { stopMidiFilePlayback(false); };
     tsfRackPool = std::make_unique<TinySf2RackPool>();
+    sfizzRackPool = std::make_unique<SfizzRackPool>();
     audioEngine.onRenderPreFxInstruments = [this](juce::AudioBuffer<float>& mainBus,
                                                   juce::AudioBuffer<float>* auxBuses,
                                                   int numAuxBuses) -> bool {
-        if (!tsfRackPool)
-            return false;
-        tsfRackPool->setSampleRate(getSampleRate() > 0.0 ? getSampleRate() : 44100.0);
-        return tsfRackPool->renderAll(mainBus, auxBuses, numAuxBuses);
+        bool any = false;
+        const double sr = getSampleRate() > 0.0 ? getSampleRate() : 44100.0;
+        const int bs = mainBus.getNumSamples();
+        if (tsfRackPool)
+        {
+            tsfRackPool->setSampleRate(sr);
+            any |= tsfRackPool->renderAll(mainBus, auxBuses, numAuxBuses);
+        }
+        if (sfizzRackPool)
+        {
+            sfizzRackPool->setSampleRateAndBlock(sr, bs);
+            any |= sfizzRackPool->renderAll(mainBus, auxBuses, numAuxBuses);
+        }
+        return any;
     };
     audioEngine.onMidiFileAudition = [this](const juce::File& f) { loadAndPlayMidiFile(f); };
     audioEngine.isMidiFileCurrentlyPlaying = [this](const juce::File& f) {
@@ -381,14 +683,17 @@ void OpenWavAudioProcessor::setSampleMapState(const SampleMapState& s)
         lastRandomZoneIndex.clear();
     }
 
-    std::vector<juce::File> filesToPreload;
-    for (const auto& z : s.zones)
+    if (!usesNativeStreamingEngine(s))
     {
-        if (z.filePath.isNotEmpty())
-            filesToPreload.push_back(juce::File(z.filePath));
+        std::vector<juce::File> filesToPreload;
+        for (const auto& z : s.zones)
+        {
+            if (z.filePath.isNotEmpty())
+                filesToPreload.push_back(juce::File(z.filePath));
+        }
+        if (!filesToPreload.empty())
+            audioEngine.preloadSampleFiles(filesToPreload);
     }
-    if (!filesToPreload.empty())
-        audioEngine.preloadSampleFiles(filesToPreload);
 }
 
 SamplerRackState OpenWavAudioProcessor::getSamplerRackState() const
@@ -420,6 +725,8 @@ void OpenWavAudioProcessor::setSamplerRackState(const SamplerRackState& r, bool 
         {
             for (const auto& slItem : r.slots)
             {
+                if (usesNativeStreamingEngine(slItem.sampleMap))
+                    continue;
                 for (const auto& z : slItem.sampleMap.zones)
                 {
                     if (z.filePath.isNotEmpty())
@@ -433,6 +740,46 @@ void OpenWavAudioProcessor::setSamplerRackState(const SamplerRackState& r, bool 
         audioEngine.preloadSampleFiles(filesToPreload);
 
     syncTinySf2RackPool(r);
+    syncSfizzRackPool(r);
+}
+
+void OpenWavAudioProcessor::syncSfizzRackPool(const SamplerRackState& r)
+{
+    if (sfizzRackPool)
+    {
+        sfizzRackPool->setSampleRateAndBlock(getSampleRate() > 0.0 ? getSampleRate() : 44100.0,
+                                             getBlockSize() > 0 ? getBlockSize() : 512);
+        sfizzRackPool->sync(r);
+    }
+}
+
+bool OpenWavAudioProcessor::noteOnSfizzSlot(const SamplerRackSlotState& slot, int midiNoteNumber, float velocity)
+{
+    return sfizzRackPool && sfizzRackPool->noteOn(slot.id, midiNoteNumber, velocity);
+}
+
+void OpenWavAudioProcessor::noteOffSfizzSlot(const juce::String& slotId, int midiNoteNumber)
+{
+    if (sfizzRackPool)
+        sfizzRackPool->noteOff(slotId, midiNoteNumber);
+}
+
+void OpenWavAudioProcessor::ccSfizzAll(int ccNumber, int ccValue)
+{
+    if (sfizzRackPool)
+        sfizzRackPool->ccAll(ccNumber, ccValue);
+}
+
+void OpenWavAudioProcessor::pitchWheelSfizzAll(int wheelValue)
+{
+    if (sfizzRackPool)
+        sfizzRackPool->pitchWheelAll(wheelValue);
+}
+
+void OpenWavAudioProcessor::allNotesOffSfizz()
+{
+    if (sfizzRackPool)
+        sfizzRackPool->allNotesOff();
 }
 
 void OpenWavAudioProcessor::syncTinySf2RackPool(const SamplerRackState& r)
@@ -470,6 +817,7 @@ void OpenWavAudioProcessor::clearAllHeldMidiState()
         sustainedNotes[c].fill(false);
     }
     allNotesOffTinySf2();
+    allNotesOffSfizz();
 }
 
 MultiOutMixerState OpenWavAudioProcessor::getMixerState() const
@@ -564,13 +912,18 @@ void OpenWavAudioProcessor::setFullPluginState(const PluginFullState& s, bool pr
     if (preloadSamples)
     {
         std::vector<juce::File> filesToPreload;
-        for (const auto& z : s.sampleMap.zones)
+        if (!usesNativeStreamingEngine(s.sampleMap))
         {
-            if (z.filePath.isNotEmpty())
-                filesToPreload.push_back(juce::File(z.filePath));
+            for (const auto& z : s.sampleMap.zones)
+            {
+                if (z.filePath.isNotEmpty())
+                    filesToPreload.push_back(juce::File(z.filePath));
+            }
         }
         for (const auto& slItem : s.samplerRack.slots)
         {
+            if (usesNativeStreamingEngine(slItem.sampleMap))
+                continue;
             for (const auto& z : slItem.sampleMap.zones)
             {
                 if (z.filePath.isNotEmpty())
@@ -612,6 +965,10 @@ bool OpenWavAudioProcessor::triggerSingleRackSlotNoteOn(int slotIndex, const Sam
 
     // Route SF2 Sampler Rack slots directly through TinySoundFont for instant native SF2 playback
     if (noteOnTinySf2Slot(slot, midiNoteNumber, velocity))
+        return true;
+
+    // Route SFZ Sampler Rack slots directly through sfizz (full SFZ 1.0/2.0/ARIA + disk streaming)
+    if (noteOnSfizzSlot(slot, midiNoteNumber, velocity))
         return true;
 
     const int mappedNote = juce::jlimit(0, 127, midiNoteNumber + slot.transposeSemitones);
@@ -709,6 +1066,7 @@ bool OpenWavAudioProcessor::triggerSingleRackSlotNoteOn(int slotIndex, const Sam
 void OpenWavAudioProcessor::triggerSingleRackSlotNoteOff(int slotIndex, const SamplerRackSlotState& slot, int midiNoteNumber, float relVel)
 {
     noteOffTinySf2Slot(slot.id, midiNoteNumber);
+    noteOffSfizzSlot(slot.id, midiNoteNumber);
     audioEngine.stopZoneVoice(midiNoteNumber, slotIndex);
 
     const auto& map = slot.sampleMap;
@@ -1564,6 +1922,7 @@ void OpenWavAudioProcessor::processIncomingMidiMessage(const juce::MidiMessage& 
     {
         const int cc = message.getControllerNumber();
         const int val = message.getControllerValue();
+        ccSfizzAll(cc, val);
 
         {
             const juce::ScopedLock sl(midiCcLock);
@@ -1636,6 +1995,7 @@ void OpenWavAudioProcessor::processIncomingMidiMessage(const juce::MidiMessage& 
     {
         const float norm = (static_cast<float>(message.getPitchWheelValue()) - 8192.0f) / 8192.0f;
         audioEngine.setPitchBend(juce::jlimit(-2.0f, 2.0f, norm * 2.0f));
+        pitchWheelSfizzAll(message.getPitchWheelValue());
     }
     else if (message.isAllNotesOff() || message.isAllSoundOff())
     {

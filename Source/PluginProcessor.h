@@ -126,6 +126,15 @@ private:
     void noteOffTinySf2Slot(const juce::String& slotId, int midiNoteNumber);
     void allNotesOffTinySf2();
 
+    struct SfizzRackPool;
+    std::unique_ptr<SfizzRackPool> sfizzRackPool;
+    void syncSfizzRackPool(const SamplerRackState& r);
+    bool noteOnSfizzSlot(const SamplerRackSlotState& slot, int midiNoteNumber, float velocity);
+    void noteOffSfizzSlot(const juce::String& slotId, int midiNoteNumber);
+    void ccSfizzAll(int ccNumber, int ccValue);
+    void pitchWheelSfizzAll(int wheelValue);
+    void allNotesOffSfizz();
+
     TagDatabaseManager dbManager;
     LibraryScanner libraryScanner { dbManager };
     AudioEngine audioEngine;

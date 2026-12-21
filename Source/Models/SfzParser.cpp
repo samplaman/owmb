@@ -584,6 +584,8 @@ bool SfzParser::parseFile(const juce::File& sfzFile, SampleMapState& outState, j
 
     SampleMapState parsed;
     parsed.instrument.instrumentName = sfzFile.getFileNameWithoutExtension();
+    parsed.instrument.bundledPresetPaths.add(sfzFile.getFullPathName());
+    parsed.instrument.activeBundledPresetIndex = 0;
 
     bool anyPitchTrackZero = false;
     bool allPitchTrackZero = true;
