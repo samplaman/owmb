@@ -107,6 +107,7 @@ public:
     void updateLfoMapButtonText();
     void updateIrButtonText();
     void updateWavetableButtonText();
+    void updateSf2ButtonText();
     void setMapLfoCallback(std::function<void(RackUnitComponent*, std::shared_ptr<RackMidiLFO>)> cb) { mapLfoCallback = std::move(cb); }
 
 private:
@@ -135,6 +136,8 @@ private:
     std::unique_ptr<juce::FileChooser> irFileChooser;
     juce::TextButton btnLoadWavetable { "WT: Load/Drop..." };
     std::unique_ptr<juce::FileChooser> wtFileChooser;
+    juce::TextButton btnLoadSf2 { "SF2: Load/Drop..." };
+    std::unique_ptr<juce::FileChooser> sf2FileChooser;
     bool isFileDragHovering { false };
     juce::TextButton btnMoveUp { "Move Up" };
     juce::TextButton btnMoveDown { "Move Down" };

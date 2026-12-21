@@ -1,4 +1,21 @@
 #include "PerformanceRackDSP.h"
+#if defined(OWMB_HAS_DAISYSP)
+ #include "daisysp.h"
+#endif
+#if defined(OWMB_HAS_TSF)
+ #if defined(__clang__) || defined(__GNUC__)
+  #pragma GCC diagnostic push
+  #pragma GCC diagnostic ignored "-Wsign-conversion"
+  #pragma GCC diagnostic ignored "-Wconversion"
+  #pragma GCC diagnostic ignored "-Wunused-function"
+  #pragma GCC diagnostic ignored "-Wshadow"
+ #endif
+ #define TSF_IMPLEMENTATION
+ #include "tsf.h"
+ #if defined(__clang__) || defined(__GNUC__)
+  #pragma GCC diagnostic pop
+ #endif
+#endif
 
 namespace openwav
 {
@@ -3528,6 +3545,8 @@ std::shared_ptr<RackEffectBase> PerformanceRackDSP::createEffect(PerformanceEffe
         case PerformanceEffectType::MidiArpeggiator:      return std::make_shared<RackMidiArpeggiator>();
         case PerformanceEffectType::SfxGenerator:         return std::make_shared<RackSfxGenerator>();
         case PerformanceEffectType::WavetableSynth:       return std::make_shared<RackWavetableSynth>();
+        case PerformanceEffectType::DaisySynth:           return std::make_shared<RackDaisySynth>();
+        case PerformanceEffectType::TinySoundFont:        return std::make_shared<RackTinySoundFont>();
         default: break;
     }
     return nullptr;
@@ -4470,6 +4489,16 @@ void PerformanceRackDSP::processMidiBlock(juce::MidiBuffer& midiMessages,
             {
                 if (auto* wtFx = dynamic_cast<RackWavetableSynth*>(fx.get()))
                     wtFx->processMidiBlock(midiMessages, numSamples, currentSampleRate);
+            }
+            else if (fx->getType() == PerformanceEffectType::DaisySynth && !fx->getBypassed())
+            {
+                if (auto* daisyFx = dynamic_cast<RackDaisySynth*>(fx.get()))
+                    daisyFx->processMidiBlock(midiMessages, numSamples, currentSampleRate);
+            }
+            else if (fx->getType() == PerformanceEffectType::TinySoundFont && !fx->getBypassed())
+            {
+                if (auto* tsfFx = dynamic_cast<RackTinySoundFont*>(fx.get()))
+                    tsfFx->processMidiBlock(midiMessages, numSamples, currentSampleRate);
             }
             else if (numSamples > 0 && fx->getType() == PerformanceEffectType::MidiLFO && !fx->getBypassed())
             {
@@ -6548,6 +6577,904 @@ void RackWavetableSynth::process(juce::AudioBuffer<float>& buffer)
 
     const float prevMeter = currentTelemetryMeter.load(std::memory_order_relaxed);
     currentTelemetryMeter.store(std::max(peak, prevMeter * 0.85f), std::memory_order_relaxed);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  28. DaisySP Physical Modeling & Analog Drum Synth (MIDI-Controlled)
+// ─────────────────────────────────────────────────────────────────────────────
+struct RackDaisySynth::DaisyImpl
+{
+    static constexpr int kNumPolyVoices = 4;
+    static constexpr int kMaxDelayLen = 4096;
+
+    struct CustomPmVoice
+    {
+        bool active { false };
+        bool gateOpen { false };
+        int midiNote { 60 };
+        float freq { 220.0f };
+        float velocity { 0.8f };
+        float ageSec { 0.0f };
+        float envLevel { 0.0f };
+        float vibPhase { 0.0f };
+        float lpState { 0.0f };
+        float hpState { 0.0f };
+        float phase1 { 0.0f };
+        float phase2 { 0.0f };
+        float phase3 { 0.0f };
+        float phase4 { 0.0f };
+        float phase5 { 0.0f };
+        float phase6 { 0.0f };
+        int writeIdx { 0 };
+        std::array<float, kMaxDelayLen> delayBuf {};
+
+        void reset()
+        {
+            active = false;
+            gateOpen = false;
+            ageSec = 0.0f;
+            envLevel = 0.0f;
+            vibPhase = 0.0f;
+            lpState = 0.0f;
+            hpState = 0.0f;
+            phase1 = phase2 = phase3 = phase4 = phase5 = phase6 = 0.0f;
+            writeIdx = 0;
+            delayBuf.fill(0.0f);
+        }
+
+        float readDelayFrac(float delaySamples) const
+        {
+            const float clamped = juce::jlimit(1.0f, static_cast<float>(kMaxDelayLen - 2), delaySamples);
+            float readPos = static_cast<float>(writeIdx) - clamped;
+            if (readPos < 0.0f) readPos += static_cast<float>(kMaxDelayLen);
+            const int i0 = static_cast<int>(readPos) % kMaxDelayLen;
+            const int i1 = (i0 + 1) % kMaxDelayLen;
+            const float frac = readPos - std::floor(readPos);
+            return delayBuf[static_cast<size_t>(i0)] + (delayBuf[static_cast<size_t>(i1)] - delayBuf[static_cast<size_t>(i0)]) * frac;
+        }
+    };
+
+    int nextStringVoice { 0 };
+    int nextModalVoice { 0 };
+    int nextCustomVoice { 0 };
+    uint32_t rngState { 0xA5A51234u };
+    std::array<CustomPmVoice, kNumPolyVoices> customVoices {};
+
+    float nextNoise()
+    {
+        uint32_t x = rngState;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        rngState = (x != 0u) ? x : 0xA5A51234u;
+        return static_cast<float>(static_cast<int32_t>(rngState)) * (1.0f / 2147483648.0f);
+    }
+
+#if defined(OWMB_HAS_DAISYSP)
+    std::array<daisysp::StringVoice, kNumPolyVoices> strings;
+    std::array<daisysp::ModalVoice, kNumPolyVoices> modals;
+    daisysp::AnalogBassDrum kick;
+    daisysp::AnalogSnareDrum snare;
+    daisysp::HiHat<> hihat;
+
+    void initAll(double sr)
+    {
+        const float fsr = static_cast<float>(std::max(8000.0, sr));
+        for (auto& s : strings)
+            s.Init(fsr);
+        for (auto& m : modals)
+            m.Init(fsr);
+        kick.Init(fsr);
+        snare.Init(fsr);
+        hihat.Init(fsr);
+        for (auto& cv : customVoices)
+            cv.reset();
+    }
+#else
+    void initAll(double)
+    {
+        for (auto& cv : customVoices)
+            cv.reset();
+    }
+#endif
+};
+
+RackDaisySynth::RackDaisySynth()
+    : impl(std::make_unique<DaisyImpl>())
+{
+    prepare(44100.0, 512);
+}
+
+RackDaisySynth::~RackDaisySynth() = default;
+
+void RackDaisySynth::prepare(double sampleRate, int /*maxBlockSize*/)
+{
+    currentSampleRate = std::max(8000.0, sampleRate);
+    if (impl)
+        impl->initAll(currentSampleRate);
+    reset();
+}
+
+void RackDaisySynth::reset()
+{
+    currentTelemetryMeter.store(0.0f, std::memory_order_relaxed);
+    const juce::SpinLock::ScopedLockType sl(triggerLock);
+    pendingTriggerCount = 0;
+}
+
+std::vector<EffectParamInfo> RackDaisySynth::getParameterInfos() const
+{
+    return {
+        { "model",      "Model",      0.0f,  9.0f,  0.0f, "", true,
+          { "Karplus String", "Modal Resonator", "Analog Kick", "Analog Snare", "Metallic Hi-Hat",
+            "Waveguide Flute", "Bowed String", "Tubular Bell/Gong", "Kalimba / Mbira", "Frame Drum / Taiko" } },
+        { "structure",  "Structure",  0.0f, 100.0f, 40.0f, "%" },
+        { "brightness", "Bright",     0.0f, 100.0f, 62.0f, "%" },
+        { "damping",    "Damping",    0.0f, 100.0f, 58.0f, "%" },
+        { "accent",     "Accent",     0.0f, 100.0f, 75.0f, "%" },
+        { "pitch",      "Pitch",    -24.0f,  24.0f,  0.0f, " st", true },
+        { "level",      "Level",      0.0f, 100.0f, 78.0f, "%" },
+        { "mix",        "Mix",        0.0f, 100.0f, 100.0f, "%" }
+    };
+}
+
+void RackDaisySynth::setParameter(const juce::String& paramId, float value)
+{
+    if (paramId == "model")           modelIdx.store(juce::jlimit(0.0f, 9.0f, value), std::memory_order_relaxed);
+    else if (paramId == "structure")  structurePct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+    else if (paramId == "brightness") brightnessPct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+    else if (paramId == "damping")    dampingPct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+    else if (paramId == "accent")     accentPct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+    else if (paramId == "pitch")      pitchSemi.store(juce::jlimit(-24.0f, 24.0f, value), std::memory_order_relaxed);
+    else if (paramId == "level")      levelPct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+    else if (paramId == "mix")        mixPct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+}
+
+float RackDaisySynth::getParameter(const juce::String& paramId) const
+{
+    if (paramId == "model")           return modelIdx.load(std::memory_order_relaxed);
+    if (paramId == "structure")       return structurePct.load(std::memory_order_relaxed);
+    if (paramId == "brightness")      return brightnessPct.load(std::memory_order_relaxed);
+    if (paramId == "damping")         return dampingPct.load(std::memory_order_relaxed);
+    if (paramId == "accent")          return accentPct.load(std::memory_order_relaxed);
+    if (paramId == "pitch")           return pitchSemi.load(std::memory_order_relaxed);
+    if (paramId == "level")           return levelPct.load(std::memory_order_relaxed);
+    if (paramId == "mix")             return mixPct.load(std::memory_order_relaxed);
+    return 0.0f;
+}
+
+juce::StringArray RackDaisySynth::getPresetNames() const
+{
+    return {
+        "Plucked Nylon String",
+        "Metallic Resonator Bell",
+        "Wooden Marimba",
+        "Resonant Glass Chime",
+        "Bright Harp Pluck",
+        "TR-808 Punchy Kick",
+        "TR-808 Snappy Snare",
+        "TR-808 Crisp Hi-Hat",
+        "Deep Sub Tom",
+        "Industrial Metal Hit",
+        "Bamboo Waveguide Flute",
+        "Breathy Pan Pipe",
+        "Solo Bowed Cello",
+        "Expressive Violin Bow",
+        "Cathedral Tubular Bell",
+        "Deep Temple Gong",
+        "Warm Kalimba Tine",
+        "Bright Mbira Pluck",
+        "Deep Taiko Drum",
+        "Hand Frame Drum"
+    };
+}
+
+void RackDaisySynth::loadPreset(int presetIndex)
+{
+    auto set = [&](float mdl, float str, float br, float dmp, float acc, float p, float lvl) {
+        modelIdx.store(mdl, std::memory_order_relaxed);
+        structurePct.store(str, std::memory_order_relaxed);
+        brightnessPct.store(br, std::memory_order_relaxed);
+        dampingPct.store(dmp, std::memory_order_relaxed);
+        accentPct.store(acc, std::memory_order_relaxed);
+        pitchSemi.store(p, std::memory_order_relaxed);
+        levelPct.store(lvl, std::memory_order_relaxed);
+        mixPct.store(100.0f, std::memory_order_relaxed);
+    };
+
+    switch (presetIndex)
+    {
+        case 0:  set(0, 32, 48, 66, 78,   0, 82); break; // Plucked Nylon String
+        case 1:  set(1, 78, 72, 74, 85,   0, 78); break; // Metallic Resonator Bell
+        case 2:  set(1, 18, 42, 36, 82,   0, 84); break; // Wooden Marimba
+        case 3:  set(1, 64, 88, 86, 74,  12, 76); break; // Resonant Glass Chime
+        case 4:  set(0, 44, 78, 82, 72,   0, 80); break; // Bright Harp Pluck
+        case 5:  set(2, 48, 52, 68, 88, -12, 90); break; // TR-808 Punchy Kick
+        case 6:  set(3, 62, 68, 54, 86,   0, 86); break; // TR-808 Snappy Snare
+        case 7:  set(4, 58, 72, 46, 80,   0, 80); break; // TR-808 Crisp Hi-Hat
+        case 8:  set(2, 22, 30, 58, 84,   0, 88); break; // Deep Sub Tom
+        case 9:  set(1, 94, 84, 62, 96,  -7, 82); break; // Industrial Metal Hit
+        case 10: set(5, 34, 62, 68, 78,   0, 82); break; // Bamboo Waveguide Flute
+        case 11: set(5, 68, 48, 54, 74,  -5, 80); break; // Breathy Pan Pipe
+        case 12: set(6, 52, 46, 72, 82, -12, 84); break; // Solo Bowed Cello
+        case 13: set(6, 60, 76, 68, 78,   0, 80); break; // Expressive Violin Bow
+        case 14: set(7, 45, 74, 86, 88,   0, 80); break; // Cathedral Tubular Bell
+        case 15: set(7, 92, 54, 94, 92, -12, 82); break; // Deep Temple Gong
+        case 16: set(8, 36, 48, 62, 80,   0, 86); break; // Warm Kalimba Tine
+        case 17: set(8, 72, 82, 70, 84,  12, 82); break; // Bright Mbira Pluck
+        case 18: set(9, 78, 38, 78, 94, -12, 92); break; // Deep Taiko Drum
+        case 19: set(9, 34, 62, 48, 82,   0, 86); break; // Hand Frame Drum
+        default: break;
+    }
+}
+
+void RackDaisySynth::processMidiBlock(juce::MidiBuffer& midiMessages,
+                                      int /*numSamples*/,
+                                      double /*sampleRate*/)
+{
+    for (const auto meta : midiMessages)
+    {
+        const auto msg = meta.getMessage();
+        if (msg.isNoteOn())
+        {
+            const int note = msg.getNoteNumber();
+            const float vel = juce::jlimit(0.05f, 1.0f, static_cast<float>(msg.getVelocity()) / 127.0f);
+            if (triggerLock.tryEnter())
+            {
+                if (pendingTriggerCount < kMaxPendingTriggers)
+                    pendingTriggers[static_cast<size_t>(pendingTriggerCount++)] = { true, note, vel };
+                triggerLock.exit();
+            }
+        }
+        else if (msg.isNoteOff())
+        {
+            const int note = msg.getNoteNumber();
+            if (triggerLock.tryEnter())
+            {
+                if (pendingTriggerCount < kMaxPendingTriggers)
+                    pendingTriggers[static_cast<size_t>(pendingTriggerCount++)] = { false, note, 0.0f };
+                triggerLock.exit();
+            }
+        }
+        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+        {
+            if (triggerLock.tryEnter())
+            {
+                if (pendingTriggerCount < kMaxPendingTriggers)
+                    pendingTriggers[static_cast<size_t>(pendingTriggerCount++)] = { false, -1, 0.0f };
+                triggerLock.exit();
+            }
+        }
+    }
+}
+
+void RackDaisySynth::process(juce::AudioBuffer<float>& buffer)
+{
+    if (isBypassed.load(std::memory_order_relaxed) || !impl)
+    {
+        float m = currentTelemetryMeter.load(std::memory_order_relaxed);
+        currentTelemetryMeter.store(m * 0.85f, std::memory_order_relaxed);
+        return;
+    }
+
+    const int numChannels = buffer.getNumChannels();
+    const int numSamples = buffer.getNumSamples();
+    if (numChannels <= 0 || numSamples <= 0)
+        return;
+
+    const int model = juce::jlimit(0, 9, static_cast<int>(std::round(modelIdx.load(std::memory_order_relaxed))));
+    const float str = juce::jlimit(0.0f, 1.0f, structurePct.load(std::memory_order_relaxed) * 0.01f);
+    const float bri = juce::jlimit(0.0f, 1.0f, brightnessPct.load(std::memory_order_relaxed) * 0.01f);
+    const float dmp = juce::jlimit(0.0f, 1.0f, dampingPct.load(std::memory_order_relaxed) * 0.01f);
+    const float acc = juce::jlimit(0.0f, 1.0f, accentPct.load(std::memory_order_relaxed) * 0.01f);
+    const float pOff = pitchSemi.load(std::memory_order_relaxed);
+    const float outGain = juce::jlimit(0.0f, 1.5f, levelPct.load(std::memory_order_relaxed) * 0.011f);
+    const float mix = juce::jlimit(0.0f, 1.0f, mixPct.load(std::memory_order_relaxed) * 0.01f);
+    const float sr = static_cast<float>(std::max(8000.0, currentSampleRate));
+    const float dt = 1.0f / sr;
+
+#if defined(OWMB_HAS_DAISYSP)
+    // Update continuous DaisySP model params
+    for (auto& s : impl->strings)
+    {
+        s.SetStructure(str);
+        s.SetBrightness(bri);
+        s.SetDamping(dmp);
+    }
+    for (auto& m : impl->modals)
+    {
+        m.SetStructure(str);
+        m.SetBrightness(bri);
+        m.SetDamping(dmp);
+    }
+    impl->kick.SetTone(bri);
+    impl->kick.SetDecay(dmp);
+    impl->kick.SetSelfFmAmount(str * 0.85f);
+    impl->snare.SetTone(bri);
+    impl->snare.SetDecay(dmp);
+    impl->snare.SetSnappy(str);
+    impl->hihat.SetTone(bri);
+    impl->hihat.SetDecay(dmp);
+    impl->hihat.SetNoisiness(str);
+#endif
+
+    // Drain MIDI triggers
+    if (triggerLock.tryEnter())
+    {
+        for (int i = 0; i < pendingTriggerCount; ++i)
+        {
+            const auto& t = pendingTriggers[static_cast<size_t>(i)];
+            if (!t.isNoteOn)
+            {
+                for (auto& cv : impl->customVoices)
+                {
+                    if (t.note < 0 || cv.midiNote == t.note)
+                        cv.gateOpen = false;
+                }
+                continue;
+            }
+
+            const float freq = 440.0f * std::pow(2.0f, (static_cast<float>(t.note) + pOff - 69.0f) / 12.0f);
+            const float effAcc = juce::jlimit(0.05f, 1.0f, acc * t.velocity);
+
+            if (model >= 5)
+            {
+                auto& cv = impl->customVoices[static_cast<size_t>(impl->nextCustomVoice)];
+                impl->nextCustomVoice = (impl->nextCustomVoice + 1) % DaisyImpl::kNumPolyVoices;
+                cv.reset();
+                cv.active = true;
+                cv.gateOpen = true;
+                cv.midiNote = t.note;
+                cv.freq = juce::jlimit(32.0f, 3600.0f, freq);
+                cv.velocity = effAcc;
+                if (model == 5 || model == 6)
+                    cv.envLevel = 0.02f;
+                else
+                    cv.envLevel = 1.0f;
+            }
+#if defined(OWMB_HAS_DAISYSP)
+            else if (model == 0) // Karplus String
+            {
+                auto& v = impl->strings[static_cast<size_t>(impl->nextStringVoice)];
+                impl->nextStringVoice = (impl->nextStringVoice + 1) % DaisyImpl::kNumPolyVoices;
+                v.SetFreq(juce::jlimit(32.0f, 4000.0f, freq));
+                v.SetAccent(effAcc);
+                v.Trig();
+            }
+            else if (model == 1) // Modal Resonator
+            {
+                auto& v = impl->modals[static_cast<size_t>(impl->nextModalVoice)];
+                impl->nextModalVoice = (impl->nextModalVoice + 1) % DaisyImpl::kNumPolyVoices;
+                v.SetFreq(juce::jlimit(32.0f, 5000.0f, freq));
+                v.SetAccent(effAcc);
+                v.Trig();
+            }
+            else if (model == 2) // Analog Kick
+            {
+                impl->kick.SetFreq(juce::jlimit(28.0f, 220.0f, freq * 0.25f));
+                impl->kick.SetAccent(effAcc);
+                impl->kick.Trig();
+            }
+            else if (model == 3) // Analog Snare
+            {
+                impl->snare.SetFreq(juce::jlimit(90.0f, 600.0f, freq * 0.65f));
+                impl->snare.SetAccent(effAcc);
+                impl->snare.Trig();
+            }
+            else if (model == 4) // Metallic Hi-Hat
+            {
+                impl->hihat.SetFreq(juce::jlimit(180.0f, 2400.0f, freq));
+                impl->hihat.SetAccent(effAcc);
+                impl->hihat.Trig();
+            }
+#endif
+        }
+        pendingTriggerCount = 0;
+        triggerLock.exit();
+    }
+
+    float* chL = buffer.getWritePointer(0);
+    float* chR = (numChannels > 1) ? buffer.getWritePointer(1) : nullptr;
+    float peak = 0.0f;
+
+    for (int s = 0; s < numSamples; ++s)
+    {
+        float sigL = 0.0f;
+        float sigR = 0.0f;
+
+        if (model >= 5)
+        {
+            const float twoPi = juce::MathConstants<float>::twoPi;
+            for (int i = 0; i < DaisyImpl::kNumPolyVoices; ++i)
+            {
+                auto& cv = impl->customVoices[static_cast<size_t>(i)];
+                if (!cv.active)
+                    continue;
+
+                float vOut = 0.0f;
+                const float n = impl->nextNoise();
+
+                if (model == 5) // Waveguide Flute
+                {
+                    const float atkRate = dt / 0.045f;
+                    const float relRate = std::exp(-dt / (0.09f + 0.35f * dmp));
+                    if (cv.gateOpen)
+                        cv.envLevel = std::min(1.0f, cv.envLevel + atkRate);
+                    else
+                        cv.envLevel *= relRate;
+
+                    if (!cv.gateOpen && cv.envLevel < 0.001f)
+                    {
+                        cv.active = false;
+                        continue;
+                    }
+
+                    cv.vibPhase += 5.2f * dt;
+                    if (cv.vibPhase >= 1.0f) cv.vibPhase -= 1.0f;
+                    const float vib = 1.0f + 0.0065f * std::sin(twoPi * cv.vibPhase) * juce::jlimit(0.0f, 1.0f, cv.ageSec * 2.0f);
+                    const float dSamp = sr / std::max(40.0f, cv.freq * vib);
+                    const float bore = cv.readDelayFrac(dSamp);
+                    const float jetIn = (cv.envLevel * 0.65f + n * (0.06f + 0.24f * str) * cv.envLevel) - bore * 0.52f;
+                    const float jet = juce::jlimit(-1.2f, 1.2f, jetIn - (jetIn * jetIn * jetIn) * 0.333f);
+                    const float lpAlpha = 0.18f + 0.52f * bri;
+                    cv.lpState += lpAlpha * ((bore * 0.86f + jet * 0.42f) - cv.lpState);
+                    cv.delayBuf[static_cast<size_t>(cv.writeIdx)] = std::tanh(cv.lpState * 1.15f);
+                    cv.writeIdx = (cv.writeIdx + 1) % DaisyImpl::kMaxDelayLen;
+                    vOut = cv.lpState * cv.velocity * cv.envLevel * 0.85f;
+                }
+                else if (model == 6) // Bowed String
+                {
+                    const float atkRate = dt / (0.09f + 0.22f * (1.0f - bri));
+                    const float relRate = std::exp(-dt / (0.14f + 0.65f * dmp));
+                    if (cv.gateOpen)
+                        cv.envLevel = std::min(1.0f, cv.envLevel + atkRate);
+                    else
+                        cv.envLevel *= relRate;
+
+                    if (!cv.gateOpen && cv.envLevel < 0.001f)
+                    {
+                        cv.active = false;
+                        continue;
+                    }
+
+                    cv.vibPhase += 4.8f * dt;
+                    if (cv.vibPhase >= 1.0f) cv.vibPhase -= 1.0f;
+                    const float vib = 1.0f + 0.008f * std::sin(twoPi * cv.vibPhase) * juce::jlimit(0.0f, 1.0f, cv.ageSec * 1.6f);
+                    const float dSamp = sr / std::max(32.0f, cv.freq * vib);
+                    const float strOut = cv.readDelayFrac(dSamp);
+                    const float bowVel = (0.35f + 0.55f * str) * cv.envLevel + n * 0.035f * cv.envLevel;
+                    const float delta = bowVel - strOut;
+                    // Smooth bow-string friction reflection table
+                    const float friction = delta / (1.0f + 4.5f * delta * delta);
+                    const float dampAlpha = 0.12f + 0.45f * bri;
+                    cv.lpState += dampAlpha * ((strOut * (0.94f + 0.04f * dmp) + friction * 0.68f) - cv.lpState);
+                    cv.delayBuf[static_cast<size_t>(cv.writeIdx)] = std::tanh(cv.lpState);
+                    cv.writeIdx = (cv.writeIdx + 1) % DaisyImpl::kMaxDelayLen;
+                    // Subtle wooden body resonance
+                    cv.hpState += 0.08f * (cv.lpState - cv.hpState);
+                    vOut = (cv.lpState * 0.72f + (cv.lpState - cv.hpState) * 0.48f) * cv.velocity * cv.envLevel * 0.95f;
+                }
+                else if (model == 7) // Tubular Bell / Gong (6-mode inharmonic metal)
+                {
+                    const float baseDec = 0.8f + 3.8f * dmp;
+                    if (cv.ageSec > baseDec * 3.0f)
+                    {
+                        cv.active = false;
+                        continue;
+                    }
+                    const float r1 = 1.00f;
+                    const float r2 = 2.00f + 0.18f * str;
+                    const float r3 = 2.76f + 0.35f * str;
+                    const float r4 = 4.07f + 0.62f * str;
+                    const float r5 = 5.40f + 0.85f * str;
+                    const float r6 = 6.72f + 1.10f * str;
+                    cv.phase1 = std::fmod(cv.phase1 + cv.freq * r1 * dt, 1.0f);
+                    cv.phase2 = std::fmod(cv.phase2 + cv.freq * r2 * dt, 1.0f);
+                    cv.phase3 = std::fmod(cv.phase3 + cv.freq * r3 * dt, 1.0f);
+                    cv.phase4 = std::fmod(cv.phase4 + cv.freq * r4 * dt, 1.0f);
+                    cv.phase5 = std::fmod(cv.phase5 + cv.freq * r5 * dt, 1.0f);
+                    cv.phase6 = std::fmod(cv.phase6 + cv.freq * r6 * dt, 1.0f);
+                    const float t = cv.ageSec / baseDec;
+                    const float m1 = std::sin(twoPi * cv.phase1) * std::exp(-t * 1.1f);
+                    const float m2 = std::sin(twoPi * cv.phase2) * std::exp(-t * 1.9f) * (0.45f + 0.25f * bri);
+                    const float m3 = std::sin(twoPi * cv.phase3) * std::exp(-t * 2.5f) * (0.35f + 0.25f * bri);
+                    const float m4 = std::sin(twoPi * cv.phase4) * std::exp(-t * 3.4f) * (0.28f * bri);
+                    const float m5 = std::sin(twoPi * cv.phase5) * std::exp(-t * 4.6f) * (0.22f * bri);
+                    const float m6 = std::sin(twoPi * cv.phase6) * std::exp(-t * 6.0f) * (0.16f * bri);
+                    const float click = n * std::exp(-cv.ageSec * 110.0f) * 0.25f;
+                    vOut = (m1 * 0.6f + m2 + m3 + m4 + m5 + m6 + click) * cv.velocity * 0.48f;
+                }
+                else if (model == 8) // Kalimba / Mbira (struck tine)
+                {
+                    const float dec = 0.25f + 1.45f * dmp;
+                    if (cv.ageSec > dec * 2.8f)
+                    {
+                        cv.active = false;
+                        continue;
+                    }
+                    const float t = cv.ageSec / dec;
+                    cv.phase1 = std::fmod(cv.phase1 + cv.freq * dt, 1.0f);
+                    cv.phase2 = std::fmod(cv.phase2 + cv.freq * (2.75f + 0.35f * str) * dt, 1.0f);
+                    cv.phase3 = std::fmod(cv.phase3 + cv.freq * (5.40f + 0.50f * str) * dt, 1.0f);
+                    const float fund = std::sin(twoPi * cv.phase1) * std::exp(-t * 2.0f);
+                    const float ot1  = std::sin(twoPi * cv.phase2) * std::exp(-t * 6.5f) * (0.25f + 0.45f * bri);
+                    const float ot2  = std::sin(twoPi * cv.phase3) * std::exp(-t * 14.0f) * (0.18f * bri);
+                    const float nail = n * std::exp(-cv.ageSec * 180.0f) * (0.18f + 0.28f * bri);
+                    vOut = (fund * 0.9f + ot1 + ot2 + nail) * cv.velocity * 0.65f;
+                }
+                else if (model == 9) // Frame Drum / Taiko
+                {
+                    const float dec = 0.22f + 1.35f * dmp;
+                    if (cv.ageSec > dec * 2.6f)
+                    {
+                        cv.active = false;
+                        continue;
+                    }
+                    const float t = cv.ageSec / dec;
+                    const float pitchDrop = 1.0f + (0.65f + 0.55f * str) * std::exp(-cv.ageSec * 22.0f);
+                    const float fBase = juce::jlimit(32.0f, 320.0f, cv.freq * 0.42f) * pitchDrop;
+                    cv.phase1 = std::fmod(cv.phase1 + fBase * dt, 1.0f);
+                    cv.phase2 = std::fmod(cv.phase2 + fBase * 1.59f * dt, 1.0f);
+                    cv.phase3 = std::fmod(cv.phase3 + fBase * 2.14f * dt, 1.0f);
+                    const float skin1 = std::sin(twoPi * cv.phase1) * std::exp(-t * 2.6f);
+                    const float skin2 = std::sin(twoPi * cv.phase2) * std::exp(-t * 5.2f) * (0.25f + 0.35f * str);
+                    const float skin3 = std::sin(twoPi * cv.phase3) * std::exp(-t * 8.4f) * (0.18f * bri);
+                    const float mallet = n * std::exp(-cv.ageSec * 55.0f) * (0.35f + 0.35f * bri);
+                    vOut = (skin1 * 0.95f + skin2 + skin3 + mallet) * cv.velocity * 0.72f;
+                }
+
+                cv.ageSec += dt;
+                const float pan = (i % 2 == 0) ? 0.85f : 0.55f;
+                sigL += vOut * pan;
+                sigR += vOut * (1.4f - pan);
+            }
+        }
+#if defined(OWMB_HAS_DAISYSP)
+        else if (model == 0)
+        {
+            for (int i = 0; i < DaisyImpl::kNumPolyVoices; ++i)
+            {
+                const float vOut = impl->strings[static_cast<size_t>(i)].Process() * 0.55f;
+                const float pan = (i % 2 == 0) ? 0.85f : 0.55f;
+                sigL += vOut * pan;
+                sigR += vOut * (1.4f - pan);
+            }
+        }
+        else if (model == 1)
+        {
+            for (int i = 0; i < DaisyImpl::kNumPolyVoices; ++i)
+            {
+                const float vOut = impl->modals[static_cast<size_t>(i)].Process() * 0.5f;
+                const float pan = (i % 2 == 0) ? 0.85f : 0.55f;
+                sigL += vOut * pan;
+                sigR += vOut * (1.4f - pan);
+            }
+        }
+        else if (model == 2)
+        {
+            const float k = impl->kick.Process();
+            sigL = sigR = k;
+        }
+        else if (model == 3)
+        {
+            const float sn = impl->snare.Process();
+            sigL = sigR = sn;
+        }
+        else if (model == 4)
+        {
+            const float hh = impl->hihat.Process();
+            sigL = sigR = hh;
+        }
+#endif
+
+        const float wetL = std::tanh(sigL * outGain);
+        const float wetR = std::tanh(sigR * outGain);
+
+        const float dryL = chL[s];
+        chL[s] = dryL * (1.0f - mix) + wetL * mix;
+        if (chR != nullptr)
+        {
+            const float dryR = chR[s];
+            chR[s] = dryR * (1.0f - mix) + wetR * mix;
+        }
+
+        peak = std::max(peak, std::max(std::abs(wetL), std::abs(wetR)));
+    }
+
+    const float prevMeter = currentTelemetryMeter.load(std::memory_order_relaxed);
+    currentTelemetryMeter.store(std::max(peak, prevMeter * 0.85f), std::memory_order_relaxed);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  29. TinySoundFont (tsf.h) Zero-Extraction SF2 Player (MIDI-Controlled)
+// ─────────────────────────────────────────────────────────────────────────────
+struct RackTinySoundFont::TsfImpl
+{
+#if defined(OWMB_HAS_TSF)
+    tsf* synth { nullptr };
+#endif
+    juce::String filePath;
+    juce::String displayName { "No SF2 Loaded" };
+    juce::StringArray presetNames;
+    int activePreset { 0 };
+    double sampleRate { 44100.0 };
+
+    ~TsfImpl()
+    {
+        close();
+    }
+
+    void close()
+    {
+#if defined(OWMB_HAS_TSF)
+        if (synth != nullptr)
+        {
+            tsf_close(synth);
+            synth = nullptr;
+        }
+#endif
+        presetNames.clear();
+        activePreset = 0;
+    }
+};
+
+RackTinySoundFont::RackTinySoundFont()
+    : impl(std::make_unique<TsfImpl>())
+{
+    prepare(44100.0, 512);
+}
+
+RackTinySoundFont::~RackTinySoundFont() = default;
+
+void RackTinySoundFont::prepare(double sampleRate, int maxBlockSize)
+{
+    currentSampleRate = std::max(8000.0, sampleRate);
+    renderInterleaved.resize(static_cast<size_t>(std::max(512, maxBlockSize)) * 2, 0.0f);
+
+    const juce::SpinLock::ScopedLockType sl(tsfLock);
+    if (impl)
+    {
+        impl->sampleRate = currentSampleRate;
+#if defined(OWMB_HAS_TSF)
+        if (impl->synth != nullptr)
+            tsf_set_output(impl->synth, TSF_STEREO_INTERLEAVED, static_cast<int>(currentSampleRate), 0.0f);
+#endif
+    }
+    reset();
+}
+
+void RackTinySoundFont::reset()
+{
+    currentTelemetryMeter.store(0.0f, std::memory_order_relaxed);
+    {
+        const juce::SpinLock::ScopedLockType ml(midiLock);
+        pendingMidiCount = 0;
+    }
+    if (tsfLock.tryEnter())
+    {
+#if defined(OWMB_HAS_TSF)
+        if (impl && impl->synth != nullptr)
+            tsf_note_off_all(impl->synth);
+#endif
+        tsfLock.exit();
+    }
+}
+
+bool RackTinySoundFont::loadSf2FromFile(const juce::File& file)
+{
+    if (!file.existsAsFile())
+        return false;
+
+#if defined(OWMB_HAS_TSF)
+    tsf* loaded = tsf_load_filename(file.getFullPathName().toRawUTF8());
+    if (loaded == nullptr)
+        return false;
+
+    tsf_set_output(loaded, TSF_STEREO_INTERLEAVED, static_cast<int>(std::max(8000.0, currentSampleRate)), 0.0f);
+    tsf_set_max_voices(loaded, 64);
+
+    juce::StringArray names;
+    const int count = tsf_get_presetcount(loaded);
+    for (int i = 0; i < count; ++i)
+    {
+        const char* pName = tsf_get_presetname(loaded, i);
+        names.add(pName != nullptr && pName[0] != '\0' ? juce::String::fromUTF8(pName)
+                                                       : ("Preset " + juce::String(i + 1)));
+    }
+    if (names.isEmpty())
+        names.add(file.getFileNameWithoutExtension());
+
+    const juce::SpinLock::ScopedLockType sl(tsfLock);
+    impl->close();
+    impl->synth = loaded;
+    impl->filePath = file.getFullPathName();
+    impl->displayName = file.getFileNameWithoutExtension();
+    impl->presetNames = names;
+    impl->activePreset = 0;
+    presetParam.store(0.0f, std::memory_order_relaxed);
+    return true;
+#else
+    juce::ignoreUnused(file);
+    return false;
+#endif
+}
+
+juce::String RackTinySoundFont::getSf2FilePath() const
+{
+    const juce::SpinLock::ScopedLockType sl(tsfLock);
+    return impl ? impl->filePath : juce::String();
+}
+
+juce::String RackTinySoundFont::getSf2DisplayName() const
+{
+    const juce::SpinLock::ScopedLockType sl(tsfLock);
+    return impl ? impl->displayName : juce::String("No SF2 Loaded");
+}
+
+std::vector<EffectParamInfo> RackTinySoundFont::getParameterInfos() const
+{
+    return {
+        { "transpose", "Transpose", -24.0f, 24.0f,   0.0f, " st", true },
+        { "gain",      "Gain",      -24.0f, 12.0f,   0.0f, " dB" },
+        { "mix",       "Mix",         0.0f, 100.0f, 100.0f, "%" }
+    };
+}
+
+void RackTinySoundFont::setParameter(const juce::String& paramId, float value)
+{
+    if (paramId == "transpose") transposeSemi.store(juce::jlimit(-24.0f, 24.0f, value), std::memory_order_relaxed);
+    else if (paramId == "gain") gainDb.store(juce::jlimit(-24.0f, 12.0f, value), std::memory_order_relaxed);
+    else if (paramId == "mix")  mixPct.store(juce::jlimit(0.0f, 100.0f, value), std::memory_order_relaxed);
+}
+
+float RackTinySoundFont::getParameter(const juce::String& paramId) const
+{
+    if (paramId == "transpose") return transposeSemi.load(std::memory_order_relaxed);
+    if (paramId == "gain")      return gainDb.load(std::memory_order_relaxed);
+    if (paramId == "mix")       return mixPct.load(std::memory_order_relaxed);
+    return 0.0f;
+}
+
+juce::StringArray RackTinySoundFont::getPresetNames() const
+{
+    const juce::SpinLock::ScopedLockType sl(tsfLock);
+    if (impl && !impl->presetNames.isEmpty())
+        return impl->presetNames;
+    return { "Drop or Load .sf2..." };
+}
+
+void RackTinySoundFont::loadPreset(int presetIndex)
+{
+    const juce::SpinLock::ScopedLockType sl(tsfLock);
+    if (!impl || impl->presetNames.isEmpty())
+        return;
+    const int idx = juce::jlimit(0, impl->presetNames.size() - 1, presetIndex);
+    impl->activePreset = idx;
+    presetParam.store(static_cast<float>(idx), std::memory_order_relaxed);
+#if defined(OWMB_HAS_TSF)
+    if (impl->synth != nullptr)
+        tsf_note_off_all(impl->synth);
+#endif
+}
+
+void RackTinySoundFont::processMidiBlock(juce::MidiBuffer& midiMessages,
+                                         int /*numSamples*/,
+                                         double /*sampleRate*/)
+{
+    for (const auto meta : midiMessages)
+    {
+        const auto msg = meta.getMessage();
+        if (msg.isNoteOn())
+        {
+            if (midiLock.tryEnter())
+            {
+                if (pendingMidiCount < kMaxPendingMidi)
+                    pendingMidi[static_cast<size_t>(pendingMidiCount++)] = { 0, msg.getNoteNumber(), msg.getFloatVelocity() };
+                midiLock.exit();
+            }
+        }
+        else if (msg.isNoteOff())
+        {
+            if (midiLock.tryEnter())
+            {
+                if (pendingMidiCount < kMaxPendingMidi)
+                    pendingMidi[static_cast<size_t>(pendingMidiCount++)] = { 1, msg.getNoteNumber(), 0.0f };
+                midiLock.exit();
+            }
+        }
+        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+        {
+            if (midiLock.tryEnter())
+            {
+                if (pendingMidiCount < kMaxPendingMidi)
+                    pendingMidi[static_cast<size_t>(pendingMidiCount++)] = { 2, 0, 0.0f };
+                midiLock.exit();
+            }
+        }
+        else if (msg.isPitchWheel())
+        {
+            const float norm = (static_cast<float>(msg.getPitchWheelValue()) - 8192.0f) / 8192.0f;
+            if (midiLock.tryEnter())
+            {
+                if (pendingMidiCount < kMaxPendingMidi)
+                    pendingMidi[static_cast<size_t>(pendingMidiCount++)] = { 3, 0, norm };
+                midiLock.exit();
+            }
+        }
+    }
+}
+
+void RackTinySoundFont::process(juce::AudioBuffer<float>& buffer)
+{
+    if (isBypassed.load(std::memory_order_relaxed) || !impl)
+    {
+        float m = currentTelemetryMeter.load(std::memory_order_relaxed);
+        currentTelemetryMeter.store(m * 0.85f, std::memory_order_relaxed);
+        return;
+    }
+
+    const int numChannels = buffer.getNumChannels();
+    const int numSamples = buffer.getNumSamples();
+    if (numChannels <= 0 || numSamples <= 0)
+        return;
+
+#if defined(OWMB_HAS_TSF)
+    const int tr = static_cast<int>(std::round(transposeSemi.load(std::memory_order_relaxed)));
+    const float outGain = juce::Decibels::decibelsToGain(gainDb.load(std::memory_order_relaxed));
+    const float mix = juce::jlimit(0.0f, 1.0f, mixPct.load(std::memory_order_relaxed) * 0.01f);
+
+    if (static_cast<int>(renderInterleaved.size()) < numSamples * 2)
+        renderInterleaved.resize(static_cast<size_t>(numSamples) * 2, 0.0f);
+
+    float peak = 0.0f;
+    if (tsfLock.tryEnter())
+    {
+        if (impl->synth != nullptr)
+        {
+            const int activePreset = impl->activePreset;
+
+            if (midiLock.tryEnter())
+            {
+                for (int i = 0; i < pendingMidiCount; ++i)
+                {
+                    const auto& e = pendingMidi[static_cast<size_t>(i)];
+                    const int mappedNote = juce::jlimit(0, 127, e.note + tr);
+                    if (e.type == 0)
+                        tsf_note_on(impl->synth, activePreset, mappedNote, e.value);
+                    else if (e.type == 1)
+                        tsf_note_off(impl->synth, activePreset, mappedNote);
+                    else if (e.type == 2)
+                        tsf_note_off_all(impl->synth);
+                    else if (e.type == 3)
+                        tsf_channel_set_pitchwheel(impl->synth, 0, static_cast<int>((e.value * 8192.0f) + 8192.0f));
+                }
+                pendingMidiCount = 0;
+                midiLock.exit();
+            }
+
+            std::fill(renderInterleaved.begin(), renderInterleaved.begin() + static_cast<ptrdiff_t>(numSamples * 2), 0.0f);
+            tsf_render_float(impl->synth, renderInterleaved.data(), numSamples, 0);
+
+            float* chL = buffer.getWritePointer(0);
+            float* chR = (numChannels > 1) ? buffer.getWritePointer(1) : nullptr;
+            for (int s = 0; s < numSamples; ++s)
+            {
+                const float wetL = renderInterleaved[static_cast<size_t>(s * 2)] * outGain;
+                const float wetR = renderInterleaved[static_cast<size_t>(s * 2 + 1)] * outGain;
+                chL[s] = chL[s] * (1.0f - mix) + wetL * mix;
+                if (chR != nullptr)
+                    chR[s] = chR[s] * (1.0f - mix) + wetR * mix;
+                peak = std::max(peak, std::max(std::abs(wetL), std::abs(wetR)));
+            }
+        }
+        tsfLock.exit();
+    }
+
+    const float prevMeter = currentTelemetryMeter.load(std::memory_order_relaxed);
+    currentTelemetryMeter.store(std::max(peak, prevMeter * 0.85f), std::memory_order_relaxed);
+#else
+    juce::ignoreUnused(buffer);
+#endif
 }
 
 } // namespace openwav

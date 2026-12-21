@@ -66,6 +66,31 @@ else()
     target_compile_options(loris PRIVATE -w)
 endif()
 
+# DaisySP Physical Modeling & Analog DSP Library (MIT)
+FetchContent_Declare(
+    daisysp
+    GIT_REPOSITORY https://github.com/electro-smith/DaisySP.git
+    GIT_TAG        master
+    GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(daisysp)
+if (TARGET DaisySP)
+    if (MSVC)
+        target_compile_options(DaisySP PRIVATE /W0 /utf-8 /bigobj)
+    else()
+        target_compile_options(DaisySP PRIVATE -w)
+    endif()
+endif()
+
+# TinySoundFont single-header SF2 player (MIT)
+FetchContent_Declare(
+    tinysoundfont
+    GIT_REPOSITORY https://github.com/schellingb/TinySoundFont.git
+    GIT_TAG        master
+    GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(tinysoundfont)
+
 option(OWMB_COPY_PLUGIN_AFTER_BUILD "Copy plugin to system folder after build" ON)
 
 # Declare Audio Plugin & Standalone application target
@@ -246,10 +271,18 @@ if (MSVC)
     target_compile_options(OpenWav PRIVATE /utf-8 /bigobj)
     target_compile_definitions(OpenWav PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX _USE_MATH_DEFINES)
 endif()
+if (TARGET DaisySP)
+    target_compile_definitions(OpenWav PRIVATE OWMB_HAS_DAISYSP=1)
+endif()
+if (tinysoundfont_SOURCE_DIR)
+    target_include_directories(OpenWav PRIVATE "${tinysoundfont_SOURCE_DIR}")
+    target_compile_definitions(OpenWav PRIVATE OWMB_HAS_TSF=1)
+endif()
 
 target_link_libraries(OpenWav PRIVATE
     OpenWavAssets
     loris
+    DaisySP
     juce::juce_audio_basics
     juce::juce_audio_devices
     juce::juce_audio_formats

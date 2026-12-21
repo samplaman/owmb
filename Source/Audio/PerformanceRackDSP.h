@@ -51,7 +51,9 @@ enum class PerformanceEffectType : int
     ConvolutionReverb,
     MidiArpeggiator,
     SfxGenerator,
-    WavetableSynth
+    WavetableSynth,
+    DaisySynth,
+    TinySoundFont
 };
 
 struct EffectParamInfo
@@ -1396,6 +1398,116 @@ private:
     std::atomic<float> releaseMs { 320.0f };     // 20..4000 ms
     std::atomic<float> levelPct { 75.0f };       // 0..100%
     std::atomic<float> mixPct { 100.0f };        // 0..100%
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  28. DaisySP Physical Modeling & Analog Drum Synth (MIDI-Controlled)
+// ─────────────────────────────────────────────────────────────────────────────
+class RackDaisySynth : public RackEffectBase
+{
+public:
+    RackDaisySynth();
+    ~RackDaisySynth() override;
+    void prepare(double sampleRate, int maxBlockSize) override;
+    void reset() override;
+    void process(juce::AudioBuffer<float>& buffer) override;
+    void processMidiBlock(juce::MidiBuffer& midiMessages, int numSamples, double sampleRate);
+
+    PerformanceEffectType getType() const override { return PerformanceEffectType::DaisySynth; }
+    juce::String getName() const override { return "DaisySP Synth"; }
+    juce::Colour getAccentColour() const override { return juce::Colour(16, 185, 129); }
+
+    std::vector<EffectParamInfo> getParameterInfos() const override;
+    void setParameter(const juce::String& paramId, float value) override;
+    float getParameter(const juce::String& paramId) const override;
+
+    juce::StringArray getPresetNames() const override;
+    void loadPreset(int presetIndex) override;
+
+    float getTelemetryMeter() const override { return currentTelemetryMeter.load(std::memory_order_relaxed); }
+
+private:
+    struct DaisyImpl;
+    std::unique_ptr<DaisyImpl> impl;
+
+    struct PendingTrigger
+    {
+        bool isNoteOn { true };
+        int note { 60 };
+        float velocity { 0.8f };
+    };
+    static constexpr int kMaxPendingTriggers = 32;
+    juce::SpinLock triggerLock;
+    std::array<PendingTrigger, kMaxPendingTriggers> pendingTriggers {};
+    int pendingTriggerCount { 0 };
+
+    std::atomic<float> currentTelemetryMeter { 0.0f };
+
+    // User parameters
+    std::atomic<float> modelIdx { 0.0f };       // 0..9: String, Modal, Kick, Snare, HiHat, Flute, Bowed, Bell/Gong, Kalimba, FrameDrum
+    std::atomic<float> structurePct { 40.0f };  // 0..100%
+    std::atomic<float> brightnessPct { 62.0f }; // 0..100%
+    std::atomic<float> dampingPct { 58.0f };    // 0..100%
+    std::atomic<float> accentPct { 75.0f };     // 0..100%
+    std::atomic<float> pitchSemi { 0.0f };      // -24..+24 st
+    std::atomic<float> levelPct { 78.0f };      // 0..100%
+    std::atomic<float> mixPct { 100.0f };       // 0..100%
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  29. TinySoundFont (tsf.h) Zero-Extraction SF2 Player (MIDI-Controlled)
+// ─────────────────────────────────────────────────────────────────────────────
+class RackTinySoundFont : public RackEffectBase
+{
+public:
+    RackTinySoundFont();
+    ~RackTinySoundFont() override;
+    void prepare(double sampleRate, int maxBlockSize) override;
+    void reset() override;
+    void process(juce::AudioBuffer<float>& buffer) override;
+    void processMidiBlock(juce::MidiBuffer& midiMessages, int numSamples, double sampleRate);
+
+    PerformanceEffectType getType() const override { return PerformanceEffectType::TinySoundFont; }
+    juce::String getName() const override { return "TinySoundFont SF2"; }
+    juce::Colour getAccentColour() const override { return juce::Colour(168, 85, 247); }
+
+    std::vector<EffectParamInfo> getParameterInfos() const override;
+    void setParameter(const juce::String& paramId, float value) override;
+    float getParameter(const juce::String& paramId) const override;
+
+    juce::StringArray getPresetNames() const override;
+    void loadPreset(int presetIndex) override;
+
+    bool loadSf2FromFile(const juce::File& file);
+    juce::String getSf2FilePath() const;
+    juce::String getSf2DisplayName() const;
+
+    float getTelemetryMeter() const override { return currentTelemetryMeter.load(std::memory_order_relaxed); }
+
+private:
+    struct TsfImpl;
+    std::unique_ptr<TsfImpl> impl;
+    mutable juce::SpinLock tsfLock;
+
+    struct PendingMidi
+    {
+        int type { 0 }; // 0=noteOn, 1=noteOff, 2=allNotesOff, 3=pitchBend
+        int note { 60 };
+        float value { 0.8f };
+    };
+    static constexpr int kMaxPendingMidi = 64;
+    juce::SpinLock midiLock;
+    std::array<PendingMidi, kMaxPendingMidi> pendingMidi {};
+    int pendingMidiCount { 0 };
+
+    std::vector<float> renderInterleaved;
+    std::atomic<float> currentTelemetryMeter { 0.0f };
+
+    // User parameters
+    std::atomic<float> presetParam { 0.0f };
+    std::atomic<float> transposeSemi { 0.0f };  // -24..+24 st
+    std::atomic<float> gainDb { 0.0f };         // -24..+12 dB
+    std::atomic<float> mixPct { 100.0f };       // 0..100%
 };
 
 // ─────────────────────────────────────────────────────────────────────────────

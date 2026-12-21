@@ -498,6 +498,20 @@ RackUnitComponent::RackUnitComponent(std::shared_ptr<RackEffectBase> fx,
         addChildComponent(btnLoadWavetable);
     }
 
+    if (effect && effect->getType() == PerformanceEffectType::TinySoundFont)
+    {
+        btnLoadSf2.setColour(juce::TextButton::buttonColourId, juce::Colour(168, 85, 247).withAlpha(0.24f));
+        btnLoadSf2.setColour(juce::TextButton::textColourOffId, juce::Colour(216, 180, 254));
+        btnLoadSf2.setTooltip("Click or drop any SoundFont 2 (.sf2) file onto this card for instant zero-extraction playback");
+        btnLoadSf2.addListener(this);
+        addAndMakeVisible(btnLoadSf2);
+        updateSf2ButtonText();
+    }
+    else
+    {
+        addChildComponent(btnLoadSf2);
+    }
+
     rebuildParameterControls();
 }
 
@@ -618,16 +632,19 @@ void RackUnitComponent::paint(juce::Graphics& g)
         g.fillRoundedRectangle(bounds.reduced(earWidth, 0.0f), 0.0f);
     }
 
-    // 9. Drop highlight overlay for Wavetable sample drag-and-drop
+    // 9. Drop highlight overlay for Wavetable / TinySoundFont drag-and-drop
     if (isFileDragHovering)
     {
+        const bool isSf2 = (effect && effect->getType() == PerformanceEffectType::TinySoundFont);
         const auto dropArea = bounds.reduced(earWidth, 1.0f);
-        g.setColour(juce::Colour(56, 189, 248).withAlpha(0.18f));
+        const auto col = isSf2 ? juce::Colour(168, 85, 247) : juce::Colour(56, 189, 248);
+        g.setColour(col.withAlpha(0.18f));
         g.fillRoundedRectangle(dropArea, 4.0f);
-        g.setColour(juce::Colour(125, 211, 252));
+        g.setColour(col.brighter(0.35f));
         g.drawRoundedRectangle(dropArea.reduced(1.0f), 4.0f, 2.0f);
         g.setFont(juce::Font(juce::FontOptions(14.0f).withStyle("Bold")));
-        g.drawText("Drop Audio Sample to Build Wavetable", dropArea, juce::Justification::centred, false);
+        g.drawText(isSf2 ? "Drop SoundFont 2 (.sf2) File to Load" : "Drop Audio Sample to Build Wavetable",
+                   dropArea, juce::Justification::centred, false);
     }
 }
 
@@ -754,7 +771,7 @@ void RackUnitComponent::resized()
 
     // Center preset combo (+ optional Edit Code, Map LFO, Load IR, or Load/Drop WT button)
     const int extraBtnSpace = btnEditScript.isVisible() ? 106
-        : ((btnMapLfo.isVisible() || btnLoadIr.isVisible() || btnLoadWavetable.isVisible()) ? 172 : 0);
+        : ((btnMapLfo.isVisible() || btnLoadIr.isVisible() || btnLoadWavetable.isVisible() || btnLoadSf2.isVisible()) ? 172 : 0);
     int presetWidth = juce::jlimit(110, 210, headerArea.getWidth() - extraBtnSpace - 16);
     presetCombo.setBounds(headerArea.removeFromLeft(presetWidth).reduced(0, 3));
     if (btnEditScript.isVisible())
@@ -776,6 +793,11 @@ void RackUnitComponent::resized()
     {
         headerArea.removeFromLeft(8);
         btnLoadWavetable.setBounds(headerArea.removeFromLeft(164).reduced(0, 3));
+    }
+    else if (btnLoadSf2.isVisible())
+    {
+        headerArea.removeFromLeft(8);
+        btnLoadSf2.setBounds(headerArea.removeFromLeft(164).reduced(0, 3));
     }
 
     // Parameter Knobs Row
@@ -896,6 +918,31 @@ void RackUnitComponent::buttonClicked(juce::Button* button)
                 });
         }
     }
+    else if (button == &btnLoadSf2)
+    {
+        if (auto tsfFx = std::dynamic_pointer_cast<RackTinySoundFont>(effect))
+        {
+            sf2FileChooser = std::make_unique<juce::FileChooser>(
+                "Select SoundFont 2 (.sf2)",
+                juce::File(),
+                "*.sf2");
+
+            juce::Component::SafePointer<RackUnitComponent> safeUnit(this);
+            sf2FileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                [safeUnit, tsfFx](const juce::FileChooser& chooser) {
+                    const auto file = chooser.getResult();
+                    if (file.existsAsFile() && tsfFx->loadSf2FromFile(file))
+                    {
+                        if (safeUnit != nullptr)
+                        {
+                            safeUnit->updateSf2ButtonText();
+                            if (safeUnit->paramsChangedCallback)
+                                safeUnit->paramsChangedCallback();
+                        }
+                    }
+                });
+        }
+    }
 }
 
 void RackUnitComponent::updateIrButtonText()
@@ -916,15 +963,38 @@ void RackUnitComponent::updateWavetableButtonText()
     }
 }
 
+void RackUnitComponent::updateSf2ButtonText()
+{
+    if (auto tsfFx = std::dynamic_pointer_cast<RackTinySoundFont>(effect))
+    {
+        const juce::String sfName = tsfFx->getSf2DisplayName();
+        btnLoadSf2.setButtonText("SF2: " + (sfName.isNotEmpty() ? sfName : "Drop .sf2..."));
+
+        presetCombo.clear(juce::dontSendNotification);
+        const auto presets = tsfFx->getPresetNames();
+        for (int i = 0; i < presets.size(); ++i)
+            presetCombo.addItem(presets[i], i + 1);
+        if (presets.size() > 0)
+            presetCombo.setSelectedId(1, juce::dontSendNotification);
+    }
+}
+
 bool RackUnitComponent::isInterestedInFileDrag(const juce::StringArray& files)
 {
-    if (!effect || effect->getType() != PerformanceEffectType::WavetableSynth)
+    if (!effect)
         return false;
-    for (const auto& path : files)
+    if (effect->getType() == PerformanceEffectType::TinySoundFont)
     {
-        juce::File f(path);
-        if (f.hasFileExtension("wav;aiff;aif;flac;ogg;mp3;m4a;caf"))
-            return true;
+        for (const auto& path : files)
+            if (juce::File(path).hasFileExtension("sf2"))
+                return true;
+        return false;
+    }
+    if (effect->getType() == PerformanceEffectType::WavetableSynth)
+    {
+        for (const auto& path : files)
+            if (juce::File(path).hasFileExtension("wav;aiff;aif;flac;ogg;mp3;m4a;caf"))
+                return true;
     }
     return false;
 }
@@ -960,6 +1030,23 @@ void RackUnitComponent::filesDropped(const juce::StringArray& files, int /*x*/, 
                 if (wtFx->loadWavetableFromFile(f))
                 {
                     updateWavetableButtonText();
+                    if (paramsChangedCallback)
+                        paramsChangedCallback();
+                }
+                break;
+            }
+        }
+    }
+    else if (auto tsfFx = std::dynamic_pointer_cast<RackTinySoundFont>(effect))
+    {
+        for (const auto& path : files)
+        {
+            juce::File f(path);
+            if (f.existsAsFile() && f.hasFileExtension("sf2"))
+            {
+                if (tsfFx->loadSf2FromFile(f))
+                {
+                    updateSf2ButtonText();
                     if (paramsChangedCallback)
                         paramsChangedCallback();
                 }
@@ -1251,6 +1338,8 @@ void PerformanceComponent::showAddEffectMenu()
     juce::PopupMenu genMenu;
     genMenu.addItem(27, "SFX & Foley Generator (MIDI)");
     genMenu.addItem(28, "Wavetable Synth (MIDI / Drop Audio)");
+    genMenu.addItem(29, "DaisySP Physical Model & Drums (MIDI)");
+    genMenu.addItem(30, "TinySoundFont SF2 Player (Drop .sf2)");
     m.addSubMenu("Generators & SFX", genMenu);
 
     m.addSeparator();
@@ -1321,6 +1410,8 @@ void PerformanceComponent::showAddEffectMenu()
             case 26: type = PerformanceEffectType::MidiArpeggiator; break;
             case 27: type = PerformanceEffectType::SfxGenerator; break;
             case 28: type = PerformanceEffectType::WavetableSynth; break;
+            case 29: type = PerformanceEffectType::DaisySynth; break;
+            case 30: type = PerformanceEffectType::TinySoundFont; break;
             default: return;
         }
 
@@ -1537,6 +1628,8 @@ PerformanceRackState PerformanceComponent::getState() const
             res.irFilePath = convFx->getIrFilePath();
         if (auto wtFx = std::dynamic_pointer_cast<RackWavetableSynth>(fx))
             res.irFilePath = wtFx->getSampleFilePath();
+        if (auto tsfFx = std::dynamic_pointer_cast<RackTinySoundFont>(fx))
+            res.irFilePath = tsfFx->getSf2FilePath();
         for (const auto& p : fx->getParameterInfos())
         {
             float val = fx->getParameter(p.id);
@@ -1587,6 +1680,11 @@ void PerformanceComponent::setState(const PerformanceRackState& state)
             {
                 if (es.irFilePath.isNotEmpty())
                     wtFx->loadWavetableFromFile(juce::File(es.irFilePath));
+            }
+            if (auto tsfFx = std::dynamic_pointer_cast<RackTinySoundFont>(fx))
+            {
+                if (es.irFilePath.isNotEmpty())
+                    tsfFx->loadSf2FromFile(juce::File(es.irFilePath));
             }
             auto pInfos = fx->getParameterInfos();
             for (size_t i = 0; i < pInfos.size() && i < es.parameters.size(); ++i)
