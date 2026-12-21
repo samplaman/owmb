@@ -81,6 +81,10 @@ std::vector<MediaItem> TagDatabaseManager::getFilteredItems(const juce::String& 
         if (item.fileName.startsWith(".") || item.fileName.startsWithIgnoreCase("._"))
             continue;
 
+        // 0b. Skip files inside excluded folders / deselected subfolders
+        if (isPathExcludedUnlocked(item.filePath))
+            continue;
+
         // 1. Favorites check
         if (favoritesOnly && !item.isFavorite)
             continue;
@@ -2134,6 +2138,20 @@ void TagDatabaseManager::loadFromFile()
         }
     }
 
+    if (obj->hasProperty("excludedFolders"))
+    {
+        auto excludedVar = obj->getProperty("excludedFolders");
+        if (excludedVar.isArray())
+        {
+            for (const auto& fVar : *excludedVar.getArray())
+            {
+                const auto p = fVar.toString().trim();
+                if (p.isNotEmpty())
+                    excludedFolders.insert(p);
+            }
+        }
+    }
+
     if (obj->hasProperty("pixeldrainApiKey"))
     {
         pixeldrainApiKey = obj->getProperty("pixeldrainApiKey").toString().trim();
@@ -2163,6 +2181,7 @@ void TagDatabaseManager::saveToFile()
     auto* rootObj = new juce::DynamicObject();
     juce::Array<juce::var> itemsArray;
     juce::Array<juce::var> foldersArray;
+    juce::Array<juce::var> excludedFoldersArray;
     juce::File dbFile;
 
     {
@@ -2176,6 +2195,10 @@ void TagDatabaseManager::saveToFile()
         {
             foldersArray.add(folder);
         }
+        for (const auto& ex : excludedFolders)
+        {
+            excludedFoldersArray.add(ex);
+        }
         rootObj->setProperty("pixeldrainApiKey", pixeldrainApiKey);
         rootObj->setProperty("downloadFolder", downloadFolder);
         rootObj->setProperty("isDarkMode", darkThemeActive);
@@ -2186,6 +2209,7 @@ void TagDatabaseManager::saveToFile()
 
     rootObj->setProperty("items", itemsArray);
     rootObj->setProperty("scanFolders", foldersArray);
+    rootObj->setProperty("excludedFolders", excludedFoldersArray);
 
     juce::Thread::launch([rootVar = juce::var(rootObj), dbFile]() {
         auto jsonString = juce::JSON::toString(rootVar, false);
@@ -2263,6 +2287,89 @@ void TagDatabaseManager::removeScanFolder(const juce::String& folderPath)
     notifyIndexUpdated();
     notifyTagsUpdated();
     saveToFile();
+}
+
+namespace
+{
+juce::String normalizeFolderPathKey(const juce::String& rawPath)
+{
+    juce::String p = rawPath.trim().replaceCharacter('\\', '/');
+    while (p.length() > 1 && p.endsWithChar('/'))
+        p = p.dropLastCharacters(1);
+#if JUCE_WINDOWS || JUCE_MAC
+    p = p.toLowerCase();
+#endif
+    return p;
+}
+} // namespace
+
+bool TagDatabaseManager::isPathExcludedUnlocked(const juce::String& path) const
+{
+    if (excludedFolders.empty() || path.isEmpty())
+        return false;
+
+    const juce::String normPath = normalizeFolderPathKey(path);
+    for (const auto& ex : excludedFolders)
+    {
+        const juce::String normEx = normalizeFolderPathKey(ex);
+        if (normEx.isEmpty())
+            continue;
+        if (normPath == normEx || normPath.startsWith(normEx + "/"))
+            return true;
+    }
+    return false;
+}
+
+void TagDatabaseManager::addExcludedFolder(const juce::String& folderPath)
+{
+    const juce::String clean = folderPath.trim();
+    if (clean.isEmpty())
+        return;
+
+    {
+        const juce::ScopedLock sl(lock);
+        excludedFolders.insert(clean);
+    }
+    notifyIndexUpdated();
+    saveToFile();
+}
+
+void TagDatabaseManager::removeExcludedFolder(const juce::String& folderPath)
+{
+    const juce::String targetKey = normalizeFolderPathKey(folderPath);
+    bool removed = false;
+    {
+        const juce::ScopedLock sl(lock);
+        for (auto it = excludedFolders.begin(); it != excludedFolders.end(); )
+        {
+            if (normalizeFolderPathKey(*it) == targetKey)
+            {
+                it = excludedFolders.erase(it);
+                removed = true;
+            }
+            else
+            {
+                ++it;
+            }
+        }
+    }
+    if (removed)
+    {
+        notifyIndexUpdated();
+        saveToFile();
+    }
+}
+
+bool TagDatabaseManager::isFolderExcluded(const juce::String& path) const
+{
+    const juce::ScopedLock sl(lock);
+    return isPathExcludedUnlocked(path);
+}
+
+std::vector<juce::String> TagDatabaseManager::getExcludedFolders() const
+{
+    const juce::ScopedLock sl(lock);
+    return std::vector<juce::String>(excludedFolders.begin(), excludedFolders.end());
 }
 
 std::vector<juce::String> TagDatabaseManager::getScanFolders() const

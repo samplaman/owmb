@@ -979,13 +979,33 @@ void FolderBrowserComponent::paintListBoxItem(int rowNumber,
         g.setFont(badgeFont);
         g.drawText(badgeText, badgeBounds.toNearestInt(), juce::Justification::centred, true);
 
-        // 4. Folder Name + Optional Root Full Path Subtitle
+        // 4. Folder Name + Optional Root Full Path Subtitle (+ Excluded badge)
+        const bool isExcluded = (!folder.isVirtualOtherRoot && folder.fullPath.isNotEmpty()
+                                 && dbManager.isFolderExcluded(folder.fullPath));
         int maxTextRight = static_cast<int>(badgeBounds.getX()) - 12;
+        if (isExcluded && maxTextRight > x + 64)
+        {
+            const juce::String exText = "EXCLUDED";
+            const int exW = juce::roundToInt(pathHintFont.getStringWidthFloat(exText)) + 14;
+            auto exRect = juce::Rectangle<float>(static_cast<float>(maxTextRight - exW),
+                                                 (height - 17.0f) * 0.5f,
+                                                 static_cast<float>(exW), 17.0f);
+            g.setColour(juce::Colour(239, 68, 68).withAlpha(0.18f));
+            g.fillRoundedRectangle(exRect, 4.0f);
+            g.setColour(juce::Colour(248, 113, 113).withAlpha(0.65f));
+            g.drawRoundedRectangle(exRect, 4.0f, 1.0f);
+            g.setFont(pathHintFont);
+            g.setColour(juce::Colour(252, 165, 165));
+            g.drawText(exText, exRect.toNearestInt(), juce::Justification::centred, false);
+            maxTextRight = static_cast<int>(exRect.getX()) - 8;
+        }
         if (maxTextRight > x)
         {
             const auto& nameFont = isRoot ? rootFolderFont : subFolderFont;
             g.setFont(nameFont);
-            g.setColour(rowIsSelected ? OpenWavLookAndFeel::accentCyan : OpenWavLookAndFeel::textPrimary);
+            g.setColour(isExcluded ? OpenWavLookAndFeel::textSecondary.withAlpha(0.55f)
+                        : rowIsSelected ? OpenWavLookAndFeel::accentCyan
+                                        : OpenWavLookAndFeel::textPrimary);
 
             int nameWidth = std::min(maxTextRight - x, juce::roundToInt(nameFont.getStringWidthFloat(folder.displayName)) + 6);
             g.drawText(folder.displayName, x, 0, nameWidth, height, juce::Justification::centredLeft, true);
@@ -1546,7 +1566,10 @@ void FolderBrowserComponent::showFolderContextMenu(FolderNode* folder)
 
     if (!isVirtual && folderPath.isNotEmpty())
     {
+        const bool isExcluded = dbManager.isFolderExcluded(folderPath);
         menu.addSeparator();
+        menu.addItem(7, isExcluded ? "Include Folder in Search & Scan"
+                                   : "Exclude Folder from Search & Scan");
         menu.addItem(4, "Reveal Folder in Explorer");
 
         if (isScannedRoot)
@@ -1587,6 +1610,17 @@ void FolderBrowserComponent::showFolderContextMenu(FolderNode* folder)
         {
             setSubtreeExpanded(target, false);
             rebuildVisibleRows();
+        }
+        else if (result == 7 && folderPath.isNotEmpty())
+        {
+            if (dbManager.isFolderExcluded(folderPath))
+                dbManager.removeExcludedFolder(folderPath);
+            else
+                dbManager.addExcludedFolder(folderPath);
+            rebuildTree();
+            repaint();
+            if (onFoldersChanged)
+                onFoldersChanged();
         }
         else if (result == 4 && folderPath.isNotEmpty())
         {

@@ -93,6 +93,12 @@ public:
     void removeScanFolder(const juce::String& folderPath);
     std::vector<juce::String> getScanFolders() const;
 
+    // Excluded Folders / Subfolder Deselect Persistence
+    void addExcludedFolder(const juce::String& folderPath);
+    void removeExcludedFolder(const juce::String& folderPath);
+    bool isFolderExcluded(const juce::String& path) const;
+    std::vector<juce::String> getExcludedFolders() const;
+
     // Pixeldrain Settings Persistence
     juce::String getPixeldrainApiKey() const;
     void setPixeldrainApiKey(const juce::String& apiKey);
@@ -111,9 +117,12 @@ private:
     void timerCallback() override;
     juce::File getDatabaseFile() const;
 
+    bool isPathExcludedUnlocked(const juce::String& path) const;
+
     mutable juce::CriticalSection lock;
     std::map<juce::String, MediaItem> itemsMap; // ID -> MediaItem
     std::set<juce::String> scanFolders;
+    std::set<juce::String> excludedFolders;
     juce::String pixeldrainApiKey { "https://pixeldrain.com/d/BCLFaT9q" };
     juce::String downloadFolder;
     bool darkThemeActive = true;

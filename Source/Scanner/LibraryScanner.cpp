@@ -106,6 +106,8 @@ void LibraryScanner::run()
                 continue;
 
             auto absPath = file.getFullPathName();
+            if (db.isFolderExcluded(absPath))
+                continue;
             juce::String id = juce::String::toHexString(absPath.hashCode64());
 
             MediaItem existingItem;
