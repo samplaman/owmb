@@ -716,14 +716,32 @@ SampleMapComponent::SampleMapComponent(AudioEngine& engine)
     };
     addAndMakeVisible(aiKitButton);
 
-    OpenWavLookAndFeel::groupButtons({ &addSampleButton, &lorisResynthButton, &deleteSelectedButton });
-    OpenWavLookAndFeel::groupButtons({ &autoMapPitchButton, &autoMapChromaticButton, &autoMapVelButton, &autoMapRRButton });
-    OpenWavLookAndFeel::groupButtons({ &clearMapButton, &saveMapButton, &loadMapButton, &urlImportButton, &exportZipButton });
-    OpenWavLookAndFeel::groupButtons({ &roundRobinButton, &pitchTrackButton, &oneShotButton, &loopButton, &randomLoopButton });
-    OpenWavLookAndFeel::groupButtons({ &openFxRackButton, &instrumentModeButton, &autoSampleButton, &aiKitButton });
+    OpenWavLookAndFeel::groupButtons({ &samplesMenuBtn, &autoMapMenuBtn, &fileMenuBtn, &playbackMenuBtn, &toolsMenuBtn });
     OpenWavLookAndFeel::groupButtons({ &velCurveButton, &midiChannelButton });
     OpenWavLookAndFeel::groupButtons({ &inspectorTabZonesBtn, &inspectorTabVelBtn });
     OpenWavLookAndFeel::groupButtons({ &velLinBtn, &velSoftBtn, &velHardBtn, &velSCurveBtn, &velFixedBtn });
+
+    auto setupDropdownBtn = [this](juce::TextButton& btn, const juce::String& tip, std::function<void()> onOpen) {
+        btn.setComponentID("textOnlyMenuBtn");
+        btn.setTooltip(tip);
+        btn.onClick = std::move(onOpen);
+        addAndMakeVisible(btn);
+    };
+    setupDropdownBtn(samplesMenuBtn, "Samples: Add, Loris Resynth, Delete Selected", [this] { showSamplesMenu(); });
+    setupDropdownBtn(autoMapMenuBtn, "Auto Map: Pitch, Chromatic, Velocity Layers, Round Robin", [this] { showAutoMapMenu(); });
+    setupDropdownBtn(fileMenuBtn, "File: Load, Load URL, Save Map, Export ZIP, Clear Map", [this] { showFileMenu(); });
+    setupDropdownBtn(playbackMenuBtn, "Playback: Round Robin, Pitch Track, One Shot, Loop, Random Loop", [this] { showPlaybackMenu(); });
+    setupDropdownBtn(toolsMenuBtn, "Tools: FX Rack, Instrument View, Auto Sample, AI Kit", [this] { showToolsMenu(); });
+
+    // Keep the 21 legacy icon buttons hidden as backing controls for the menus
+    for (auto* b : { &addSampleButton, &lorisResynthButton, &deleteSelectedButton,
+                     &autoMapPitchButton, &autoMapChromaticButton, &autoMapVelButton, &autoMapRRButton,
+                     &clearMapButton, &saveMapButton, &loadMapButton, &urlImportButton, &exportZipButton,
+                     &roundRobinButton, &pitchTrackButton, &oneShotButton, &loopButton, &randomLoopButton,
+                     &openFxRackButton, &instrumentModeButton, &autoSampleButton, &aiKitButton })
+    {
+        b->setVisible(false);
+    }
 
     instrumentView.onStateChanged = [this] {
         if (onStateChanged) onStateChanged();
@@ -5789,55 +5807,29 @@ void SampleMapComponent::resized()
         instanceSwitcherBox.setVisible(false);
     }
 
-    // ── Top Toolbar (Wraps to 2 Rows on Narrow Windows so Nothing Overlaps) ──
+    // ── Top Toolbar (Grouped Text Dropdown Menus + Right Controls) ──
     auto topRow = area.removeFromTop(28);
     int gap = 4;
     const int iconBtnW = 30;
 
-    addSampleButton.setBounds(topRow.removeFromLeft(iconBtnW));
+    samplesMenuBtn.setBounds(topRow.removeFromLeft(78));
     topRow.removeFromLeft(gap);
-    lorisResynthButton.setBounds(topRow.removeFromLeft(iconBtnW));
+    autoMapMenuBtn.setBounds(topRow.removeFromLeft(80));
     topRow.removeFromLeft(gap);
-    deleteSelectedButton.setBounds(topRow.removeFromLeft(iconBtnW));
-    topRow.removeFromLeft(gap + 4);
-    autoMapPitchButton.setBounds(topRow.removeFromLeft(iconBtnW));
+    fileMenuBtn.setBounds(topRow.removeFromLeft(62));
     topRow.removeFromLeft(gap);
-    autoMapChromaticButton.setBounds(topRow.removeFromLeft(iconBtnW));
+    playbackMenuBtn.setBounds(topRow.removeFromLeft(78));
     topRow.removeFromLeft(gap);
-    autoMapVelButton.setBounds(topRow.removeFromLeft(iconBtnW));
-    topRow.removeFromLeft(gap);
-    autoMapRRButton.setBounds(topRow.removeFromLeft(iconBtnW));
-    topRow.removeFromLeft(gap);
-    clearMapButton.setBounds(topRow.removeFromLeft(iconBtnW));
-    topRow.removeFromLeft(gap + 4);
-    saveMapButton.setBounds(topRow.removeFromLeft(iconBtnW));
-    topRow.removeFromLeft(gap);
-    loadMapButton.setBounds(topRow.removeFromLeft(iconBtnW));
-    topRow.removeFromLeft(gap);
-    urlImportButton.setBounds(topRow.removeFromLeft(iconBtnW));
-    topRow.removeFromLeft(gap);
-    exportZipButton.setBounds(topRow.removeFromLeft(iconBtnW));
-    topRow.removeFromLeft(gap + 4);
-    roundRobinButton.setBounds(topRow.removeFromLeft(iconBtnW));
-    topRow.removeFromLeft(gap);
-    pitchTrackButton.setBounds(topRow.removeFromLeft(iconBtnW));
-    topRow.removeFromLeft(gap);
-    oneShotButton.setBounds(topRow.removeFromLeft(iconBtnW));
-    topRow.removeFromLeft(gap);
-    loopButton.setBounds(topRow.removeFromLeft(iconBtnW));
-    topRow.removeFromLeft(gap);
-    randomLoopButton.setBounds(topRow.removeFromLeft(iconBtnW));
-    topRow.removeFromLeft(gap + 4);
-    openFxRackButton.setBounds(topRow.removeFromLeft(iconBtnW));
-    topRow.removeFromLeft(gap);
-    instrumentModeButton.setBounds(topRow.removeFromLeft(iconBtnW));
-    if (juce::JUCEApplicationBase::isStandaloneApp())
+    toolsMenuBtn.setBounds(topRow.removeFromLeft(64));
+
+    for (auto* b : { &addSampleButton, &lorisResynthButton, &deleteSelectedButton,
+                     &autoMapPitchButton, &autoMapChromaticButton, &autoMapVelButton, &autoMapRRButton,
+                     &clearMapButton, &saveMapButton, &loadMapButton, &urlImportButton, &exportZipButton,
+                     &roundRobinButton, &pitchTrackButton, &oneShotButton, &loopButton, &randomLoopButton,
+                     &openFxRackButton, &instrumentModeButton, &autoSampleButton, &aiKitButton })
     {
-        topRow.removeFromLeft(gap);
-        autoSampleButton.setBounds(topRow.removeFromLeft(iconBtnW));
+        b->setVisible(false);
     }
-    topRow.removeFromLeft(gap);
-    aiKitButton.setBounds(topRow.removeFromLeft(iconBtnW));
 
     juce::Rectangle<int> rightToolbarRow = topRow;
     if (wrapToolbar)
@@ -6931,6 +6923,127 @@ void SampleMapComponent::exportZonesAsMidiPattern()
         else
             ToastOverlay::show("Failed to write MIDI file", true);
     });
+}
+
+void SampleMapComponent::showSamplesMenu()
+{
+    juce::PopupMenu menu;
+    const bool hasSelection = (selectedZoneIndex >= 0 && selectedZoneIndex < static_cast<int>(zones.size()));
+    menu.addItem(1, TRANS("Add Sample(s) to Map..."));
+    menu.addItem(2, TRANS("Loris Resynthesis..."));
+    menu.addSeparator();
+    menu.addItem(3, TRANS("Delete Selected Zone"), hasSelection);
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&samplesMenuBtn),
+        [this](int result)
+        {
+            switch (result)
+            {
+                case 1: addSampleButton.triggerClick(); break;
+                case 2: lorisResynthButton.triggerClick(); break;
+                case 3: deleteSelectedButton.triggerClick(); break;
+                default: break;
+            }
+        });
+}
+
+void SampleMapComponent::showAutoMapMenu()
+{
+    juce::PopupMenu menu;
+    const bool hasZones = !zones.empty();
+    menu.addItem(1, TRANS("Auto Map by Pitch"), hasZones);
+    menu.addItem(2, TRANS("Auto Map Chromatically"), hasZones);
+    menu.addItem(3, TRANS("Auto Map Velocity Layers"), hasZones);
+    menu.addItem(4, TRANS("Auto Map Round Robin Groups"), hasZones);
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&autoMapMenuBtn),
+        [this](int result)
+        {
+            switch (result)
+            {
+                case 1: autoMapPitchButton.triggerClick(); break;
+                case 2: autoMapChromaticButton.triggerClick(); break;
+                case 3: autoMapVelButton.triggerClick(); break;
+                case 4: autoMapRRButton.triggerClick(); break;
+                default: break;
+            }
+        });
+}
+
+void SampleMapComponent::showFileMenu()
+{
+    juce::PopupMenu menu;
+    const bool hasZones = !zones.empty();
+    menu.addItem(1, TRANS("Load Sample Map..."));
+    menu.addItem(2, TRANS("Load Map from URL..."));
+    menu.addSeparator();
+    menu.addItem(3, TRANS("Save / Export Sample Map..."), hasZones);
+    menu.addItem(4, TRANS("Export Bundle / ZIP..."), hasZones);
+    menu.addSeparator();
+    menu.addItem(5, TRANS("Clear All Zones"), hasZones);
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&fileMenuBtn),
+        [this](int result)
+        {
+            switch (result)
+            {
+                case 1: loadMapButton.triggerClick(); break;
+                case 2: urlImportButton.triggerClick(); break;
+                case 3: saveMapButton.triggerClick(); break;
+                case 4: exportZipButton.triggerClick(); break;
+                case 5: clearMapButton.triggerClick(); break;
+                default: break;
+            }
+        });
+}
+
+void SampleMapComponent::showPlaybackMenu()
+{
+    juce::PopupMenu menu;
+    menu.addItem(1, roundRobinButton.getButtonText() + "  (Click to Cycle)");
+    menu.addSeparator();
+    menu.addItem(2, TRANS("Pitch Track"), true, pitchTrackButton.getToggleState());
+    menu.addItem(3, TRANS("One Shot"), true, oneShotButton.getToggleState());
+    menu.addItem(4, TRANS("Loop"), true, loopButton.getToggleState());
+    menu.addItem(5, TRANS("Random Loop"), true, randomLoopButton.getToggleState());
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&playbackMenuBtn),
+        [this](int result)
+        {
+            switch (result)
+            {
+                case 1: roundRobinButton.triggerClick(); break;
+                case 2: pitchTrackButton.triggerClick(); break;
+                case 3: oneShotButton.triggerClick(); break;
+                case 4: loopButton.triggerClick(); break;
+                case 5: randomLoopButton.triggerClick(); break;
+                default: break;
+            }
+        });
+}
+
+void SampleMapComponent::showToolsMenu()
+{
+    juce::PopupMenu menu;
+    menu.addItem(1, TRANS("FX Rack"));
+    menu.addItem(2, TRANS("Instrument View"), true, instrumentModeActive);
+    menu.addSeparator();
+    if (juce::JUCEApplicationBase::isStandaloneApp())
+        menu.addItem(3, TRANS("Auto Sample..."));
+    menu.addItem(4, TRANS("AI Kit & Preset Builder..."));
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&toolsMenuBtn),
+        [this](int result)
+        {
+            switch (result)
+            {
+                case 1: openFxRackButton.triggerClick(); break;
+                case 2: instrumentModeButton.triggerClick(); break;
+                case 3: autoSampleButton.triggerClick(); break;
+                case 4: aiKitButton.triggerClick(); break;
+                default: break;
+            }
+        });
 }
 
 } // namespace openwav

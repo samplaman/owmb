@@ -284,6 +284,19 @@ private:
     juce::TextButton midiChannelButton { "MIDI: Omni" };
     juce::TextButton outputBusButton { "Out: 1-2" };
 
+    // Grouped text dropdown menus replacing row of icon-only buttons
+    juce::TextButton samplesMenuBtn { "Samples" };
+    juce::TextButton autoMapMenuBtn { "Auto Map" };
+    juce::TextButton fileMenuBtn { "File" };
+    juce::TextButton playbackMenuBtn { "Playback" };
+    juce::TextButton toolsMenuBtn { "Tools" };
+
+    void showSamplesMenu();
+    void showAutoMapMenu();
+    void showFileMenu();
+    void showPlaybackMenu();
+    void showToolsMenu();
+
     bool instrumentModeActive { false };
     InstrumentViewComponent instrumentView;
 

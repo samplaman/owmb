@@ -8,8 +8,8 @@
 #include <functional>
 
 #if defined(OWMB_HAS_SIGNALSMITH_DSP)
-#include "spectral.h"
-#include "windows.h"
+#include "signalsmith-dsp/spectral.h"
+#include "signalsmith-dsp/windows.h"
 #endif
 
 namespace openwav
@@ -434,11 +434,25 @@ EditComponent::EditComponent(AudioEngine& engine)
     sendToSamplerButton.onClick = [this] { sendEditedToSampleMap(); };
     addChildComponent(sendToSamplerButton);
 
+    fileMenuButton.setComponentID("textOnlyMenuBtn");
     fileMenuButton.setTooltip("File Menu (Undo, Redo, Revert, Save to Library, Send to Sampler, Export)");
     fileMenuButton.onClick = [this] { showFileMenu(); };
     addAndMakeVisible(fileMenuButton);
 
-    moreDspButton.setComponentID("editIconBtn");
+    auto setupMenuBtn = [this](juce::TextButton& btn, const juce::String& tip, std::function<void()> fn) {
+        btn.setComponentID("textOnlyMenuBtn");
+        btn.setTooltip(tip);
+        btn.onClick = std::move(fn);
+        addAndMakeVisible(btn);
+    };
+    setupMenuBtn(selectMenuButton, "Selection: Select All, Deselect, Crop, Reset, Snap 0-X", [this] { showSelectMenu(); });
+    setupMenuBtn(processMenuButton, "Process: Silence, Reverse, Normalize, Gain, Auto-Trim, Bake Fades", [this] { showProcessMenu(); });
+    setupMenuBtn(loopMenuButton, "Loop: Loop to Selection, Snap Loop 0-X, Preview Seam", [this] { showLoopMenu(); });
+    setupMenuBtn(spectralShapeMenuButton, "Spectral Selection Shape", [this] { showSpectralShapeMenu(); });
+    setupMenuBtn(spectralToolsMenuButton, "Spectral Processing Tools", [this] { showSpectralToolsMenu(); });
+
+    moreDspButton.setComponentID("textOnlyMenuBtn");
+    moreDspButton.setButtonText("More DSP");
     moreDspButton.setTooltip("More DSP & Cleanup Tools (Low/Hi Cut, DC Fix, Invert, 2x/0.5x, Deverb, Mono)");
     moreDspButton.onClick = [this] { showMoreDspMenu(); };
     addAndMakeVisible(moreDspButton);
@@ -496,10 +510,8 @@ EditComponent::EditComponent(AudioEngine& engine)
 
     OpenWavLookAndFeel::groupButtons({ &playPauseButton, &stopButton, &playSelButton, &loopToggleButton, &randomLoopToggleButton });
     OpenWavLookAndFeel::groupButtons({ &zoomOutButton, &zoomInButton });
-    OpenWavLookAndFeel::groupButtons({ &spectralBoxSelectBtn, &spectralTimeSelectBtn, &spectralFreqSelectBtn, &spectralLassoSelectBtn, &spectralEllipseSelectBtn });
-    OpenWavLookAndFeel::groupButtons({ &repairSpectralButton, &deHarmonicButton, &denoiseSpectralButton, &widenSpectralButton, &warmthSpectralButton, &removeSpectralElementButton, &boostSpectralButton, &attenuateSpectralButton, &isolateSpectralButton });
-    OpenWavLookAndFeel::groupButtons({ &selectAllButton, &deselectAllButton, &cropButton, &resetSelectionButton, &snapZeroCrossingButton });
-    OpenWavLookAndFeel::groupButtons({ &silenceButton, &reverseButton, &normalizeButton, &gainBoostButton, &gainCutButton, &autoTrimButton, &bakeFadesButton, &loopToSelectionButton, &snapLoopZeroButton, &moreDspButton });
+    OpenWavLookAndFeel::groupButtons({ &selectMenuButton, &processMenuButton, &loopMenuButton, &moreDspButton });
+    OpenWavLookAndFeel::groupButtons({ &spectralShapeMenuButton, &spectralToolsMenuButton });
 
     setWantsKeyboardFocus(true);
 
@@ -739,47 +751,28 @@ void EditComponent::updateControlVisibility()
     randomLoopToggleButton.setVisible(hasSamplerSample);
     spectralToggleButton.setVisible(hasSamplerSample);
 
-    // Waveform / Time-Domain Tools
-    cropButton.setVisible(showWaveformTools);
-    resetSelectionButton.setVisible(showWaveformTools);
-    selectAllButton.setVisible(showWaveformTools);
-    deselectAllButton.setVisible(showWaveformTools);
-    snapZeroCrossingButton.setVisible(showWaveformTools);
-    silenceButton.setVisible(showWaveformTools);
-    reverseButton.setVisible(showWaveformTools);
-    normalizeButton.setVisible(showWaveformTools);
-    gainBoostButton.setVisible(showWaveformTools);
-    gainCutButton.setVisible(showWaveformTools);
-    autoTrimButton.setVisible(showWaveformTools);
-    hpFilterButton.setVisible(showWaveformTools);
-    hpFilterButton.setVisible(false);
-    invertPhaseButton.setVisible(false);
-    speed2xButton.setVisible(false);
-    speedHalfButton.setVisible(false);
-    deverbButton.setVisible(false);
-    bakeFadesButton.setVisible(hasSamplerSample);
-    loopToSelectionButton.setVisible(showWaveformTools);
-    snapLoopZeroButton.setVisible(showWaveformTools);
-    dcOffsetButton.setVisible(false);
-    lpFilterButton.setVisible(false);
-    monoSumButton.setVisible(false);
-    moreDspButton.setVisible(showWaveformTools);
+    // Hide legacy icon-only Row 2 buttons (accessed via text dropdown menus)
+    for (auto* b : { &cropButton, &resetSelectionButton, &selectAllButton, &deselectAllButton,
+                     &snapZeroCrossingButton, &silenceButton, &reverseButton, &normalizeButton,
+                     &gainBoostButton, &gainCutButton, &autoTrimButton, &hpFilterButton,
+                     &invertPhaseButton, &speed2xButton, &speedHalfButton, &deverbButton,
+                     &bakeFadesButton, &loopToSelectionButton, &snapLoopZeroButton,
+                     &dcOffsetButton, &lpFilterButton, &monoSumButton,
+                     &spectralBoxSelectBtn, &spectralTimeSelectBtn, &spectralFreqSelectBtn,
+                     &spectralLassoSelectBtn, &spectralEllipseSelectBtn,
+                     &repairSpectralButton, &deHarmonicButton, &denoiseSpectralButton,
+                     &widenSpectralButton, &warmthSpectralButton, &removeSpectralElementButton,
+                     &boostSpectralButton, &attenuateSpectralButton, &isolateSpectralButton })
+    {
+        b->setVisible(false);
+    }
 
-    // Spectral Tools (visible whenever in Spectral mode)
-    spectralBoxSelectBtn.setVisible(showSpectralTools);
-    spectralTimeSelectBtn.setVisible(showSpectralTools);
-    spectralFreqSelectBtn.setVisible(showSpectralTools);
-    spectralLassoSelectBtn.setVisible(showSpectralTools);
-    spectralEllipseSelectBtn.setVisible(showSpectralTools);
-    repairSpectralButton.setVisible(showSpectralTools);
-    deHarmonicButton.setVisible(showSpectralTools);
-    denoiseSpectralButton.setVisible(showSpectralTools);
-    widenSpectralButton.setVisible(showSpectralTools && audioEngine.getNumChannels() >= 2);
-    warmthSpectralButton.setVisible(showSpectralTools);
-    removeSpectralElementButton.setVisible(showSpectralTools);
-    boostSpectralButton.setVisible(showSpectralTools);
-    attenuateSpectralButton.setVisible(showSpectralTools);
-    isolateSpectralButton.setVisible(showSpectralTools);
+    selectMenuButton.setVisible(showWaveformTools);
+    processMenuButton.setVisible(showWaveformTools);
+    loopMenuButton.setVisible(showWaveformTools);
+    moreDspButton.setVisible(showWaveformTools);
+    spectralShapeMenuButton.setVisible(showSpectralTools);
+    spectralToolsMenuButton.setVisible(showSpectralTools);
 
     fileMenuButton.setVisible(hasSamplerSample);
     exportButton.setVisible(false);
@@ -864,77 +857,24 @@ void EditComponent::resized()
     const int iconBtnWidth = 30;
     const int iconBtnGap = 4;
 
-    // Row 2: Action Tools (Spectral suite when in spectral mode, DSP suite in waveform mode)
+    // Row 2: Text-only dropdown menus (Spectral suite in spectral mode, Waveform suite otherwise)
     if (isSpectralView)
     {
-        const int shapeBtnWidth = 38;
-        spectralBoxSelectBtn.setBounds(row2.removeFromLeft(shapeBtnWidth));
+        spectralShapeMenuButton.setBounds(row2.removeFromLeft(74));
         row2.removeFromLeft(iconBtnGap);
-        spectralTimeSelectBtn.setBounds(row2.removeFromLeft(shapeBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        spectralFreqSelectBtn.setBounds(row2.removeFromLeft(shapeBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        spectralLassoSelectBtn.setBounds(row2.removeFromLeft(shapeBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        spectralEllipseSelectBtn.setBounds(row2.removeFromLeft(shapeBtnWidth));
-        row2.removeFromLeft(12); // Gap between shape tools and action tools
-
-        repairSpectralButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        deHarmonicButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        denoiseSpectralButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        if (audioEngine.getNumChannels() >= 2)
-        {
-            widenSpectralButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-            row2.removeFromLeft(iconBtnGap);
-        }
-        warmthSpectralButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        removeSpectralElementButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        boostSpectralButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        attenuateSpectralButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        isolateSpectralButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(10);
-        bakeFadesButton.setBounds(row2.removeFromLeft(iconBtnWidth));
+        spectralToolsMenuButton.setBounds(row2.removeFromLeft(110));
     }
     else
     {
-        selectAllButton.setBounds(row2.removeFromLeft(iconBtnWidth));
+        selectMenuButton.setBounds(row2.removeFromLeft(70));
         row2.removeFromLeft(iconBtnGap);
-        deselectAllButton.setBounds(row2.removeFromLeft(iconBtnWidth));
+        processMenuButton.setBounds(row2.removeFromLeft(78));
         row2.removeFromLeft(iconBtnGap);
-        cropButton.setBounds(row2.removeFromLeft(iconBtnWidth));
+        loopMenuButton.setBounds(row2.removeFromLeft(64));
         row2.removeFromLeft(iconBtnGap);
-        resetSelectionButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        snapZeroCrossingButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(12); // Gap to DSP tools
-
-        silenceButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        reverseButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        normalizeButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        gainBoostButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        gainCutButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        autoTrimButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        bakeFadesButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        loopToSelectionButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        snapLoopZeroButton.setBounds(row2.removeFromLeft(iconBtnWidth));
-        row2.removeFromLeft(iconBtnGap);
-        moreDspButton.setBounds(row2.removeFromLeft(iconBtnWidth));
+        moreDspButton.setBounds(row2.removeFromLeft(88));
     }
+    juce::ignoreUnused(iconBtnWidth, iconBtnGap);
 
     area.removeFromTop(8); // Gap
 
@@ -4513,37 +4453,6 @@ void EditComponent::previewLoopSeam()
 
 void EditComponent::showFileMenu()
 {
-    auto makeIcon = [](const char* svg, bool enabled) -> juce::Image
-    {
-        juce::Image img(juce::Image::ARGB, 16, 16, true);
-        juce::String svgStr(svg);
-        juce::Colour col = OpenWavLookAndFeel::textPrimary.withAlpha(enabled ? 0.95f : 0.35f);
-        svgStr = svgStr.replace("currentColor", "#" + col.toDisplayString(false));
-        if (auto xml = juce::XmlDocument::parse(svgStr))
-        {
-            if (auto drawable = juce::Drawable::createFromSVG(*xml))
-            {
-                juce::Graphics g(img);
-                drawable->drawWithin(g, juce::Rectangle<float>(1.0f, 1.0f, 14.0f, 14.0f),
-                                     juce::RectanglePlacement::centred, 1.0f);
-            }
-        }
-        return img;
-    };
-
-    static constexpr const char* kUndoSvg =
-        "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><polyline points=\"9 14 4 9 9 4\"/><path d=\"M20 20v-7a4 4 0 0 0-4-4H4\"/></svg>";
-    static constexpr const char* kRedoSvg =
-        "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><polyline points=\"15 14 20 9 15 4\"/><path d=\"M4 20v-7a4 4 0 0 1 4-4h12\"/></svg>";
-    static constexpr const char* kRevertSvg =
-        "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\"/><path d=\"M3 3v5h5\"/></svg>";
-    static constexpr const char* kSaveSvg =
-        "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z\"/><polyline points=\"17 21 17 13 7 13 7 21\"/><polyline points=\"7 3 7 8 15 8\"/></svg>";
-    static constexpr const char* kSamplerSvg =
-        "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"2\" y=\"4\" width=\"20\" height=\"16\" rx=\"2\"/><line x1=\"6\" y1=\"4\" x2=\"6\" y2=\"13\"/><line x1=\"10\" y1=\"4\" x2=\"10\" y2=\"13\"/><line x1=\"14\" y1=\"4\" x2=\"14\" y2=\"13\"/><line x1=\"18\" y1=\"4\" x2=\"18\" y2=\"13\"/><line x1=\"2\" y1=\"13\" x2=\"22\" y2=\"13\"/></svg>";
-    static constexpr const char* kExportSvg =
-        "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><polyline points=\"7 10 12 15 17 10\"/><line x1=\"12\" y1=\"15\" x2=\"12\" y2=\"3\"/></svg>";
-
     const bool hasAudio = hasAudioToEdit();
     const bool canUndo = undoButton.isEnabled();
     const bool canRedo = redoButton.isEnabled();
@@ -4558,14 +4467,14 @@ void EditComponent::showFileMenu()
 #endif
 
     juce::PopupMenu menu;
-    menu.addItem(1, undoLabel, canUndo, false, makeIcon(kUndoSvg, canUndo));
-    menu.addItem(2, redoLabel, canRedo, false, makeIcon(kRedoSvg, canRedo));
+    menu.addItem(1, undoLabel, canUndo);
+    menu.addItem(2, redoLabel, canRedo);
     menu.addSeparator();
-    menu.addItem(3, "Revert to Original", canRevert, false, makeIcon(kRevertSvg, canRevert));
+    menu.addItem(3, TRANS("Revert to Original"), canRevert);
     menu.addSeparator();
-    menu.addItem(4, "Save to Library", hasAudio, false, makeIcon(kSaveSvg, hasAudio));
-    menu.addItem(5, "Send to Sample Map", hasAudio, false, makeIcon(kSamplerSvg, hasAudio));
-    menu.addItem(6, "Export Edited Audio...", hasAudio, false, makeIcon(kExportSvg, hasAudio));
+    menu.addItem(4, TRANS("Save to Library"), hasAudio);
+    menu.addItem(5, TRANS("Send to Sample Map"), hasAudio);
+    menu.addItem(6, TRANS("Export Edited Audio..."), hasAudio);
 
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&fileMenuButton),
         [this](int result)
@@ -4578,6 +4487,148 @@ void EditComponent::showFileMenu()
                 case 4: saveEditedCopyToLibrary(); break;
                 case 5: sendEditedToSampleMap(); break;
                 case 6: exportEdited(); break;
+                default: break;
+            }
+        });
+}
+
+void EditComponent::showSelectMenu()
+{
+    const bool hasAudio = hasAudioToEdit();
+    juce::PopupMenu menu;
+    menu.addItem(1, TRANS("Select All"), hasAudio);
+    menu.addItem(2, TRANS("Deselect All"), hasAudio);
+    menu.addSeparator();
+    menu.addItem(3, TRANS("Crop to Selection"), hasAudio);
+    menu.addItem(4, TRANS("Reset Selection"), hasAudio);
+    menu.addSeparator();
+    menu.addItem(5, TRANS("Snap to Zero-Crossing"), hasAudio, snapToZeroCrossing);
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&selectMenuButton),
+        [this](int result)
+        {
+            switch (result)
+            {
+                case 1: selectAllButton.triggerClick(); break;
+                case 2: deselectAllButton.triggerClick(); break;
+                case 3: cropButton.triggerClick(); break;
+                case 4: resetSelectionButton.triggerClick(); break;
+                case 5: snapZeroCrossingButton.triggerClick(); break;
+                default: break;
+            }
+        });
+}
+
+void EditComponent::showProcessMenu()
+{
+    const bool hasAudio = hasAudioToEdit();
+    juce::PopupMenu menu;
+    menu.addItem(1, TRANS("Silence Selection"), hasAudio);
+    menu.addItem(2, TRANS("Reverse Selection"), hasAudio);
+    menu.addItem(3, TRANS("Normalize Peak (0 dB)"), hasAudio);
+    menu.addSeparator();
+    menu.addItem(4, TRANS("Gain +3 dB"), hasAudio);
+    menu.addItem(5, TRANS("Gain -3 dB"), hasAudio);
+    menu.addSeparator();
+    menu.addItem(6, TRANS("Auto-Trim Silence"), hasAudio);
+    menu.addItem(7, TRANS("Bake Fades into Audio"), hasAudio);
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&processMenuButton),
+        [this](int result)
+        {
+            switch (result)
+            {
+                case 1: silenceButton.triggerClick(); break;
+                case 2: reverseButton.triggerClick(); break;
+                case 3: normalizeButton.triggerClick(); break;
+                case 4: gainBoostButton.triggerClick(); break;
+                case 5: gainCutButton.triggerClick(); break;
+                case 6: autoTrimButton.triggerClick(); break;
+                case 7: bakeFadesButton.triggerClick(); break;
+                default: break;
+            }
+        });
+}
+
+void EditComponent::showLoopMenu()
+{
+    const bool hasAudio = hasAudioToEdit();
+    juce::PopupMenu menu;
+    menu.addItem(1, TRANS("Loop to Selection"), hasAudio);
+    menu.addItem(2, TRANS("Snap Loop to Zero-Crossings"), hasAudio);
+    menu.addSeparator();
+    menu.addItem(3, TRANS("Preview Loop Seam"), hasAudio);
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&loopMenuButton),
+        [this](int result)
+        {
+            switch (result)
+            {
+                case 1: loopToSelectionButton.triggerClick(); break;
+                case 2: snapLoopZeroButton.triggerClick(); break;
+                case 3: previewLoopSeam(); break;
+                default: break;
+            }
+        });
+}
+
+void EditComponent::showSpectralShapeMenu()
+{
+    juce::PopupMenu menu;
+    menu.addItem(1, TRANS("Box Select"), true, currentSpectralShape == SpectralSelectionShape::Box);
+    menu.addItem(2, TRANS("Time Select"), true, currentSpectralShape == SpectralSelectionShape::Time);
+    menu.addItem(3, TRANS("Frequency Select"), true, currentSpectralShape == SpectralSelectionShape::Frequency);
+    menu.addItem(4, TRANS("Lasso Select"), true, currentSpectralShape == SpectralSelectionShape::Lasso);
+    menu.addItem(5, TRANS("Ellipse Select"), true, currentSpectralShape == SpectralSelectionShape::Ellipse);
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&spectralShapeMenuButton),
+        [this](int result)
+        {
+            switch (result)
+            {
+                case 1: spectralBoxSelectBtn.triggerClick(); break;
+                case 2: spectralTimeSelectBtn.triggerClick(); break;
+                case 3: spectralFreqSelectBtn.triggerClick(); break;
+                case 4: spectralLassoSelectBtn.triggerClick(); break;
+                case 5: spectralEllipseSelectBtn.triggerClick(); break;
+                default: break;
+            }
+        });
+}
+
+void EditComponent::showSpectralToolsMenu()
+{
+    const bool hasAudio = hasAudioToEdit();
+    const bool isStereo = hasAudio && audioEngine.getNumChannels() >= 2;
+    juce::PopupMenu menu;
+    menu.addItem(1, TRANS("Heal / Inpaint"), hasAudio);
+    menu.addItem(2, TRANS("De-Harmonic (De-Hum)"), hasAudio);
+    menu.addItem(3, TRANS("Denoise"), hasAudio);
+    menu.addItem(4, TRANS("Stereo Spread"), isStereo);
+    menu.addItem(5, TRANS("Warmth / Saturation"), hasAudio);
+    menu.addSeparator();
+    menu.addItem(6, TRANS("Remove Selection"), hasAudio);
+    menu.addItem(7, TRANS("Boost (+6 dB)"), hasAudio);
+    menu.addItem(8, TRANS("Attenuate (-6 dB)"), hasAudio);
+    menu.addItem(9, TRANS("Isolate Selection"), hasAudio);
+    menu.addSeparator();
+    menu.addItem(10, TRANS("Bake Fades into Audio"), hasAudio);
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&spectralToolsMenuButton),
+        [this](int result)
+        {
+            switch (result)
+            {
+                case 1: repairSpectralButton.triggerClick(); break;
+                case 2: deHarmonicButton.triggerClick(); break;
+                case 3: denoiseSpectralButton.triggerClick(); break;
+                case 4: widenSpectralButton.triggerClick(); break;
+                case 5: warmthSpectralButton.triggerClick(); break;
+                case 6: removeSpectralElementButton.triggerClick(); break;
+                case 7: boostSpectralButton.triggerClick(); break;
+                case 8: attenuateSpectralButton.triggerClick(); break;
+                case 9: isolateSpectralButton.triggerClick(); break;
+                case 10: bakeFadesButton.triggerClick(); break;
                 default: break;
             }
         });

@@ -112,6 +112,8 @@ public:
     void setPrimaryColourHex(const juce::String& hex);
     float getUiScale() const;
     void setUiScale(float scale);
+    juce::String getLanguageCode() const;
+    void setLanguageCode(const juce::String& code);
 
 private:
     void timerCallback() override;
@@ -128,6 +130,7 @@ private:
     bool darkThemeActive = true;
     juce::String primaryColourHex;
     float uiScale = 1.0f;
+    juce::String languageCode { "en" };
     juce::ListenerList<TagDatabaseListener> listeners;
     std::shared_ptr<std::atomic<bool>> aliveToken = std::make_shared<std::atomic<bool>>(true);
 };

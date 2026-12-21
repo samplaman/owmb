@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "Utils/LocalizationManager.h"
 #include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
 #if __has_include(<BinaryData.h>)
 #include <BinaryData.h>
@@ -67,6 +68,8 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
       OpenWavLookAndFeel::setPrimaryColour(c);
   }
   OpenWavLookAndFeel::setDarkTheme(true);
+  LocalizationManager::instance().setLanguage(
+      audioProcessor.getDatabaseManager().getLanguageCode());
   lookAndFeel.updateColors();
 
   setLookAndFeel(&lookAndFeel);
@@ -1320,15 +1323,29 @@ void OpenWavAudioProcessorEditor::settingsRequested() {
   scaleSubMenu.addItem(46, "175%", true, curPercent == 175);
   scaleSubMenu.addItem(47, "200% (Maximum)", true, curPercent == 200);
 
-  menu.addSubMenu("Text & UI Scaling", scaleSubMenu);
+  menu.addSubMenu(TRANS("Text & UI Scaling"), scaleSubMenu);
+
+  // Language submenu (English default + built-in + custom community packs)
+  const auto availableLanguages = LocalizationManager::instance().getAvailableLanguages();
+  const juce::String curLang = audioProcessor.getDatabaseManager().getLanguageCode();
+  juce::PopupMenu langMenu;
+  for (int i = 0; i < static_cast<int>(availableLanguages.size()); ++i)
+  {
+    const auto& entry = availableLanguages[static_cast<size_t>(i)];
+    langMenu.addItem(3000 + i, entry.displayName, true, curLang == entry.code);
+  }
+  langMenu.addSeparator();
+  langMenu.addItem(3500, TRANS("Export Translation Template..."));
+  langMenu.addItem(3501, TRANS("Open Languages Folder"));
+  menu.addSubMenu(TRANS("Language"), langMenu);
 
   menu.addSeparator();
-  menu.addItem(22, "Quick Command Palette... (Cmd/Ctrl+K)");
-  menu.addItem(21, "Keyboard Shortcuts...");
+  menu.addItem(22, TRANS("Quick Command Palette... (Cmd/Ctrl+K)"));
+  menu.addItem(21, TRANS("Keyboard Shortcuts..."));
   menu.addSeparator();
-  menu.addItem(20, "Phone Field Recorder Sync (LAN)...");
+  menu.addItem(20, TRANS("LocalSend..."));
   menu.addSeparator();
-  menu.addItem(3, "Audio / MIDI Device Settings...");
+  menu.addItem(3, TRANS("Audio / MIDI Device Settings..."));
 
   const auto midiInputs = juce::MidiInput::getAvailableDevices();
   const auto midiOutputs = juce::MidiOutput::getAvailableDevices();
@@ -1344,7 +1361,7 @@ void OpenWavAudioProcessorEditor::settingsRequested() {
             midiInMenu.addItem(1000 + i, midiInputs[i].name, true, enabled);
           }
         }
-        menu.addSubMenu("MIDI Input Devices", midiInMenu);
+        menu.addSubMenu(TRANS("MIDI Input Devices"), midiInMenu);
 
         juce::PopupMenu midiOutMenu;
         const auto currentOutId = audioProcessor.getMidiOutputDeviceId();
@@ -1352,15 +1369,15 @@ void OpenWavAudioProcessorEditor::settingsRequested() {
         for (int i = 0; i < midiOutputs.size(); ++i) {
           midiOutMenu.addItem(2001 + i, midiOutputs[i].name, true, currentOutId == midiOutputs[i].identifier);
         }
-        menu.addSubMenu("MIDI Output Device", midiOutMenu);
+        menu.addSubMenu(TRANS("MIDI Output Device"), midiOutMenu);
       }
     }
   }
 
   menu.addSeparator();
-  menu.addItem(4, "Reset All Library Data...");
+  menu.addItem(4, TRANS("Reset All Library Data..."));
   menu.addSeparator();
-  menu.addItem(5, "About OWMB...");
+  menu.addItem(5, TRANS("About OWMB..."));
 
   menu.showMenuAsync(
       juce::PopupMenu::Options()
@@ -1537,6 +1554,26 @@ void OpenWavAudioProcessorEditor::settingsRequested() {
     } else if (result == 5) // About OWMB...
     {
       aboutDialog.showDialog();
+    } else if (result == 3500) // Export Translation Template...
+    {
+      auto outFile = LocalizationManager::exportEnglishTemplate();
+      ToastOverlay::show("Exported template: " + outFile.getFileName());
+      outFile.revealToUser();
+    } else if (result == 3501) // Open Languages Folder
+    {
+      LocalizationManager::getLanguagesDirectory().revealToUser();
+    } else if (result >= 3000 && result < 3500) // Select Language
+    {
+      const auto langs = LocalizationManager::instance().getAvailableLanguages();
+      const int idx = result - 3000;
+      if (idx >= 0 && idx < static_cast<int>(langs.size()))
+      {
+        const auto& chosen = langs[static_cast<size_t>(idx)];
+        audioProcessor.getDatabaseManager().setLanguageCode(chosen.code);
+        LocalizationManager::instance().setLanguage(chosen.code);
+        ToastOverlay::show("Language: " + chosen.displayName + " (restart for all views)");
+        repaint();
+      }
     }
   });
 }

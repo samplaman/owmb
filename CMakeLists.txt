@@ -288,6 +288,10 @@ target_sources(OpenWav PRIVATE
     Source/UI/ToastOverlay.h
     Source/Network/MobileSyncManager.h
     Source/Network/MobileSyncManager.cpp
+    Source/Network/LocalSendManager.h
+    Source/Network/LocalSendManager.cpp
+    Source/Utils/LocalizationManager.h
+    Source/Utils/LocalizationManager.cpp
     Source/UI/StudioIcons.h
     Source/UI/ShortcutManager.h
     Source/UI/ShortcutManager.cpp
@@ -338,7 +342,13 @@ if (tinysoundfont_SOURCE_DIR)
     target_compile_definitions(OpenWav PRIVATE OWMB_HAS_TSF=1)
 endif()
 if (signalsmith_dsp_SOURCE_DIR)
-    target_include_directories(OpenWav PRIVATE "${signalsmith_dsp_SOURCE_DIR}")
+    # Place headers under a namespaced subdirectory so Signalsmith's windows.h
+    # never shadows the Win32 SDK <windows.h> header on case-insensitive filesystems.
+    set(OWMB_SIGNALSMITH_INCLUDE_ROOT "${CMAKE_CURRENT_BINARY_DIR}/owmb_deps")
+    file(COPY "${signalsmith_dsp_SOURCE_DIR}/"
+         DESTINATION "${OWMB_SIGNALSMITH_INCLUDE_ROOT}/signalsmith-dsp"
+         FILES_MATCHING PATTERN "*.h")
+    target_include_directories(OpenWav PRIVATE "${OWMB_SIGNALSMITH_INCLUDE_ROOT}")
     target_compile_definitions(OpenWav PRIVATE OWMB_HAS_SIGNALSMITH_DSP=1)
 endif()
 if (TARGET sfizz::sfizz)

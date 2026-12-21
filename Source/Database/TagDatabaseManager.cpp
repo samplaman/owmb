@@ -2164,6 +2164,12 @@ void TagDatabaseManager::loadFromFile()
 
     if (obj->hasProperty("isDarkMode"))
         darkThemeActive = static_cast<bool>(obj->getProperty("isDarkMode"));
+    if (obj->hasProperty("languageCode"))
+    {
+        const auto savedLang = obj->getProperty("languageCode").toString().trim();
+        if (savedLang.isNotEmpty())
+            languageCode = savedLang;
+    }
 
     if (obj->hasProperty("primaryColourHex"))
         primaryColourHex = obj->getProperty("primaryColourHex").toString();
@@ -2202,6 +2208,7 @@ void TagDatabaseManager::saveToFile()
         rootObj->setProperty("pixeldrainApiKey", pixeldrainApiKey);
         rootObj->setProperty("downloadFolder", downloadFolder);
         rootObj->setProperty("isDarkMode", darkThemeActive);
+        rootObj->setProperty("languageCode", languageCode);
         rootObj->setProperty("primaryColourHex", primaryColourHex);
         rootObj->setProperty("uiScale", static_cast<double>(uiScale));
         dbFile = getDatabaseFile();
@@ -2449,6 +2456,21 @@ void TagDatabaseManager::setDarkMode(bool /*useDark*/)
     {
         const juce::ScopedLock sl(lock);
         darkThemeActive = true;
+    }
+    saveToFile();
+}
+
+juce::String TagDatabaseManager::getLanguageCode() const
+{
+    const juce::ScopedLock sl(lock);
+    return languageCode;
+}
+
+void TagDatabaseManager::setLanguageCode(const juce::String& code)
+{
+    {
+        const juce::ScopedLock sl(lock);
+        languageCode = code.trim().isEmpty() ? juce::String("en") : code.trim();
     }
     saveToFile();
 }
