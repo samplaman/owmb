@@ -4276,6 +4276,362 @@ bool AudioEngine::denoiseSpectralRegion(double startRatio, double endRatio, floa
     return true;
 }
 
+bool AudioEngine::deClickSpectralRegion(double startRatio, double endRatio, float /*minFreqHz*/, float /*maxFreqHz*/, float sensitivity)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() < 64)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 16, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    const float sens = juce::jlimit(0.1f, 1.0f, sensitivity);
+    const float threshMult = 8.0f - 5.0f * sens; // 7.5 down to 3.0
+
+    int repairedCount = 0;
+    for (int ch = 0; ch < loadedVoice->buffer.getNumChannels(); ++ch)
+    {
+        float* data = loadedVoice->buffer.getWritePointer(ch, startIdx);
+        // Compute local energy threshold using a rolling absolute-derivative estimate
+        double sumAbsDiff = 0.0;
+        for (int i = 1; i < len; ++i)
+            sumAbsDiff += std::abs(data[i] - data[i - 1]);
+        const float avgDiff = static_cast<float>(sumAbsDiff / std::max(1, len - 1));
+        const float spikeThresh = std::max(0.08f, avgDiff * threshMult);
+
+        int i = 2;
+        while (i < len - 3)
+        {
+            const float d1 = std::abs(data[i] - data[i - 1]);
+            const float d2 = std::abs(data[i + 1] - data[i]);
+            if (d1 > spikeThresh && d2 > spikeThresh * 0.6f)
+            {
+                const int clickStart = std::max(0, i - 1);
+                int clickEnd = std::min(len - 1, i + 2);
+                while (clickEnd < len - 2 && clickEnd - clickStart < 24 &&
+                       std::abs(data[clickEnd] - data[clickEnd - 1]) > spikeThresh * 0.7f)
+                    ++clickEnd;
+
+                // Smooth linear/Hermite bridge across the detected click
+                const float y0 = data[clickStart];
+                const float y1 = data[clickEnd];
+                const int span = clickEnd - clickStart;
+                for (int k = 1; k < span; ++k)
+                {
+                    const float t = static_cast<float>(k) / static_cast<float>(span);
+                    data[clickStart + k] = y0 + (y1 - y0) * t;
+                }
+                ++repairedCount;
+                i = clickEnd + 1;
+            }
+            else
+            {
+                ++i;
+            }
+        }
+    }
+
+    if (repairedCount > 0)
+    {
+        rebuildWaveformPeaks();
+        replaceEditedSampleInMemory();
+    }
+    return true;
+}
+
+bool AudioEngine::deClipSpectralRegion(double startRatio, double endRatio, float threshold)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() < 32)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 16, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    const float thresh = juce::jlimit(0.5f, 0.999f, threshold);
+
+    bool anyChanged = false;
+    for (int ch = 0; ch < loadedVoice->buffer.getNumChannels(); ++ch)
+    {
+        float* data = loadedVoice->buffer.getWritePointer(ch, startIdx);
+        int i = 2;
+        while (i < len - 3)
+        {
+            if (std::abs(data[i]) >= thresh)
+            {
+                const int cStart = std::max(1, i - 1);
+                int cEnd = i;
+                while (cEnd < len - 2 && cEnd - cStart < 64 && std::abs(data[cEnd]) >= thresh)
+                    ++cEnd;
+
+                // Estimate entry and exit slopes to reconstruct a rounded peak crest
+                const float y0 = data[cStart];
+                const float y1 = data[cEnd];
+                const float m0 = (data[cStart] - data[cStart - 1]);
+                const float m1 = (data[cEnd + 1] - data[cEnd]);
+                const float span = static_cast<float>(cEnd - cStart);
+                if (span >= 1.0f)
+                {
+                    for (int k = 1; k < cEnd - cStart; ++k)
+                    {
+                        const float t = static_cast<float>(k) / span;
+                        const float t2 = t * t;
+                        const float t3 = t2 * t;
+                        const float h00 = 2.0f * t3 - 3.0f * t2 + 1.0f;
+                        const float h10 = t3 - 2.0f * t2 + t;
+                        const float h01 = -2.0f * t3 + 3.0f * t2;
+                        const float h11 = t3 - t2;
+                        const float val = h00 * y0 + h10 * (m0 * span * 0.5f) + h01 * y1 + h11 * (m1 * span * 0.5f);
+                        data[cStart + k] = juce::jlimit(-1.0f, 1.0f, val);
+                    }
+                    anyChanged = true;
+                }
+                i = cEnd + 1;
+            }
+            else
+            {
+                ++i;
+            }
+        }
+    }
+
+    if (anyChanged)
+    {
+        rebuildWaveformPeaks();
+        replaceEditedSampleInMemory();
+    }
+    return true;
+}
+
+bool AudioEngine::dePlosiveSpectralRegion(double startRatio, double endRatio, float cutoffHz, float reductionDb)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() < 64)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 32, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    const double sr = (loadedVoice->bufferSampleRate > 0.0) ? loadedVoice->bufferSampleRate : 44100.0;
+    const float atten = juce::Decibels::decibelsToGain(-std::abs(reductionDb));
+
+#if defined(OWMB_HAS_SIGNALSMITH_DSP)
+    applySignalsmithStftBandMask(loadedVoice->buffer, startIdx, len, sr, 20.0f, cutoffHz, atten, 1.0f);
+#else
+    const float alpha = static_cast<float>(std::exp(-2.0 * juce::MathConstants<double>::pi * cutoffHz / sr));
+    for (int ch = 0; ch < loadedVoice->buffer.getNumChannels(); ++ch)
+    {
+        float* data = loadedVoice->buffer.getWritePointer(ch, startIdx);
+        float lp = 0.0f;
+        for (int i = 0; i < len; ++i)
+        {
+            const float x = data[i];
+            lp = (1.0f - alpha) * x + alpha * lp;
+            const float hp = x - lp;
+            data[i] = hp + lp * atten;
+        }
+    }
+#endif
+
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::deEssSpectralRegion(double startRatio, double endRatio, float minFreqHz, float maxFreqHz, float reductionDb)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() < 64)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 32, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    const double sr = (loadedVoice->bufferSampleRate > 0.0) ? loadedVoice->bufferSampleRate : 44100.0;
+    const float minGain = juce::Decibels::decibelsToGain(-std::abs(reductionDb));
+
+    const float centerFreq = std::sqrt(std::max(1000.0f, minFreqHz) * std::min(static_cast<float>(sr * 0.48), maxFreqHz));
+    const float bandwidth = std::max(500.0f, maxFreqHz - minFreqHz);
+    const float q = std::max(0.4f, centerFreq / bandwidth);
+    const float envAtk = static_cast<float>(std::exp(-1.0 / (0.002 * sr)));
+    const float envRel = static_cast<float>(std::exp(-1.0 / (0.035 * sr)));
+    const float sibThresh = 0.06f;
+
+    for (int ch = 0; ch < loadedVoice->buffer.getNumChannels(); ++ch)
+    {
+        auto bpCoeffs = juce::dsp::IIR::Coefficients<float>::makeBandPass(sr, centerFreq, q);
+        juce::dsp::IIR::Filter<float> bp;
+        bp.coefficients = bpCoeffs;
+        bp.reset();
+
+        float* data = loadedVoice->buffer.getWritePointer(ch, startIdx);
+        float env = 0.0f;
+        for (int i = 0; i < len; ++i)
+        {
+            const float x = data[i];
+            const float sib = bp.processSample(x);
+            const float mag = std::abs(sib);
+            env = (mag > env) ? (envAtk * env + (1.0f - envAtk) * mag)
+                              : (envRel * env + (1.0f - envRel) * mag);
+            const float excess = (env > sibThresh) ? juce::jlimit(0.0f, 1.0f, (env - sibThresh) / (sibThresh * 2.0f)) : 0.0f;
+            const float g = 1.0f - excess * (1.0f - minGain);
+            data[i] = (x - sib) + sib * g;
+        }
+    }
+
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::learnSpectralNoiseProfile(double startRatio, double endRatio)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() < 64)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 64, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    const int numCh = loadedVoice->buffer.getNumChannels();
+
+    constexpr int fftOrder = 10; // 1024-pt FFT
+    constexpr int fftSize = 1 << fftOrder;
+    constexpr int numBins = fftSize / 2 + 1;
+    juce::dsp::FFT fft(fftOrder);
+    juce::dsp::WindowingFunction<float> window(fftSize, juce::dsp::WindowingFunction<float>::hann);
+
+    learnedNoiseProfile.assign(numBins, 0.0f);
+    learnedNoiseFftSize = fftSize;
+    std::vector<float> fftBuf(fftSize * 2, 0.0f);
+    int frames = 0;
+
+    for (int pos = 0; pos + fftSize <= std::max(len, fftSize); pos += fftSize / 2)
+    {
+        std::fill(fftBuf.begin(), fftBuf.end(), 0.0f);
+        for (int i = 0; i < fftSize && (pos + i) < len; ++i)
+        {
+            float s = 0.0f;
+            for (int ch = 0; ch < numCh; ++ch)
+                s += loadedVoice->buffer.getSample(ch, startIdx + pos + i);
+            fftBuf[static_cast<size_t>(i)] = s / static_cast<float>(numCh);
+        }
+        window.multiplyWithWindowingTable(fftBuf.data(), fftSize);
+        fft.performFrequencyOnlyForwardTransform(fftBuf.data());
+        for (int b = 0; b < numBins; ++b)
+            learnedNoiseProfile[static_cast<size_t>(b)] += fftBuf[static_cast<size_t>(b)];
+        ++frames;
+        if (pos + fftSize >= len)
+            break;
+    }
+
+    if (frames <= 0)
+    {
+        learnedNoiseProfile.clear();
+        return false;
+    }
+
+    for (float& v : learnedNoiseProfile)
+        v /= static_cast<float>(frames);
+    return true;
+}
+
+bool AudioEngine::hasLearnedNoiseProfile() const
+{
+    const juce::ScopedLock sl(uiDataLock);
+    return !learnedNoiseProfile.empty();
+}
+
+bool AudioEngine::applyLearnedNoiseReduction(double startRatio, double endRatio, float reductionDb)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() < 64 || learnedNoiseProfile.empty())
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 64, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    const int numCh = loadedVoice->buffer.getNumChannels();
+
+    constexpr int fftOrder = 10;
+    constexpr int fftSize = 1 << fftOrder;
+    constexpr int hop = fftSize / 4; // 75% overlap-add for clean reconstruction
+    constexpr int numBins = fftSize / 2 + 1;
+    if (static_cast<int>(learnedNoiseProfile.size()) != numBins)
+        return false;
+
+    juce::dsp::FFT fft(fftOrder);
+    juce::dsp::WindowingFunction<float> window(fftSize, juce::dsp::WindowingFunction<float>::hann);
+    const float floorGain = juce::Decibels::decibelsToGain(-std::abs(reductionDb));
+    constexpr float overSub = 1.6f;
+
+    std::vector<float> fftBuf(fftSize * 2, 0.0f);
+    std::vector<float> outAccum(static_cast<size_t>(len), 0.0f);
+    std::vector<float> winAccum(static_cast<size_t>(len), 0.0f);
+    std::vector<float> winWeights(fftSize, 1.0f);
+    window.multiplyWithWindowingTable(winWeights.data(), fftSize);
+
+    for (int ch = 0; ch < numCh; ++ch)
+    {
+        const float* src = loadedVoice->buffer.getReadPointer(ch, startIdx);
+        std::fill(outAccum.begin(), outAccum.end(), 0.0f);
+        std::fill(winAccum.begin(), winAccum.end(), 0.0f);
+
+        for (int pos = 0; pos < len; pos += hop)
+        {
+            std::fill(fftBuf.begin(), fftBuf.end(), 0.0f);
+            const int avail = std::min(fftSize, len - pos);
+            for (int i = 0; i < avail; ++i)
+                fftBuf[static_cast<size_t>(i)] = src[pos + i] * winWeights[static_cast<size_t>(i)];
+
+            fft.performRealOnlyForwardTransform(fftBuf.data(), true);
+
+            for (int b = 0; b < numBins; ++b)
+            {
+                const float re = fftBuf[static_cast<size_t>(b * 2)];
+                const float im = fftBuf[static_cast<size_t>(b * 2 + 1)];
+                const float mag = std::sqrt(re * re + im * im);
+                const float noise = learnedNoiseProfile[static_cast<size_t>(b)] * overSub;
+                const float gain = (mag > 1.0e-6f)
+                                       ? juce::jlimit(floorGain, 1.0f, (mag - noise) / mag)
+                                       : floorGain;
+                fftBuf[static_cast<size_t>(b * 2)] = re * gain;
+                fftBuf[static_cast<size_t>(b * 2 + 1)] = im * gain;
+            }
+
+            fft.performRealOnlyInverseTransform(fftBuf.data());
+            for (int i = 0; i < avail; ++i)
+            {
+                outAccum[static_cast<size_t>(pos + i)] += fftBuf[static_cast<size_t>(i)] * winWeights[static_cast<size_t>(i)];
+                winAccum[static_cast<size_t>(pos + i)] += winWeights[static_cast<size_t>(i)] * winWeights[static_cast<size_t>(i)];
+            }
+        }
+
+        float* dst = loadedVoice->buffer.getWritePointer(ch, startIdx);
+        for (int i = 0; i < len; ++i)
+        {
+            const float norm = winAccum[static_cast<size_t>(i)];
+            if (norm > 1.0e-5f)
+                dst[i] = juce::jlimit(-1.0f, 1.0f, outAccum[static_cast<size_t>(i)] / norm);
+        }
+    }
+
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::spectralDeBleedRegion(double startRatio, double endRatio, float minFreqHz, float maxFreqHz, float reductionDb)
+{
+    return denoiseSpectralRegion(startRatio, endRatio, minFreqHz, maxFreqHz, reductionDb);
+}
+
 bool AudioEngine::timeStretchAndPitchShift(double stretchRatio, float semitones)
 {
 #if defined(OWMB_HAS_SIGNALSMITH_STRETCH)
@@ -4902,6 +5258,545 @@ bool AudioEngine::monoSumSelection(double startRatio, double endRatio)
         float mid = 0.5f * (left[i] + right[i]);
         left[i] = mid;
         right[i] = mid;
+    }
+
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::swapStereoChannelsSelection(double startRatio, double endRatio)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() == 0 || loadedVoice->buffer.getNumChannels() < 2)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    if (len <= 0) return false;
+
+    float* left = loadedVoice->buffer.getWritePointer(0, startIdx);
+    float* right = loadedVoice->buffer.getWritePointer(1, startIdx);
+    for (int i = 0; i < len; ++i)
+        std::swap(left[i], right[i]);
+
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::invertChannelPhaseSelection(double startRatio, double endRatio, int channelIndex)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() == 0)
+        return false;
+    if (channelIndex < 0 || channelIndex >= loadedVoice->buffer.getNumChannels())
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    if (len <= 0) return false;
+
+    float* data = loadedVoice->buffer.getWritePointer(channelIndex, startIdx);
+    for (int i = 0; i < len; ++i)
+        data[i] = -data[i];
+
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::adjustStereoWidthSelection(double startRatio, double endRatio, float widthFactor)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() == 0 || loadedVoice->buffer.getNumChannels() < 2)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    if (len <= 0) return false;
+
+    const float w = juce::jlimit(0.0f, 3.0f, widthFactor);
+    float* left = loadedVoice->buffer.getWritePointer(0, startIdx);
+    float* right = loadedVoice->buffer.getWritePointer(1, startIdx);
+    for (int i = 0; i < len; ++i)
+    {
+        const float mid = 0.5f * (left[i] + right[i]);
+        const float side = 0.5f * (left[i] - right[i]) * w;
+        left[i] = juce::jlimit(-1.0f, 1.0f, mid + side);
+        right[i] = juce::jlimit(-1.0f, 1.0f, mid - side);
+    }
+
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::softClipSelection(double startRatio, double endRatio, float driveDb)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() == 0)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    if (len <= 0) return false;
+
+    const float drive = juce::Decibels::decibelsToGain(juce::jlimit(0.5f, 24.0f, driveDb));
+    const float norm = 1.0f / std::max(0.001f, std::tanh(drive));
+
+    for (int ch = 0; ch < loadedVoice->buffer.getNumChannels(); ++ch)
+    {
+        float* data = loadedVoice->buffer.getWritePointer(ch, startIdx);
+        for (int i = 0; i < len; ++i)
+            data[i] = std::tanh(data[i] * drive) * norm;
+    }
+
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::hardLimitSelection(double startRatio, double endRatio, float ceilingDb)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() == 0)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    if (len <= 0) return false;
+
+    const float ceiling = juce::Decibels::decibelsToGain(juce::jlimit(-24.0f, 0.0f, ceilingDb));
+    for (int ch = 0; ch < loadedVoice->buffer.getNumChannels(); ++ch)
+    {
+        float* data = loadedVoice->buffer.getWritePointer(ch, startIdx);
+        for (int i = 0; i < len; ++i)
+            data[i] = juce::jlimit(-ceiling, ceiling, data[i]);
+    }
+
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::tiltEqSelection(double startRatio, double endRatio, float tiltDb)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() == 0)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    if (len <= 0) return false;
+
+    const double sr = (loadedVoice->bufferSampleRate > 0.0) ? loadedVoice->bufferSampleRate : 44100.0;
+    const float highGain = juce::Decibels::decibelsToGain(juce::jlimit(-12.0f, 12.0f, tiltDb));
+    const float lowGain = juce::Decibels::decibelsToGain(juce::jlimit(-12.0f, 12.0f, -tiltDb));
+    const float alpha = static_cast<float>(std::exp(-2.0 * juce::MathConstants<double>::pi * 1000.0 / sr));
+
+    for (int ch = 0; ch < loadedVoice->buffer.getNumChannels(); ++ch)
+    {
+        float* data = loadedVoice->buffer.getWritePointer(ch, startIdx);
+        float lp = 0.0f;
+        for (int i = 0; i < len; ++i)
+        {
+            const float x = data[i];
+            lp = (1.0f - alpha) * x + alpha * lp;
+            const float hp = x - lp;
+            data[i] = juce::jlimit(-1.0f, 1.0f, lp * lowGain + hp * highGain);
+        }
+    }
+
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::bitcrushSelection(double startRatio, double endRatio, int bits, int downsample)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() == 0)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    if (len <= 0) return false;
+
+    const int effBits = juce::jlimit(4, 16, bits);
+    const int effHold = juce::jlimit(1, 16, downsample);
+    const float levels = static_cast<float>(1 << (effBits - 1));
+
+    for (int ch = 0; ch < loadedVoice->buffer.getNumChannels(); ++ch)
+    {
+        float* data = loadedVoice->buffer.getWritePointer(ch, startIdx);
+        float held = 0.0f;
+        for (int i = 0; i < len; ++i)
+        {
+            if ((i % effHold) == 0)
+                held = std::round(data[i] * levels) / levels;
+            data[i] = juce::jlimit(-1.0f, 1.0f, held);
+        }
+    }
+
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::deClickEdgesSelection(double startRatio, double endRatio, double fadeMs)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() == 0)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    if (len < 4) return false;
+
+    const double sr = (loadedVoice->bufferSampleRate > 0.0) ? loadedVoice->bufferSampleRate : 44100.0;
+    const int fadeSamples = juce::jlimit(1, len / 2, static_cast<int>(std::llround((fadeMs / 1000.0) * sr)));
+
+    for (int ch = 0; ch < loadedVoice->buffer.getNumChannels(); ++ch)
+    {
+        float* data = loadedVoice->buffer.getWritePointer(ch, startIdx);
+        for (int i = 0; i < fadeSamples; ++i)
+        {
+            const float phase = static_cast<float>(i) / static_cast<float>(fadeSamples);
+            const float env = 0.5f * (1.0f - std::cos(phase * juce::MathConstants<float>::pi));
+            data[i] *= env;
+            data[len - 1 - i] *= env;
+        }
+    }
+
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::copySelectionToClipboard(double startRatio, double endRatio)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() == 0)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    if (len <= 0) return false;
+
+    const int numCh = loadedVoice->buffer.getNumChannels();
+    editClipboardBuffer.setSize(numCh, len);
+    for (int ch = 0; ch < numCh; ++ch)
+        editClipboardBuffer.copyFrom(ch, 0, loadedVoice->buffer, ch, startIdx, len);
+    editClipboardSampleRate = (loadedVoice->bufferSampleRate > 0.0) ? loadedVoice->bufferSampleRate : 44100.0;
+    return true;
+}
+
+bool AudioEngine::hasEditClipboard() const
+{
+    const juce::ScopedLock sl(uiDataLock);
+    return editClipboardBuffer.getNumSamples() > 0;
+}
+
+bool AudioEngine::pasteClipboardAt(double insertRatio, double endRatio, bool replaceSelection)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() == 0 || editClipboardBuffer.getNumSamples() == 0)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int numCh = loadedVoice->buffer.getNumChannels();
+    const int insertIdx = juce::jlimit(0, totalSamples, static_cast<int>(insertRatio * totalSamples));
+    const int cutEndIdx = replaceSelection ? juce::jlimit(insertIdx, totalSamples, static_cast<int>(endRatio * totalSamples)) : insertIdx;
+    const int clipLen = editClipboardBuffer.getNumSamples();
+    const int tailLen = totalSamples - cutEndIdx;
+    const int newTotal = insertIdx + clipLen + tailLen;
+    if (newTotal <= 0) return false;
+
+    juce::AudioBuffer<float> newBuf(numCh, newTotal);
+    newBuf.clear();
+    const int clipCh = editClipboardBuffer.getNumChannels();
+    for (int ch = 0; ch < numCh; ++ch)
+    {
+        if (insertIdx > 0)
+            newBuf.copyFrom(ch, 0, loadedVoice->buffer, ch, 0, insertIdx);
+        newBuf.copyFrom(ch, insertIdx, editClipboardBuffer, std::min(ch, clipCh - 1), 0, clipLen);
+        if (tailLen > 0)
+            newBuf.copyFrom(ch, insertIdx + clipLen, loadedVoice->buffer, ch, cutEndIdx, tailLen);
+    }
+
+    loadedVoice->buffer = std::move(newBuf);
+    stoppedPositionSecs.store(0.0, std::memory_order_relaxed);
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::deleteSelection(double startRatio, double endRatio)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() == 0)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int tailLen = totalSamples - endIdx;
+    const int newTotal = startIdx + tailLen;
+    if (newTotal < 16) return false; // Never delete the entire buffer to zero
+
+    const int numCh = loadedVoice->buffer.getNumChannels();
+    juce::AudioBuffer<float> newBuf(numCh, newTotal);
+    for (int ch = 0; ch < numCh; ++ch)
+    {
+        if (startIdx > 0)
+            newBuf.copyFrom(ch, 0, loadedVoice->buffer, ch, 0, startIdx);
+        if (tailLen > 0)
+            newBuf.copyFrom(ch, startIdx, loadedVoice->buffer, ch, endIdx, tailLen);
+    }
+
+    loadedVoice->buffer = std::move(newBuf);
+    sampleStartRatioAtomic.store(0.0, std::memory_order_relaxed);
+    sampleEndRatioAtomic.store(1.0, std::memory_order_relaxed);
+    stoppedPositionSecs.store(0.0, std::memory_order_relaxed);
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::insertSilenceAt(double insertRatio, double durationSeconds)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() == 0 || durationSeconds <= 0.0)
+        return false;
+
+    const double sr = (loadedVoice->bufferSampleRate > 0.0) ? loadedVoice->bufferSampleRate : 44100.0;
+    const int silenceLen = juce::jlimit(1, static_cast<int>(sr * 30.0), static_cast<int>(std::llround(durationSeconds * sr)));
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int insertIdx = juce::jlimit(0, totalSamples, static_cast<int>(insertRatio * totalSamples));
+    const int tailLen = totalSamples - insertIdx;
+    const int numCh = loadedVoice->buffer.getNumChannels();
+
+    juce::AudioBuffer<float> newBuf(numCh, totalSamples + silenceLen);
+    newBuf.clear();
+    for (int ch = 0; ch < numCh; ++ch)
+    {
+        if (insertIdx > 0)
+            newBuf.copyFrom(ch, 0, loadedVoice->buffer, ch, 0, insertIdx);
+        if (tailLen > 0)
+            newBuf.copyFrom(ch, insertIdx + silenceLen, loadedVoice->buffer, ch, insertIdx, tailLen);
+    }
+
+    loadedVoice->buffer = std::move(newBuf);
+    stoppedPositionSecs.store(0.0, std::memory_order_relaxed);
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::duplicateSelection(double startRatio, double endRatio)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() == 0)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    const int tailLen = totalSamples - endIdx;
+    const int numCh = loadedVoice->buffer.getNumChannels();
+    if (len <= 0 || totalSamples + len > 48000 * 600) return false;
+
+    juce::AudioBuffer<float> newBuf(numCh, totalSamples + len);
+    for (int ch = 0; ch < numCh; ++ch)
+    {
+        newBuf.copyFrom(ch, 0, loadedVoice->buffer, ch, 0, endIdx);
+        newBuf.copyFrom(ch, endIdx, loadedVoice->buffer, ch, startIdx, len);
+        if (tailLen > 0)
+            newBuf.copyFrom(ch, endIdx + len, loadedVoice->buffer, ch, endIdx, tailLen);
+    }
+
+    loadedVoice->buffer = std::move(newBuf);
+    stoppedPositionSecs.store(0.0, std::memory_order_relaxed);
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::fadeSelectionLinear(double startRatio, double endRatio, bool isFadeIn)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() == 0)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    if (len < 2) return false;
+
+    const float denom = static_cast<float>(len - 1);
+    for (int ch = 0; ch < loadedVoice->buffer.getNumChannels(); ++ch)
+    {
+        float* data = loadedVoice->buffer.getWritePointer(ch, startIdx);
+        for (int i = 0; i < len; ++i)
+        {
+            const float t = static_cast<float>(i) / denom;
+            data[i] *= isFadeIn ? t : (1.0f - t);
+        }
+    }
+
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::normalizeRmsSelection(double startRatio, double endRatio, float targetRmsDb)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() == 0)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    const int numCh = loadedVoice->buffer.getNumChannels();
+    if (len <= 0 || numCh <= 0) return false;
+
+    double sumSq = 0.0;
+    for (int ch = 0; ch < numCh; ++ch)
+    {
+        const float* data = loadedVoice->buffer.getReadPointer(ch, startIdx);
+        for (int i = 0; i < len; ++i)
+            sumSq += static_cast<double>(data[i]) * static_cast<double>(data[i]);
+    }
+    const double rms = std::sqrt(sumSq / static_cast<double>(len * numCh));
+    if (rms < 1.0e-6) return false;
+
+    const float targetGain = static_cast<float>(juce::Decibels::decibelsToGain(targetRmsDb) / rms);
+    const float clampedGain = juce::jlimit(0.01f, 32.0f, targetGain);
+    for (int ch = 0; ch < numCh; ++ch)
+    {
+        float* data = loadedVoice->buffer.getWritePointer(ch, startIdx);
+        for (int i = 0; i < len; ++i)
+            data[i] = juce::jlimit(-1.0f, 1.0f, data[i] * clampedGain);
+    }
+
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::noiseGateSelection(double startRatio, double endRatio, float thresholdDb)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() == 0)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    const int numCh = loadedVoice->buffer.getNumChannels();
+    if (len <= 0) return false;
+
+    const float thresh = juce::Decibels::decibelsToGain(thresholdDb);
+    const double sr = (loadedVoice->bufferSampleRate > 0.0) ? loadedVoice->bufferSampleRate : 44100.0;
+    const float relCoeff = static_cast<float>(std::exp(-1.0 / (0.04 * sr)));
+    float env = 0.0f;
+
+    for (int i = 0; i < len; ++i)
+    {
+        float mag = 0.0f;
+        for (int ch = 0; ch < numCh; ++ch)
+            mag = std::max(mag, std::abs(loadedVoice->buffer.getSample(ch, startIdx + i)));
+
+        if (mag > thresh)
+            env = 1.0f;
+        else
+            env *= relCoeff;
+
+        for (int ch = 0; ch < numCh; ++ch)
+            loadedVoice->buffer.getWritePointer(ch, startIdx)[i] *= env;
+    }
+
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::extractChannelToBoth(double startRatio, double endRatio, int sourceChannel)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() == 0)
+        return false;
+    const int numCh = loadedVoice->buffer.getNumChannels();
+    if (numCh < 2 || sourceChannel < 0 || sourceChannel >= numCh)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    if (len <= 0) return false;
+
+    const int otherCh = (sourceChannel == 0) ? 1 : 0;
+    loadedVoice->buffer.copyFrom(otherCh, startIdx, loadedVoice->buffer, sourceChannel, startIdx, len);
+
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
+bool AudioEngine::bakeLoopCrossfade(double fadeMs)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() < 64)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const double sr = (loadedVoice->bufferSampleRate > 0.0) ? loadedVoice->bufferSampleRate : 44100.0;
+    const int loopStart = juce::jlimit(0, totalSamples - 32, static_cast<int>(getLoopInRatio() * totalSamples));
+    const int loopEnd = juce::jlimit(loopStart + 32, totalSamples, static_cast<int>(getLoopOutRatio() * totalSamples));
+    const int loopLen = loopEnd - loopStart;
+    const int xfLen = juce::jlimit(8, std::min(loopLen / 4, std::max(8, loopStart)),
+                                   static_cast<int>(std::llround((fadeMs / 1000.0) * sr)));
+    if (xfLen < 8 || loopStart < xfLen)
+        return false;
+
+    // Equal-power crossfade the pre-loop region into the loop tail for a click-free seam
+    for (int ch = 0; ch < loadedVoice->buffer.getNumChannels(); ++ch)
+    {
+        float* data = loadedVoice->buffer.getWritePointer(ch);
+        for (int i = 0; i < xfLen; ++i)
+        {
+            const float t = static_cast<float>(i) / static_cast<float>(xfLen - 1);
+            const float gainTail = std::cos(t * juce::MathConstants<float>::halfPi);
+            const float gainPre = std::sin(t * juce::MathConstants<float>::halfPi);
+            const int tailIdx = loopEnd - xfLen + i;
+            const int preIdx = loopStart - xfLen + i;
+            data[tailIdx] = data[tailIdx] * gainTail + data[preIdx] * gainPre;
+        }
     }
 
     rebuildWaveformPeaks();

@@ -4496,18 +4496,40 @@ void EditComponent::showFileMenu()
 void EditComponent::showSelectMenu()
 {
     const bool hasAudio = hasAudioToEdit();
+    const bool hasClip = audioEngine.hasEditClipboard();
     juce::PopupMenu menu;
+    menu.addSectionHeader(TRANS("Selection"));
     menu.addItem(1, TRANS("Select All"), hasAudio);
     menu.addItem(2, TRANS("Deselect All"), hasAudio);
+    menu.addItem(5, TRANS("Snap to Zero-Crossing"), hasAudio, snapToZeroCrossing);
+    menu.addSeparator();
+    menu.addSectionHeader(TRANS("Edit & Clipboard"));
+    menu.addItem(10, TRANS("Cut Selection"), hasAudio);
+    menu.addItem(11, TRANS("Copy Selection"), hasAudio);
+    menu.addItem(12, TRANS("Paste (Insert at Start)"), hasAudio && hasClip);
+    menu.addItem(13, TRANS("Paste (Replace Selection)"), hasAudio && hasClip);
+    menu.addItem(14, TRANS("Delete Selection (Ripple)"), hasAudio);
+    menu.addItem(15, TRANS("Duplicate Selection"), hasAudio);
+    menu.addItem(16, TRANS("Insert Silence (500 ms)"), hasAudio);
     menu.addSeparator();
     menu.addItem(3, TRANS("Crop to Selection"), hasAudio);
     menu.addItem(4, TRANS("Reset Selection"), hasAudio);
-    menu.addSeparator();
-    menu.addItem(5, TRANS("Snap to Zero-Crossing"), hasAudio, snapToZeroCrossing);
 
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&selectMenuButton),
         [this](int result)
         {
+            auto refreshAfterLengthChange = [this](bool ok) {
+                if (ok)
+                {
+                    totalDurationSecs = audioEngine.getTotalLengthSeconds();
+                    spectrogramGenerated = false;
+                    if (isSpectralView) generateSpectrogram();
+                    updateSelectionStats();
+                    repaint();
+                }
+            };
+            const double s0 = audioEngine.getSampleStartRatio();
+            const double s1 = audioEngine.getSampleEndRatio();
             switch (result)
             {
                 case 1: selectAllButton.triggerClick(); break;
@@ -4515,6 +4537,20 @@ void EditComponent::showSelectMenu()
                 case 3: cropButton.triggerClick(); break;
                 case 4: resetSelectionButton.triggerClick(); break;
                 case 5: snapZeroCrossingButton.triggerClick(); break;
+                case 10:
+                    pushUndoState();
+                    if (audioEngine.copySelectionToClipboard(s0, s1))
+                        refreshAfterLengthChange(audioEngine.deleteSelection(s0, s1));
+                    break;
+                case 11:
+                    if (audioEngine.copySelectionToClipboard(s0, s1))
+                        ToastOverlay::show("Copied selection to editor clipboard");
+                    break;
+                case 12: pushUndoState(); refreshAfterLengthChange(audioEngine.pasteClipboardAt(s0, s1, false)); break;
+                case 13: pushUndoState(); refreshAfterLengthChange(audioEngine.pasteClipboardAt(s0, s1, true)); break;
+                case 14: pushUndoState(); refreshAfterLengthChange(audioEngine.deleteSelection(s0, s1)); break;
+                case 15: pushUndoState(); refreshAfterLengthChange(audioEngine.duplicateSelection(s0, s1)); break;
+                case 16: pushUndoState(); refreshAfterLengthChange(audioEngine.insertSilenceAt(s0, 0.5)); break;
                 default: break;
             }
         });
@@ -4523,22 +4559,41 @@ void EditComponent::showSelectMenu()
 void EditComponent::showProcessMenu()
 {
     const bool hasAudio = hasAudioToEdit();
+    const bool isStereo = hasAudio && audioEngine.getNumChannels() >= 2;
     juce::PopupMenu menu;
     menu.addItem(1, TRANS("Silence Selection"), hasAudio);
     menu.addItem(2, TRANS("Reverse Selection"), hasAudio);
     menu.addItem(3, TRANS("Normalize Peak (0 dB)"), hasAudio);
+    menu.addItem(10, TRANS("Normalize Loudness (-14 dB RMS)"), hasAudio);
+    menu.addSeparator();
+    menu.addItem(11, TRANS("Fade In Selection"), hasAudio);
+    menu.addItem(12, TRANS("Fade Out Selection"), hasAudio);
+    menu.addItem(13, TRANS("Noise Gate (-40 dB)"), hasAudio);
     menu.addSeparator();
     menu.addItem(4, TRANS("Gain +3 dB"), hasAudio);
     menu.addItem(5, TRANS("Gain -3 dB"), hasAudio);
     menu.addSeparator();
     menu.addItem(6, TRANS("Auto-Trim Silence"), hasAudio);
     menu.addItem(7, TRANS("Bake Fades into Audio"), hasAudio);
+    menu.addItem(14, TRANS("Keep Left Channel Only (L -> L+R)"), isStereo);
+    menu.addItem(15, TRANS("Keep Right Channel Only (R -> L+R)"), isStereo);
     menu.addSeparator();
     menu.addItem(8, TRANS("Merge / Sum Two Samples..."));
 
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&processMenuButton),
         [this](int result)
         {
+            auto refreshSimple = [this](bool ok) {
+                if (ok)
+                {
+                    spectrogramGenerated = false;
+                    if (isSpectralView) generateSpectrogram();
+                    updateSelectionStats();
+                    repaint();
+                }
+            };
+            const double s0 = audioEngine.getSampleStartRatio();
+            const double s1 = audioEngine.getSampleEndRatio();
             switch (result)
             {
                 case 1: silenceButton.triggerClick(); break;
@@ -4548,6 +4603,12 @@ void EditComponent::showProcessMenu()
                 case 5: gainCutButton.triggerClick(); break;
                 case 6: autoTrimButton.triggerClick(); break;
                 case 7: bakeFadesButton.triggerClick(); break;
+                case 10: pushUndoState(); refreshSimple(audioEngine.normalizeRmsSelection(s0, s1, -14.0f)); break;
+                case 11: pushUndoState(); refreshSimple(audioEngine.fadeSelectionLinear(s0, s1, true)); break;
+                case 12: pushUndoState(); refreshSimple(audioEngine.fadeSelectionLinear(s0, s1, false)); break;
+                case 13: pushUndoState(); refreshSimple(audioEngine.noiseGateSelection(s0, s1, -40.0f)); break;
+                case 14: pushUndoState(); refreshSimple(audioEngine.extractChannelToBoth(s0, s1, 0)); break;
+                case 15: pushUndoState(); refreshSimple(audioEngine.extractChannelToBoth(s0, s1, 1)); break;
                 case 8:
                 {
                     juce::Component::SafePointer<EditComponent> safeThis(this);
@@ -4575,6 +4636,7 @@ void EditComponent::showLoopMenu()
     menu.addItem(2, TRANS("Snap Loop to Zero-Crossings"), hasAudio);
     menu.addSeparator();
     menu.addItem(3, TRANS("Preview Loop Seam"), hasAudio);
+    menu.addItem(4, TRANS("Bake Loop Crossfade (25 ms)"), hasAudio);
 
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&loopMenuButton),
         [this](int result)
@@ -4584,6 +4646,19 @@ void EditComponent::showLoopMenu()
                 case 1: loopToSelectionButton.triggerClick(); break;
                 case 2: snapLoopZeroButton.triggerClick(); break;
                 case 3: previewLoopSeam(); break;
+                case 4:
+                    pushUndoState();
+                    if (audioEngine.bakeLoopCrossfade(25.0))
+                    {
+                        updateSelectionStats();
+                        repaint();
+                        ToastOverlay::show("Baked 25 ms equal-power loop crossfade");
+                    }
+                    else
+                    {
+                        ToastOverlay::show("Move loop start slightly right before baking crossfade", true);
+                    }
+                    break;
                 default: break;
             }
         });
@@ -4617,13 +4692,25 @@ void EditComponent::showSpectralToolsMenu()
 {
     const bool hasAudio = hasAudioToEdit();
     const bool isStereo = hasAudio && audioEngine.getNumChannels() >= 2;
+    const bool hasNoiseProf = audioEngine.hasLearnedNoiseProfile();
     juce::PopupMenu menu;
+    menu.addSectionHeader(TRANS("RX Spectral Restoration"));
+    menu.addItem(20, TRANS("De-click (Remove Clicks / Pops)"), hasAudio);
+    menu.addItem(21, TRANS("De-clip (Reconstruct Peaks)"), hasAudio);
+    menu.addItem(22, TRANS("De-plosive (Cut Sub Bursts)"), hasAudio);
+    menu.addItem(23, TRANS("De-ess (Tame Sibilance 4.5-10 kHz)"), hasAudio);
+    menu.addItem(24, TRANS("Learn Noise Profile (from Selection)"), hasAudio);
+    menu.addItem(25, TRANS("Reduce Noise (Use Learned Profile)"), hasAudio && hasNoiseProf);
+    menu.addItem(26, TRANS("De-bleed / Spectral Gate Band"), hasAudio);
+    menu.addSeparator();
+    menu.addSectionHeader(TRANS("Spectral Sculpting"));
     menu.addItem(1, TRANS("Heal / Inpaint"), hasAudio);
     menu.addItem(2, TRANS("De-Harmonic (De-Hum)"), hasAudio);
-    menu.addItem(3, TRANS("Denoise"), hasAudio);
+    menu.addItem(3, TRANS("Denoise Band (-18 dB)"), hasAudio);
     menu.addItem(4, TRANS("Stereo Spread"), isStereo);
     menu.addItem(5, TRANS("Warmth / Saturation"), hasAudio);
     menu.addSeparator();
+    menu.addSectionHeader(TRANS("Selection Gain"));
     menu.addItem(6, TRANS("Remove Selection"), hasAudio);
     menu.addItem(7, TRANS("Boost (+6 dB)"), hasAudio);
     menu.addItem(8, TRANS("Attenuate (-6 dB)"), hasAudio);
@@ -4634,6 +4721,21 @@ void EditComponent::showSpectralToolsMenu()
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&spectralToolsMenuButton),
         [this](int result)
         {
+            const double s0 = hasSpectralBoxSelection ? spectralTimeStart : audioEngine.getSampleStartRatio();
+            const double s1 = hasSpectralBoxSelection ? spectralTimeEnd : audioEngine.getSampleEndRatio();
+            const float f0 = hasSpectralBoxSelection ? spectralFreqLow : 20.0f;
+            const float f1 = hasSpectralBoxSelection ? spectralFreqHigh : 20000.0f;
+            auto finishSpectral = [this](bool ok, const juce::String& msg) {
+                if (ok)
+                {
+                    spectrogramGenerated = false;
+                    if (isSpectralView) generateSpectrogram();
+                    updateSelectionStats();
+                    repaint();
+                    if (msg.isNotEmpty()) ToastOverlay::show(msg);
+                }
+            };
+
             switch (result)
             {
                 case 1: repairSpectralButton.triggerClick(); break;
@@ -4646,6 +4748,18 @@ void EditComponent::showSpectralToolsMenu()
                 case 8: attenuateSpectralButton.triggerClick(); break;
                 case 9: isolateSpectralButton.triggerClick(); break;
                 case 10: bakeFadesButton.triggerClick(); break;
+                case 20: pushUndoState(); finishSpectral(audioEngine.deClickSpectralRegion(s0, s1, f0, f1, 0.65f), "RX De-click applied"); break;
+                case 21: pushUndoState(); finishSpectral(audioEngine.deClipSpectralRegion(s0, s1, 0.96f), "RX De-clip applied"); break;
+                case 22: pushUndoState(); finishSpectral(audioEngine.dePlosiveSpectralRegion(s0, s1, 120.0f, 12.0f), "RX De-plosive applied"); break;
+                case 23: pushUndoState(); finishSpectral(audioEngine.deEssSpectralRegion(s0, s1, 4500.0f, 10000.0f, 9.0f), "RX De-ess applied"); break;
+                case 24:
+                    if (audioEngine.learnSpectralNoiseProfile(s0, s1))
+                        ToastOverlay::show("Noise profile learned from selection");
+                    else
+                        ToastOverlay::show("Select a longer noise-only region to learn", true);
+                    break;
+                case 25: pushUndoState(); finishSpectral(audioEngine.applyLearnedNoiseReduction(s0, s1, 16.0f), "Spectral noise reduction applied"); break;
+                case 26: pushUndoState(); finishSpectral(audioEngine.spectralDeBleedRegion(s0, s1, f0, f1, 14.0f), "Spectral De-bleed applied"); break;
                 default: break;
             }
         });
@@ -4653,33 +4767,66 @@ void EditComponent::showSpectralToolsMenu()
 
 void EditComponent::showMoreDspMenu()
 {
+    const bool hasAudio = hasAudioToEdit();
+    const bool isStereo = hasAudio && audioEngine.getNumChannels() >= 2;
+
     juce::PopupMenu menu;
-    menu.addItem(1, "Low Cut (High-Pass 80 Hz)", hasAudioToEdit());
-    menu.addItem(2, "Hi Cut (Low-Pass 8 kHz)", hasAudioToEdit());
-    menu.addItem(3, "Remove DC Offset", hasAudioToEdit());
+    menu.addSectionHeader("Filter & Tone");
+    menu.addItem(1, "Low Cut (High-Pass 80 Hz)", hasAudio);
+    menu.addItem(2, "Hi Cut (Low-Pass 8 kHz)", hasAudio);
+    menu.addItem(20, "Tilt EQ: Bright (+3 dB @ 1 kHz)", hasAudio);
+    menu.addItem(21, "Tilt EQ: Warm (-3 dB @ 1 kHz)", hasAudio);
+    menu.addItem(3, "Remove DC Offset", hasAudio);
+    menu.addItem(22, "De-Click Edges (5 ms Smooth Fade)", hasAudio);
+
     menu.addSeparator();
-    menu.addItem(4, "Invert Phase", hasAudioToEdit());
-    menu.addItem(5, "Sum Stereo to Mono (L+R)/2", hasAudioToEdit());
+    menu.addSectionHeader("Dynamics & Character");
+    menu.addItem(23, "Soft Clip / Warmth (+6 dB Drive)", hasAudio);
+    menu.addItem(24, "Hard Limit / Ceiling (-0.3 dB)", hasAudio);
+    menu.addItem(25, "Hard Limit / Ceiling (-1.0 dB)", hasAudio);
+    menu.addItem(26, "Lo-Fi Bitcrush (12-bit / 2x Hold)", hasAudio);
+    menu.addItem(27, "Lo-Fi Bitcrush (8-bit / 4x Hold)", hasAudio);
+
     menu.addSeparator();
-    menu.addItem(6, "2x Speed (Octave Up)", hasAudioToEdit());
-    menu.addItem(7, "0.5x Speed (Octave Down)", hasAudioToEdit());
-    menu.addItem(8, "Deverb / Transient Clean", hasAudioToEdit());
+    menu.addSectionHeader("Stereo & Phase");
+    menu.addItem(4, "Invert Phase (Both)", hasAudio);
+    menu.addItem(28, "Invert Left Channel Phase", isStereo);
+    menu.addItem(29, "Invert Right Channel Phase", isStereo);
+    menu.addItem(30, "Swap Stereo Channels (L <-> R)", isStereo);
+    menu.addItem(31, "Stereo Width: Narrow (50%)", isStereo);
+    menu.addItem(32, "Stereo Width: Wide (150%)", isStereo);
+    menu.addItem(5, "Sum Stereo to Mono (L+R)/2", isStereo);
+
+    menu.addSeparator();
+    menu.addSectionHeader("Speed & Time");
+    menu.addItem(6, "2x Speed (Octave Up)", hasAudio);
+    menu.addItem(7, "0.5x Speed (Octave Down)", hasAudio);
+    menu.addItem(8, "Deverb / Transient Clean", hasAudio);
 #if defined(OWMB_HAS_SIGNALSMITH_STRETCH)
     menu.addSeparator();
-    menu.addItem(10, "Pitch Shift +2 st (Keep Length)", hasAudioToEdit());
-    menu.addItem(11, "Pitch Shift -2 st (Keep Length)", hasAudioToEdit());
-    menu.addItem(12, "Pitch Shift +7 st (5th)", hasAudioToEdit());
-    menu.addItem(13, "Pitch Shift +12 st (Octave Up)", hasAudioToEdit());
-    menu.addItem(14, "Pitch Shift -12 st (Octave Down)", hasAudioToEdit());
+    menu.addItem(10, "Pitch Shift +2 st (Keep Length)", hasAudio);
+    menu.addItem(11, "Pitch Shift -2 st (Keep Length)", hasAudio);
+    menu.addItem(12, "Pitch Shift +7 st (5th)", hasAudio);
+    menu.addItem(13, "Pitch Shift +12 st (Octave Up)", hasAudio);
+    menu.addItem(14, "Pitch Shift -12 st (Octave Down)", hasAudio);
     menu.addSeparator();
-    menu.addItem(15, "Time Stretch 0.75x (Faster, Keep Pitch)", hasAudioToEdit());
-    menu.addItem(16, "Time Stretch 1.25x (Slower, Keep Pitch)", hasAudioToEdit());
-    menu.addItem(17, "Time Stretch 2.0x (Half Speed, Keep Pitch)", hasAudioToEdit());
+    menu.addItem(15, "Time Stretch 0.75x (Faster, Keep Pitch)", hasAudio);
+    menu.addItem(16, "Time Stretch 1.25x (Slower, Keep Pitch)", hasAudio);
+    menu.addItem(17, "Time Stretch 2.0x (Half Speed, Keep Pitch)", hasAudio);
 #endif
 
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&moreDspButton),
         [this](int result)
         {
+            auto applySimple = [this](bool ok) {
+                if (ok)
+                {
+                    spectrogramGenerated = false;
+                    if (isSpectralView) generateSpectrogram();
+                    updateSelectionStats();
+                    repaint();
+                }
+            };
             auto applyStretch = [this](double stretch, float semi) {
                 pushUndoState();
                 if (audioEngine.timeStretchAndPitchShift(stretch, semi))
@@ -4692,6 +4839,9 @@ void EditComponent::showMoreDspMenu()
                     restartPlaybackFromStart();
                 }
             };
+
+            const double s0 = audioEngine.getSampleStartRatio();
+            const double s1 = audioEngine.getSampleEndRatio();
             switch (result)
             {
                 case 1: hpFilterButton.triggerClick(); break;
@@ -4710,6 +4860,19 @@ void EditComponent::showMoreDspMenu()
                 case 15: applyStretch(0.75, 0.0f); break;
                 case 16: applyStretch(1.25, 0.0f); break;
                 case 17: applyStretch(2.0, 0.0f); break;
+                case 20: pushUndoState(); applySimple(audioEngine.tiltEqSelection(s0, s1, 3.0f)); break;
+                case 21: pushUndoState(); applySimple(audioEngine.tiltEqSelection(s0, s1, -3.0f)); break;
+                case 22: pushUndoState(); applySimple(audioEngine.deClickEdgesSelection(s0, s1, 5.0)); break;
+                case 23: pushUndoState(); applySimple(audioEngine.softClipSelection(s0, s1, 6.0f)); break;
+                case 24: pushUndoState(); applySimple(audioEngine.hardLimitSelection(s0, s1, -0.3f)); break;
+                case 25: pushUndoState(); applySimple(audioEngine.hardLimitSelection(s0, s1, -1.0f)); break;
+                case 26: pushUndoState(); applySimple(audioEngine.bitcrushSelection(s0, s1, 12, 2)); break;
+                case 27: pushUndoState(); applySimple(audioEngine.bitcrushSelection(s0, s1, 8, 4)); break;
+                case 28: pushUndoState(); applySimple(audioEngine.invertChannelPhaseSelection(s0, s1, 0)); break;
+                case 29: pushUndoState(); applySimple(audioEngine.invertChannelPhaseSelection(s0, s1, 1)); break;
+                case 30: pushUndoState(); applySimple(audioEngine.swapStereoChannelsSelection(s0, s1)); break;
+                case 31: pushUndoState(); applySimple(audioEngine.adjustStereoWidthSelection(s0, s1, 0.5f)); break;
+                case 32: pushUndoState(); applySimple(audioEngine.adjustStereoWidthSelection(s0, s1, 1.5f)); break;
                 default: break;
             }
         });

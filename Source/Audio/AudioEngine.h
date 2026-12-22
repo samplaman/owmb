@@ -430,6 +430,15 @@ public:
     bool denoiseSpectralRegion(double startRatio, double endRatio, float minFreqHz, float maxFreqHz, float reductionDb = 18.0f);
     bool widenSpectralRegion(double startRatio, double endRatio, float minFreqHz, float maxFreqHz, float widthFactor = 2.0f);
     bool saturateSpectralRegion(double startRatio, double endRatio, float minFreqHz, float maxFreqHz, float driveAmount = 0.5f);
+    // RX-style spectral restoration tools
+    bool deClickSpectralRegion(double startRatio, double endRatio, float minFreqHz, float maxFreqHz, float sensitivity = 0.65f);
+    bool deClipSpectralRegion(double startRatio, double endRatio, float threshold = 0.96f);
+    bool dePlosiveSpectralRegion(double startRatio, double endRatio, float cutoffHz = 120.0f, float reductionDb = 12.0f);
+    bool deEssSpectralRegion(double startRatio, double endRatio, float minFreqHz = 4500.0f, float maxFreqHz = 10000.0f, float reductionDb = 9.0f);
+    bool learnSpectralNoiseProfile(double startRatio, double endRatio);
+    bool hasLearnedNoiseProfile() const;
+    bool applyLearnedNoiseReduction(double startRatio, double endRatio, float reductionDb = 16.0f);
+    bool spectralDeBleedRegion(double startRatio, double endRatio, float minFreqHz, float maxFreqHz, float reductionDb = 14.0f);
     bool reverseSelection(double startRatio, double endRatio);
     bool deverbSelection(double startRatio, double endRatio, float amount = 0.6f);
     bool adjustGainSelection(double startRatio, double endRatio, float gaindB);
@@ -437,6 +446,26 @@ public:
     bool applyLowPassFilter(double startRatio, double endRatio, float cutoffHz = 8000.0f);
     bool removeDcOffsetSelection(double startRatio, double endRatio);
     bool monoSumSelection(double startRatio, double endRatio);
+    bool swapStereoChannelsSelection(double startRatio, double endRatio);
+    bool invertChannelPhaseSelection(double startRatio, double endRatio, int channelIndex);
+    bool adjustStereoWidthSelection(double startRatio, double endRatio, float widthFactor);
+    bool softClipSelection(double startRatio, double endRatio, float driveDb = 6.0f);
+    bool hardLimitSelection(double startRatio, double endRatio, float ceilingDb = -0.3f);
+    bool tiltEqSelection(double startRatio, double endRatio, float tiltDb = 3.0f);
+    bool bitcrushSelection(double startRatio, double endRatio, int bits = 12, int downsample = 2);
+    bool deClickEdgesSelection(double startRatio, double endRatio, double fadeMs = 5.0);
+    // Classic audio editor clipboard, region, and utility operations
+    bool copySelectionToClipboard(double startRatio, double endRatio);
+    bool hasEditClipboard() const;
+    bool pasteClipboardAt(double insertRatio, double endRatio, bool replaceSelection);
+    bool deleteSelection(double startRatio, double endRatio);
+    bool insertSilenceAt(double insertRatio, double durationSeconds);
+    bool duplicateSelection(double startRatio, double endRatio);
+    bool fadeSelectionLinear(double startRatio, double endRatio, bool isFadeIn);
+    bool normalizeRmsSelection(double startRatio, double endRatio, float targetRmsDb = -14.0f);
+    bool noiseGateSelection(double startRatio, double endRatio, float thresholdDb = -40.0f);
+    bool extractChannelToBoth(double startRatio, double endRatio, int sourceChannel);
+    bool bakeLoopCrossfade(double fadeMs = 25.0);
     bool autoTrimSilence();
     bool invertPhaseSelection(double startRatio, double endRatio);
     bool changeSampleSpeed(double speedMultiplier);
@@ -560,6 +589,10 @@ private:
     juce::AudioBuffer<float> originalEditBuffer;
     double originalEditSampleRate { 0.0 };
     bool originalSnapshotValid { false };
+    juce::AudioBuffer<float> editClipboardBuffer;
+    double editClipboardSampleRate { 44100.0 };
+    std::vector<float> learnedNoiseProfile; // Per-bin magnitude profile for RX-style Learn + Denoise
+    int learnedNoiseFftSize { 0 };
 
     // Real-Time Audio Thread State (strictly lock-free, zero heap allocations)
     std::array<RealtimeVoiceSlot, MaxActiveVoices> voicePool;
