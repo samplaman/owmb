@@ -65,6 +65,8 @@ public:
     void loadSliceForEditing(int sliceIndex, double startRatio, double endRatio);
     void saveChangesAndUpdateSlice();
     bool hasAudioToEdit() const;
+    void setEditorTargetFile(const juce::String& filePath);
+    juce::String getEditorTargetFile() const { return explicitlySentEditorFilePath; }
 
 private:
     int activeEditingSliceIndex { -1 };
@@ -125,6 +127,7 @@ private:
     void selectAllRegion();
     void deselectAllRegion();
     void cropToSelection();
+    void deleteSelectedRegion();
     void resetSelection();
     void silenceSelectedRegion();
     void reverseSelectedRegion();
@@ -182,6 +185,7 @@ private:
     juce::TextButton spectralShapeMenuButton { "Shape" };
     juce::TextButton spectralToolsMenuButton { "Spectral Tools" };
     juce::TextButton moreDspButton { "More DSP" };
+    juce::TextButton deleteRegionButton { "Delete Selection" };
     juce::TextButton previewLoopSeamButton { "Loop Seam" };
     juce::TextButton revertOriginalButton { "Revert" };
 
@@ -204,6 +208,7 @@ private:
     bool isFileDragOver { false };
     juce::Label sampleNameLabel;
     juce::String lastLoadedFilePath;
+    juce::String explicitlySentEditorFilePath;
 
     // Fade controls
     juce::Slider fadeInSlider;

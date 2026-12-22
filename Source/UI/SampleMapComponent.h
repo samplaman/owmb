@@ -150,6 +150,13 @@ public:
     void buttonClicked(juce::Button* button) override;
 
     void addSample(const MediaItem& item);
+    void addSampleWithMapping(const MediaItem& item,
+                              int rootNote,
+                              int keyLow,
+                              int keyHigh,
+                              int velLow = 0,
+                              int velHigh = 127,
+                              int roundRobinIndex = 1);
     void addSampleFile(const juce::File& file);
     void autoSliceToSampler(const MediaItem& item, const std::vector<double>& customSliceRatios = {});
     void sliceLoadedSample(const std::vector<double>& sliceRatios);
@@ -174,6 +181,7 @@ public:
     void exportBitwigMultisamplePreset();
     void exportSoundboxPack();
     void exportHiseSampleMap();
+    void convertMapToWavetable(int mode);
     void loadSampleMapFromFile();
     void loadSampleMapFromUrlDialog();
     void downloadAndImportInstrument(const juce::String& urlOrRepo);

@@ -900,6 +900,20 @@ void AudioEngine::processNextAudioBlock(juce::AudioBuffer<float>& outputBuffer,
             liveInputLeft.store(maxL, std::memory_order_relaxed);
             liveInputRight.store(maxR, std::memory_order_relaxed);
 
+            // Feed lock-free mono ring buffer for Recorder view live chromatic tuner
+            {
+                const float* ch0 = outputBuffer.getReadPointer(0);
+                const float* ch1 = (inChannels >= 2) ? outputBuffer.getReadPointer(1) : nullptr;
+                int wp = tunerWritePosition.load(std::memory_order_relaxed);
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    const float mono = ch1 ? (0.5f * (ch0[i] + ch1[i])) : ch0[i];
+                    tunerRingBuffer[static_cast<size_t>(wp & (kTunerRingSize - 1))] = mono;
+                    ++wp;
+                }
+                tunerWritePosition.store(wp & (kTunerRingSize - 1), std::memory_order_release);
+            }
+
             if (recordingActive.load(std::memory_order_relaxed))
             {
                 int currentWrite = recordingWritePosition.load(std::memory_order_relaxed);
@@ -4632,6 +4646,252 @@ bool AudioEngine::spectralDeBleedRegion(double startRatio, double endRatio, floa
     return denoiseSpectralRegion(startRatio, endRatio, minFreqHz, maxFreqHz, reductionDb);
 }
 
+bool AudioEngine::findBestLoopPoints(double& outLoopInRatio, double& outLoopOutRatio, double minLoopMs)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() < 256)
+        return false;
+
+    const int total = loadedVoice->buffer.getNumSamples();
+    const int numCh = loadedVoice->buffer.getNumChannels();
+    const double sr = (loadedVoice->bufferSampleRate > 0.0) ? loadedVoice->bufferSampleRate : 44100.0;
+    const int minLoopSamples = std::max(128, static_cast<int>(std::llround((minLoopMs / 1000.0) * sr)));
+    if (total < minLoopSamples + 256)
+        return false;
+
+    // Build mono analysis signal for fast correlation
+    std::vector<float> mono(static_cast<size_t>(total), 0.0f);
+    const float invCh = 1.0f / static_cast<float>(numCh);
+    for (int ch = 0; ch < numCh; ++ch)
+    {
+        const float* rd = loadedVoice->buffer.getReadPointer(ch);
+        for (int i = 0; i < total; ++i)
+            mono[static_cast<size_t>(i)] += rd[i] * invCh;
+    }
+
+    // Collect upward zero-crossings in the sustain start region (15%..55%) and end region (50%..95%)
+    const int sMin = static_cast<int>(total * 0.15);
+    const int sMax = static_cast<int>(total * 0.55);
+    const int eMin = std::max(sMin + minLoopSamples, static_cast<int>(total * 0.50));
+    const int eMax = std::min(total - 64, static_cast<int>(total * 0.95));
+
+    const int winLen = std::clamp(static_cast<int>(sr * 0.015), 64, 512); // 15 ms correlation window
+
+    auto gatherCrossings = [&](int lo, int hi, int maxCount) {
+        std::vector<int> pts;
+        const int step = std::max(1, (hi - lo) / 2000);
+        for (int i = std::max(1, lo); i < hi - winLen; i += step)
+        {
+            if (mono[static_cast<size_t>(i - 1)] <= 0.0f && mono[static_cast<size_t>(i)] > 0.0f)
+                pts.push_back(i);
+            if (static_cast<int>(pts.size()) >= maxCount)
+                break;
+        }
+        return pts;
+    };
+
+    auto starts = gatherCrossings(sMin, sMax, 48);
+    auto ends = gatherCrossings(eMin, eMax, 64);
+    if (starts.empty() || ends.empty())
+    {
+        // Fallback: safe evenly spaced ratios
+        outLoopInRatio = 0.25;
+        outLoopOutRatio = 0.85;
+        setLoopPoints(outLoopInRatio, outLoopOutRatio);
+        setLoopMarkersSet(true);
+        setLooping(true);
+        return true;
+    }
+
+    double bestScore = -2.0;
+    int bestStart = starts.front();
+    int bestEnd = ends.back();
+
+    for (int sIdx : starts)
+    {
+        double normS = 0.0;
+        for (int k = 0; k < winLen; ++k)
+        {
+            const double v = mono[static_cast<size_t>(sIdx + k)];
+            normS += v * v;
+        }
+        if (normS < 1.0e-7)
+            continue;
+
+        for (int eIdx : ends)
+        {
+            if (eIdx - sIdx < minLoopSamples)
+                continue;
+
+            double dot = 0.0;
+            double normE = 0.0;
+            for (int k = 0; k < winLen; ++k)
+            {
+                const double vs = mono[static_cast<size_t>(sIdx + k)];
+                const double ve = mono[static_cast<size_t>(eIdx + k)];
+                dot += vs * ve;
+                normE += ve * ve;
+            }
+            if (normE < 1.0e-7)
+                continue;
+
+            const double corr = dot / std::sqrt(normS * normE);
+            // Slightly prefer longer loops when correlation is nearly identical
+            const double lenBonus = 0.03 * (static_cast<double>(eIdx - sIdx) / static_cast<double>(total));
+            const double score = corr + lenBonus;
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestStart = sIdx;
+                bestEnd = eIdx;
+            }
+        }
+    }
+
+    outLoopInRatio = juce::jlimit(0.0, 0.99, static_cast<double>(bestStart) / static_cast<double>(total));
+    outLoopOutRatio = juce::jlimit(outLoopInRatio + 0.005, 1.0, static_cast<double>(bestEnd) / static_cast<double>(total));
+    setLoopPoints(outLoopInRatio, outLoopOutRatio);
+    setLoopMarkersSet(true);
+    setLooping(true);
+    return true;
+}
+
+bool AudioEngine::separateHarmonicPercussive(double startRatio, double endRatio, bool keepHarmonic)
+{
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() < 512)
+        return false;
+
+    const int totalSamples = loadedVoice->buffer.getNumSamples();
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
+    const int endIdx = juce::jlimit(startIdx + 256, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int len = endIdx - startIdx;
+    const int numCh = loadedVoice->buffer.getNumChannels();
+
+    constexpr int fftOrder = 10; // 1024-pt FFT
+    constexpr int fftSize = 1 << fftOrder;
+    constexpr int hop = fftSize / 4;
+    constexpr int numBins = fftSize / 2 + 1;
+
+    if (len < fftSize)
+        return false;
+
+    const int numFrames = 1 + (len - 1) / hop;
+    juce::dsp::FFT fft(fftOrder);
+    juce::dsp::WindowingFunction<float> window(fftSize, juce::dsp::WindowingFunction<float>::hann);
+
+    std::vector<float> winWeights(fftSize, 1.0f);
+    window.multiplyWithWindowingTable(winWeights.data(), fftSize);
+
+    // 1. Compute mono magnitude spectrogram [frame * numBins + bin]
+    std::vector<float> magSpec(static_cast<size_t>(numFrames) * numBins, 0.0f);
+    std::vector<float> fftBuf(fftSize * 2, 0.0f);
+
+    for (int f = 0; f < numFrames; ++f)
+    {
+        const int pos = f * hop;
+        const int avail = std::min(fftSize, len - pos);
+        std::fill(fftBuf.begin(), fftBuf.end(), 0.0f);
+        for (int i = 0; i < avail; ++i)
+        {
+            float s = 0.0f;
+            for (int ch = 0; ch < numCh; ++ch)
+                s += loadedVoice->buffer.getSample(ch, startIdx + pos + i);
+            fftBuf[static_cast<size_t>(i)] = (s / static_cast<float>(numCh)) * winWeights[static_cast<size_t>(i)];
+        }
+        fft.performRealOnlyForwardTransform(fftBuf.data(), true);
+        for (int b = 0; b < numBins; ++b)
+        {
+            const float re = fftBuf[static_cast<size_t>(b * 2)];
+            const float im = fftBuf[static_cast<size_t>(b * 2 + 1)];
+            magSpec[static_cast<size_t>(f) * numBins + static_cast<size_t>(b)] = std::sqrt(re * re + im * im);
+        }
+    }
+
+    // 2. Compute soft HPSS mask using horizontal (time) and vertical (freq) median filters
+    constexpr int halfWin = 4; // 9-tap median filter
+    std::vector<float> mask(static_cast<size_t>(numFrames) * numBins, 0.5f);
+    std::array<float, halfWin * 2 + 1> scratch {};
+
+    auto medianOf = [&](int count) -> float {
+        std::nth_element(scratch.begin(), scratch.begin() + count / 2, scratch.begin() + count);
+        return scratch[static_cast<size_t>(count / 2)];
+    };
+
+    for (int f = 0; f < numFrames; ++f)
+    {
+        const int fLo = std::max(0, f - halfWin);
+        const int fHi = std::min(numFrames - 1, f + halfWin);
+        for (int b = 0; b < numBins; ++b)
+        {
+            int hc = 0;
+            for (int ff = fLo; ff <= fHi; ++ff)
+                scratch[static_cast<size_t>(hc++)] = magSpec[static_cast<size_t>(ff) * numBins + static_cast<size_t>(b)];
+            const float hMed = medianOf(hc);
+
+            const int bLo = std::max(0, b - halfWin);
+            const int bHi = std::min(numBins - 1, b + halfWin);
+            int pc = 0;
+            for (int bb = bLo; bb <= bHi; ++bb)
+                scratch[static_cast<size_t>(pc++)] = magSpec[static_cast<size_t>(f) * numBins + static_cast<size_t>(bb)];
+            const float pMed = medianOf(pc);
+
+            const float h2 = hMed * hMed;
+            const float p2 = pMed * pMed;
+            const float mH = (h2 + p2 > 1.0e-12f) ? (h2 / (h2 + p2)) : 0.5f;
+            mask[static_cast<size_t>(f) * numBins + static_cast<size_t>(b)] = keepHarmonic ? mH : (1.0f - mH);
+        }
+    }
+
+    // 3. Apply shared phase-coherent HPSS mask to every channel via overlap-add
+    std::vector<float> outAccum(static_cast<size_t>(len), 0.0f);
+    std::vector<float> winAccum(static_cast<size_t>(len), 0.0f);
+
+    for (int ch = 0; ch < numCh; ++ch)
+    {
+        const float* src = loadedVoice->buffer.getReadPointer(ch, startIdx);
+        std::fill(outAccum.begin(), outAccum.end(), 0.0f);
+        std::fill(winAccum.begin(), winAccum.end(), 0.0f);
+
+        for (int f = 0; f < numFrames; ++f)
+        {
+            const int pos = f * hop;
+            const int avail = std::min(fftSize, len - pos);
+            std::fill(fftBuf.begin(), fftBuf.end(), 0.0f);
+            for (int i = 0; i < avail; ++i)
+                fftBuf[static_cast<size_t>(i)] = src[pos + i] * winWeights[static_cast<size_t>(i)];
+
+            fft.performRealOnlyForwardTransform(fftBuf.data(), true);
+            const size_t rowOff = static_cast<size_t>(f) * numBins;
+            for (int b = 0; b < numBins; ++b)
+            {
+                const float g = mask[rowOff + static_cast<size_t>(b)];
+                fftBuf[static_cast<size_t>(b * 2)] *= g;
+                fftBuf[static_cast<size_t>(b * 2 + 1)] *= g;
+            }
+            fft.performRealOnlyInverseTransform(fftBuf.data());
+
+            for (int i = 0; i < avail; ++i)
+            {
+                outAccum[static_cast<size_t>(pos + i)] += fftBuf[static_cast<size_t>(i)] * winWeights[static_cast<size_t>(i)];
+                winAccum[static_cast<size_t>(pos + i)] += winWeights[static_cast<size_t>(i)] * winWeights[static_cast<size_t>(i)];
+            }
+        }
+
+        float* dst = loadedVoice->buffer.getWritePointer(ch, startIdx);
+        for (int i = 0; i < len; ++i)
+        {
+            const float norm = winAccum[static_cast<size_t>(i)];
+            if (norm > 1.0e-5f)
+                dst[i] = juce::jlimit(-1.0f, 1.0f, outAccum[static_cast<size_t>(i)] / norm);
+        }
+    }
+
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+}
+
 bool AudioEngine::timeStretchAndPitchShift(double stretchRatio, float semitones)
 {
 #if defined(OWMB_HAS_SIGNALSMITH_STRETCH)
@@ -6025,6 +6285,26 @@ void AudioEngine::getLiveInputLevels(float& leftLevel, float& rightLevel) const
 {
     leftLevel = liveInputLeft.load(std::memory_order_relaxed);
     rightLevel = liveInputRight.load(std::memory_order_relaxed);
+}
+
+bool AudioEngine::getRecentInputSamplesForTuner(float* dest, int numSamples, double& sampleRate) const
+{
+    if (dest == nullptr || numSamples <= 0 || numSamples > kTunerRingSize)
+        return false;
+
+    const double sr = engineSampleRateAtomic.load(std::memory_order_relaxed);
+    if (sr <= 0.0)
+        return false;
+
+    sampleRate = sr;
+    const int wp = tunerWritePosition.load(std::memory_order_acquire);
+    int readPos = (wp - numSamples) & (kTunerRingSize - 1);
+    for (int i = 0; i < numSamples; ++i)
+    {
+        dest[i] = tunerRingBuffer[static_cast<size_t>(readPos)];
+        readPos = (readPos + 1) & (kTunerRingSize - 1);
+    }
+    return true;
 }
 
 bool AudioEngine::getRecordedBufferCopy(juce::AudioBuffer<float>& destBuffer, double& sampleRate) const

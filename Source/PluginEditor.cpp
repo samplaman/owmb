@@ -493,6 +493,17 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
     addToSampleMapRequested(item);
   };
 
+  recorderComponent.onSendRegionsToSampleMap = [this](const std::vector<RecorderComponent::ExportedRegionMapping>& mappings) {
+    tagPanel.refreshTags();
+    triggerFilterUpdate();
+    for (const auto& m : mappings)
+    {
+      sampleMapComponent.addSampleWithMapping(m.item, m.rootNote, m.keyLow, m.keyHigh,
+                                              m.velLow, m.velHigh, m.roundRobinIndex);
+    }
+    headerBar.setViewMode(ViewMode::SampleMap);
+  };
+
   recorderComponent.onOpenAudioSettings = [this] {
     if (juce::JUCEApplicationBase::isStandaloneApp()) {
       if (auto* sfw = findParentComponentOfClass<juce::StandaloneFilterWindow>()) {
@@ -554,6 +565,7 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
     cueSheetComponent.logUsage(item.filePath, 0.0, item.durationSeconds, item.durationSeconds,
                                isPartial, "Edit Copy",
                                isPartial ? ("Trimmed from " + juce::String(startR * total, 2) + "s - " + juce::String(endR * total, 2) + "s") : "");
+    recorderComponent.notifyFileEditedInEditor(file);
     ToastOverlay::show("Saved edited copy to library: " + file.getFileName());
   };
 
@@ -1694,7 +1706,7 @@ void OpenWavAudioProcessorEditor::editSampleRequested(
     const MediaItem &item) {
   audioProcessor.getAudioEngine().loadFile(juce::File(item.filePath), false, true);
   audioProcessor.getAudioEngine().snapshotOriginalForEditing();
-  editComponent.sampleLoaded(item.filePath);
+  editComponent.setEditorTargetFile(item.filePath);
   headerBar.setViewMode(ViewMode::Edit);
 }
 
@@ -1756,16 +1768,20 @@ void OpenWavAudioProcessorEditor::viewModeChanged(ViewMode mode) {
     triggerFilterUpdate();
   }
   if (mode == ViewMode::Edit) {
-    auto currentFile = audioProcessor.getAudioEngine().getCurrentFile();
-    if (currentFile.existsAsFile() && !currentFile.hasFileExtension("mid;midi")) {
-      editComponent.sampleLoaded(currentFile.getFullPathName());
-    } else {
-      auto lastId = audioProcessor.getAudioEngine().getLastPlayedSampleId();
-      if (lastId.isNotEmpty())
-        editComponent.sampleLoaded(lastId);
+    // Only show/edit the file that was explicitly sent to the Editor.
+    const auto targetPath = editComponent.getEditorTargetFile();
+    if (targetPath.isNotEmpty()) {
+      const juce::File targetFile(targetPath);
+      if (targetFile.existsAsFile() && !targetFile.hasFileExtension("mid;midi")) {
+        if (audioProcessor.getAudioEngine().getCurrentFile() != targetFile) {
+          audioProcessor.getAudioEngine().loadFile(targetFile, false, true);
+          audioProcessor.getAudioEngine().snapshotOriginalForEditing();
+        }
+        editComponent.sampleLoaded(targetPath);
+      }
     }
-    // Snapshot the original buffer when entering edit view so edits are non-destructive
-    if (!audioProcessor.getAudioEngine().hasOriginalSnapshot())
+    // Snapshot the original buffer if not already present so edits are non-destructive
+    if (targetPath.isNotEmpty() && !audioProcessor.getAudioEngine().hasOriginalSnapshot())
       audioProcessor.getAudioEngine().snapshotOriginalForEditing();
   }
   if (mode == ViewMode::SampleMap) {

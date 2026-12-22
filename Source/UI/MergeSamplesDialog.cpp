@@ -2,6 +2,7 @@
 #include "OpenWavLookAndFeel.h"
 #include "ToastOverlay.h"
 #include "../Audio/AudioEngine.h"
+#include <juce_dsp/juce_dsp.h>
 
 #include <cmath>
 #include <algorithm>
@@ -139,6 +140,33 @@ MergeSamplesDialog::MergeSamplesDialog(AudioEngine& engine,
     setupVolSlider(volSliderB);
 
     // Options
+    modeLabel.setFont(OpenWavLookAndFeel::getBodyFont(11.5f, false));
+    modeLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
+    addAndMakeVisible(modeLabel);
+
+    modeBox.addItem("Sum (A + B)", 1);
+    modeBox.addItem("Spectral Morph (A x B)", 2);
+    modeBox.setSelectedId(1, juce::dontSendNotification);
+    modeBox.onChange = [this] {
+        const bool isMorph = (modeBox.getSelectedId() == 2);
+        morphLabel.setVisible(isMorph);
+        morphSlider.setVisible(isMorph);
+        mergeButton.setButtonText(isMorph ? "Morph & Save WAV..." : "Merge & Save WAV...");
+    };
+    addAndMakeVisible(modeBox);
+
+    morphLabel.setFont(OpenWavLookAndFeel::getBodyFont(11.5f, false));
+    morphLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
+    addChildComponent(morphLabel);
+
+    morphSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+    morphSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 52, 22);
+    morphSlider.setRange(0.0, 100.0, 1.0);
+    morphSlider.setValue(50.0, juce::dontSendNotification);
+    morphSlider.setTextValueSuffix("%");
+    morphSlider.setDoubleClickReturnValue(true, 50.0);
+    addChildComponent(morphSlider);
+
     normalizeToggle.setToggleState(true, juce::dontSendNotification);
     addAndMakeVisible(normalizeToggle);
 
@@ -163,7 +191,7 @@ MergeSamplesDialog::MergeSamplesDialog(AudioEngine& engine,
         setSampleFile(false, initialSampleB);
 
     updateInfoSummary();
-    setSize(520, 324);
+    setSize(520, 366);
 }
 
 void MergeSamplesDialog::paint(juce::Graphics& g)
@@ -205,9 +233,14 @@ void MergeSamplesDialog::resized()
     volLabelB.setBounds(28, 198, 48, 24);
     volSliderB.setBounds(78, 196, w - 106, 28);
 
-    // Options row
-    normalizeToggle.setBounds(18, 244, 240, 26);
-    infoLabel.setBounds(264, 244, w - 282, 26);
+    // Options rows
+    modeLabel.setBounds(18, 244, 42, 24);
+    modeBox.setBounds(62, 244, 178, 24);
+    morphLabel.setBounds(252, 244, 46, 24);
+    morphSlider.setBounds(300, 242, w - 318, 28);
+
+    normalizeToggle.setBounds(18, 280, 240, 26);
+    infoLabel.setBounds(264, 280, w - 282, 26);
 
     // Footer buttons
     const int btnY = getHeight() - 44;
@@ -399,6 +432,146 @@ bool MergeSamplesDialog::renderSummedBuffer(const juce::File& fileA,
     return true;
 }
 
+bool MergeSamplesDialog::renderSpectralMorphBuffer(const juce::File& fileA,
+                                                   float gainDbA,
+                                                   const juce::File& fileB,
+                                                   float gainDbB,
+                                                   float morphAmount,
+                                                   bool normalizePeak,
+                                                   juce::AudioBuffer<float>& outBuffer,
+                                                   double& outSampleRate,
+                                                   juce::String& outError)
+{
+    if (!fileA.existsAsFile() || !fileB.existsAsFile())
+    {
+        outError = "Please select both Sample A and Sample B.";
+        return false;
+    }
+
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+
+    juce::AudioBuffer<float> bufA, bufB;
+    double sr1 = 44100.0, sr2 = 44100.0;
+    if (!readFileToBuffer(fm, fileA, bufA, sr1, outError))
+        return false;
+    if (!readFileToBuffer(fm, fileB, bufB, sr2, outError))
+        return false;
+
+    const double targetSr = std::max(sr1, sr2);
+    resampleBufferIfNeeded(bufA, sr1, targetSr);
+    resampleBufferIfNeeded(bufB, sr2, targetSr);
+
+    const int outCh = juce::jlimit(1, 2, std::max(bufA.getNumChannels(), bufB.getNumChannels()));
+    const int outLen = std::max(bufA.getNumSamples(), bufB.getNumSamples());
+    const float linA = juce::Decibels::decibelsToGain(gainDbA, -96.0f);
+    const float linB = juce::Decibels::decibelsToGain(gainDbB, -96.0f);
+    const float m = juce::jlimit(0.0f, 1.0f, morphAmount);
+
+    constexpr int fftOrder = 10; // 1024-pt STFT
+    constexpr int fftSize = 1 << fftOrder;
+    constexpr int hop = fftSize / 4;
+    constexpr int numBins = fftSize / 2 + 1;
+    juce::dsp::FFT fft(fftOrder);
+    juce::dsp::WindowingFunction<float> window(fftSize, juce::dsp::WindowingFunction<float>::hann);
+    std::vector<float> winWeights(fftSize, 1.0f);
+    window.multiplyWithWindowingTable(winWeights.data(), fftSize);
+
+    outBuffer.setSize(outCh, outLen);
+    outBuffer.clear();
+
+    std::vector<float> fftA(fftSize * 2, 0.0f);
+    std::vector<float> fftB(fftSize * 2, 0.0f);
+    std::vector<float> outAccum(static_cast<size_t>(outLen), 0.0f);
+    std::vector<float> winAccum(static_cast<size_t>(outLen), 0.0f);
+
+    const int chA = bufA.getNumChannels();
+    const int lenA = bufA.getNumSamples();
+    const int chB = bufB.getNumChannels();
+    const int lenB = bufB.getNumSamples();
+
+    float peak = 0.0f;
+    for (int ch = 0; ch < outCh; ++ch)
+    {
+        const float* srcA = bufA.getReadPointer(std::min(ch, chA - 1));
+        const float* srcB = bufB.getReadPointer(std::min(ch, chB - 1));
+        std::fill(outAccum.begin(), outAccum.end(), 0.0f);
+        std::fill(winAccum.begin(), winAccum.end(), 0.0f);
+
+        for (int pos = 0; pos < outLen; pos += hop)
+        {
+            std::fill(fftA.begin(), fftA.end(), 0.0f);
+            std::fill(fftB.begin(), fftB.end(), 0.0f);
+            const int avail = std::min(fftSize, outLen - pos);
+            for (int i = 0; i < avail; ++i)
+            {
+                const float w = winWeights[static_cast<size_t>(i)];
+                if (pos + i < lenA) fftA[static_cast<size_t>(i)] = srcA[pos + i] * linA * w;
+                if (pos + i < lenB) fftB[static_cast<size_t>(i)] = srcB[pos + i] * linB * w;
+            }
+
+            fft.performRealOnlyForwardTransform(fftA.data(), true);
+            fft.performRealOnlyForwardTransform(fftB.data(), true);
+
+            // Geometric magnitude morph + blend toward B's carrier phase above 50%
+            for (int b = 0; b < numBins; ++b)
+            {
+                const size_t ri = static_cast<size_t>(b * 2);
+                const float reA = fftA[ri], imA = fftA[ri + 1];
+                const float reB = fftB[ri], imB = fftB[ri + 1];
+                const float magA = std::sqrt(reA * reA + imA * imA);
+                const float magB = std::sqrt(reB * reB + imB * imB);
+                const float morphedMag = std::pow(std::max(1.0e-7f, magA), 1.0f - m)
+                                       * std::pow(std::max(1.0e-7f, magB), m);
+
+                // Use A's phase when m <= 0.5, smoothly switching to B's phase above 0.5
+                const float srcRe = (m <= 0.5f) ? reA : reB;
+                const float srcIm = (m <= 0.5f) ? imA : imB;
+                const float srcMag = (m <= 0.5f) ? magA : magB;
+                const float scale = (srcMag > 1.0e-6f) ? (morphedMag / srcMag) : 0.0f;
+
+                fftA[ri] = srcRe * scale;
+                fftA[ri + 1] = srcIm * scale;
+            }
+
+            fft.performRealOnlyInverseTransform(fftA.data());
+            for (int i = 0; i < avail; ++i)
+            {
+                const float w = winWeights[static_cast<size_t>(i)];
+                outAccum[static_cast<size_t>(pos + i)] += fftA[static_cast<size_t>(i)] * w;
+                winAccum[static_cast<size_t>(pos + i)] += w * w;
+            }
+        }
+
+        float* dst = outBuffer.getWritePointer(ch);
+        for (int i = 0; i < outLen; ++i)
+        {
+            const float norm = winAccum[static_cast<size_t>(i)];
+            const float v = (norm > 1.0e-5f) ? (outAccum[static_cast<size_t>(i)] / norm) : 0.0f;
+            dst[i] = v;
+            peak = std::max(peak, std::abs(v));
+        }
+    }
+
+    if (normalizePeak && peak > 0.0001f)
+    {
+        const float targetPeak = juce::Decibels::decibelsToGain(-0.3f);
+        outBuffer.applyGain(targetPeak / peak);
+    }
+    else if (peak > 1.0f)
+    {
+        for (int ch = 0; ch < outCh; ++ch)
+        {
+            float* dst = outBuffer.getWritePointer(ch);
+            for (int i = 0; i < outLen; ++i)
+                dst[i] = juce::jlimit(-1.0f, 1.0f, dst[i]);
+        }
+    }
+
+    outSampleRate = targetSr;
+    return true;
+}
+
 bool MergeSamplesDialog::writeWav24Bit(const juce::AudioBuffer<float>& buffer,
                                        double sampleRate,
                                        const juce::File& outputFile,
@@ -443,10 +616,18 @@ void MergeSamplesDialog::performPreview()
     juce::AudioBuffer<float> summed;
     double outSr = 44100.0;
     juce::String err;
-    if (!renderSummedBuffer(sampleFileA, static_cast<float>(volSliderA.getValue()),
-                            sampleFileB, static_cast<float>(volSliderB.getValue()),
-                            normalizeToggle.getToggleState(),
-                            summed, outSr, err))
+    const bool isMorph = (modeBox.getSelectedId() == 2);
+    const bool ok = isMorph
+                        ? renderSpectralMorphBuffer(sampleFileA, static_cast<float>(volSliderA.getValue()),
+                                                    sampleFileB, static_cast<float>(volSliderB.getValue()),
+                                                    static_cast<float>(morphSlider.getValue() * 0.01),
+                                                    normalizeToggle.getToggleState(),
+                                                    summed, outSr, err)
+                        : renderSummedBuffer(sampleFileA, static_cast<float>(volSliderA.getValue()),
+                                             sampleFileB, static_cast<float>(volSliderB.getValue()),
+                                             normalizeToggle.getToggleState(),
+                                             summed, outSr, err);
+    if (!ok)
     {
         ToastOverlay::show("Preview failed: " + err, true);
         return;
@@ -468,17 +649,26 @@ void MergeSamplesDialog::performMergeAndSave()
     juce::AudioBuffer<float> summed;
     double outSr = 44100.0;
     juce::String err;
-    if (!renderSummedBuffer(sampleFileA, static_cast<float>(volSliderA.getValue()),
-                            sampleFileB, static_cast<float>(volSliderB.getValue()),
-                            normalizeToggle.getToggleState(),
-                            summed, outSr, err))
+    const bool isMorph = (modeBox.getSelectedId() == 2);
+    const bool ok = isMorph
+                        ? renderSpectralMorphBuffer(sampleFileA, static_cast<float>(volSliderA.getValue()),
+                                                    sampleFileB, static_cast<float>(volSliderB.getValue()),
+                                                    static_cast<float>(morphSlider.getValue() * 0.01),
+                                                    normalizeToggle.getToggleState(),
+                                                    summed, outSr, err)
+                        : renderSummedBuffer(sampleFileA, static_cast<float>(volSliderA.getValue()),
+                                             sampleFileB, static_cast<float>(volSliderB.getValue()),
+                                             normalizeToggle.getToggleState(),
+                                             summed, outSr, err);
+    if (!ok)
     {
         ToastOverlay::show("Merge failed: " + err, true);
         return;
     }
 
+    const juce::String sep = isMorph ? " x " : " + ";
     const juce::String defaultName = juce::File::createLegalFileName(
-        sampleFileA.getFileNameWithoutExtension() + " + " + sampleFileB.getFileNameWithoutExtension() + ".wav");
+        sampleFileA.getFileNameWithoutExtension() + sep + sampleFileB.getFileNameWithoutExtension() + ".wav");
     const juce::File defaultFile = sampleFileA.getParentDirectory().getChildFile(defaultName);
 
     auto chooser = std::make_shared<juce::FileChooser>(

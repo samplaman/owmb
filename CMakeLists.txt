@@ -231,6 +231,8 @@ target_sources(OpenWav PRIVATE
     Source/Audio/AudioEngine.cpp
     Source/Audio/LorisResynthesizer.h
     Source/Audio/LorisResynthesizer.cpp
+    Source/Audio/WavetableConverter.h
+    Source/Audio/WavetableConverter.cpp
     Source/Audio/AutoSamplerEngine.h
     Source/Audio/AutoSamplerEngine.cpp
     Source/Audio/WaveScriptDSP.h

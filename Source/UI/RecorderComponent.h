@@ -8,18 +8,36 @@
 
 #include "../Audio/AudioEngine.h"
 #include "../Database/TagDatabaseManager.h"
-#include <cmath>
-#include <algorithm>
-#include <cstring>
 #include <vector>
+#include <memory>
+#include <functional>
 
 namespace openwav
 {
 
+/**
+ * Full-height DAW-style Multi-Lane Instrument Recorder & Sample Mapper.
+ * Each take lives in its own independent scrollable lane with:
+ *   - Independent Arm / Play / Mute / Delete controls
+ *   - Per-lane waveform preview with draggable Start/End trim handles
+ *   - Inline Root Note (+ Auto pitch detect), Key Range (Lo-Hi), Vel Range (Lo-Hi), and RR group
+ *   - One-click per-lane or batch export directly into Sample Map
+ */
 class RecorderComponent : public juce::Component,
                           public juce::Timer
 {
 public:
+    struct ExportedRegionMapping
+    {
+        MediaItem item;
+        int rootNote { 60 };
+        int keyLow { 60 };
+        int keyHigh { 60 };
+        int velLow { 0 };
+        int velHigh { 127 };
+        int roundRobinIndex { 1 };
+    };
+
     RecorderComponent(AudioEngine& engine, TagDatabaseManager& db);
     ~RecorderComponent() override;
 
@@ -27,98 +45,161 @@ public:
     void resized() override;
     void lookAndFeelChanged() override;
     void visibilityChanged() override;
-    void mouseMove(const juce::MouseEvent& e) override;
-    void mouseDown(const juce::MouseEvent& e) override;
-    void mouseDrag(const juce::MouseEvent& e) override;
-    void mouseUp(const juce::MouseEvent& e) override;
-    void mouseDoubleClick(const juce::MouseEvent& e) override;
     bool keyPressed(const juce::KeyPress& key) override;
-
     void timerCallback() override;
 
     std::function<void(const MediaItem&)> onRecordingSaved;
     std::function<void(const MediaItem&)> onSendToEditor;
     std::function<void(const MediaItem&)> onSendToSampleMap;
+    std::function<void(const std::vector<ExportedRegionMapping>&)> onSendRegionsToSampleMap;
     std::function<void()> onOpenAudioSettings;
 
+    // Reflect edits made in the Waveform Editor back into the matching recording lane
+    void syncEditedLanesFromEngine();
+    void notifyFileEditedInEditor(const juce::File& editedFile);
+
 private:
-    struct RecordedTake
+    struct RecordingLaneData
     {
-        juce::String name;
+        juce::String label;
         juce::AudioBuffer<float> buffer;
         double sampleRate { 44100.0 };
+        std::vector<float> peaks;
+        double trimStartRatio { 0.0 };
+        double trimEndRatio { 1.0 };
+        int rootNote { 60 };
+        int keyLow { 60 };
+        int keyHigh { 60 };
+        int velLow { 0 };
+        int velHigh { 127 };
+        int roundRobinIndex { 1 };
+        bool muted { false };
+        juce::File lastExportedFile;     // File sent to Editor/Library for round-trip sync
+        bool editedInEditor { false };   // Shows "Edited" badge after syncing back from Editor
+        bool hasBeenSentToEditor { false };
     };
 
+    class LaneRowComponent;
+
+    // Transport / recording actions
     void toggleRecording();
     void togglePauseRecording();
-    void clearCurrentTake();
-    void trimCurrentTake();
-    void saveAndAddToLibrary();
-    bool saveCurrentTakeToDiskAndDb(MediaItem& outItem, bool autoPreview);
-    void playPreview();
+    void stopAndCaptureIntoLane();
     void updateInputState();
     void beginCountdownOrRecord();
-    void storeTakeSnapshot();
-    void loadTakeIntoView(int takeIndex);
-    void syncGlobalWaveformToCurrentTake();
-    void resetEq();
+    void playLane(int laneIndex);
+    void detectLanePitch(int laneIndex);
+    void autoTrimBufferSilence(juce::AudioBuffer<float>& buf, double sr) const;
 
-    juce::Point<float> getEqNodeScreenPos(float freq, float gainDb, juce::Rectangle<float> eqBounds) const;
-    void updateEqNodeFromScreenPos(int nodeIdx, juce::Point<float> pos, juce::Rectangle<float> eqBounds);
+    // Lane management
+    int addNewLane(int suggestedRootNote = -1, int suggestedRr = 1);
+    void deleteLane(int laneIndex);
+    void armLane(int laneIndex);
+    void rebuildLaneRows();
+    void refreshHeaderStats();
+    void computeLanePeaks(RecordingLaneData& lane) const;
+
+    // Export to Disk / DB / Sample Map
+    bool exportSingleLaneToDiskAndDb(const RecordingLaneData& lane,
+                                     const juce::File& outDir,
+                                     int laneNumber,
+                                     ExportedRegionMapping& outMapping);
+    void mapSingleLaneToSampleMap(int laneIndex);
+    void mapAllLanesToSampleMap();
+    void saveSelectedLaneToLibrary();
+    void sendSelectedLaneToEditor();
+    void sendLaneToEditor(int laneIndex);
+    void duplicateLane(int laneIndex);
+
+    // Project persistence (.owmbrec manifest + sibling _audio/ WAV folder)
+    void promptNewOrOpenProject();
+    void startNewProject(bool clearNameToDefault = true);
+    void openProjectDialog();
+    void saveProjectDialog(bool forceSaveAs = false);
+    bool saveProjectToFile(const juce::File& projectFile);
+    bool loadProjectFromFile(const juce::File& projectFile);
+    void updateProjectTitleLabel();
+    void markProjectDirty();
+
+    // Live Chromatic Tuner
+    void updateLiveTuner();
+    void applyTunerNoteToSelectedLane();
 
     AudioEngine& audioEngine;
     TagDatabaseManager& dbManager;
 
-    // DAW Transport Controls
+    // ── Project Bar ──
+    juce::Label projectTitleLabel;
+    juce::TextButton newProjectButton { "New" };
+    juce::TextButton openProjectButton { "Open" };
+    juce::TextButton saveProjectButton { "Save Project" };
+    juce::TextButton saveAsProjectButton { "Save As" };
+    juce::File currentProjectFile;
+    bool projectDirty { false };
+    bool hasPromptedForProject { false };
+    std::unique_ptr<juce::FileChooser> projectFileChooser;
+
+    // ── Top Transport Bar ──
     juce::TextButton recordButton { "REC" };
     juce::TextButton pauseButton { "PAUSE" };
-    juce::TextButton clearButton { "CLEAR" };
-    juce::TextButton previewButton { "PLAY" };
-    juce::TextButton trimButton { "TRIM" };
-    juce::TextButton saveButton { "Save to Library" };
-    juce::TextButton toEditorButton { "To Editor" };
-    juce::TextButton toSamplerButton { "To Sampler" };
-    juce::TextButton audioSetupButton { "Audio Setup" };
-
-    juce::ToggleButton monitorButton { "Monitor" };
-    juce::ToggleButton metronomeButton { "Click" };
-    juce::ToggleButton waitSignalButton { "Wait Signal" };
-    juce::Slider bpmSlider;
-    juce::Label bpmLabel { {}, "120 BPM" };
-
-    juce::Slider inputGainSlider;
-    juce::Label inputGainLabel { {}, "Gain: 0.0 dB" };
-
-    juce::Label channelLabel { {}, "Input:" };
-    juce::ComboBox channelSelector;
-
-    juce::Label countInLabel { {}, "Count-In:" };
-    juce::ComboBox countInSelector;
-
-    juce::Label nameLabel { {}, "Name:" };
-    juce::TextEditor nameEditor;
-
-    juce::Label tagsLabel { {}, "Tags:" };
-    juce::TextEditor tagsEditor;
-
-    juce::ToggleButton lowCutButton { "80Hz Low Cut" };
-    juce::ToggleButton normalizeButton { "Auto-Normalize" };
-    juce::TextButton resetEqButton { "Reset EQ" };
-
-    juce::ComboBox takeSelector;
-    juce::Label takeLabel { {}, "Takes:" };
-
+    juce::TextButton stopButton { "STOP" };
     juce::Label timeLabel;
     juce::Label formatInfoLabel;
+    juce::ToggleButton monitorButton { "Monitor" };
+    juce::ToggleButton waitSignalButton { "Wait" };
+    juce::ToggleButton metronomeButton { "Click" };
+    juce::Slider bpmSlider;
+    juce::Label bpmLabel { {}, "120 BPM" };
+    juce::Label countInLabel { {}, "Count:" };
+    juce::ComboBox countInSelector;
+    juce::TextButton addLaneButton { "+ Lane" };
+    juce::TextButton mapAllButton { "Map All (0)" };
+
+    // ── Input & Capture Strip ──
+    juce::TextButton audioSetupButton { "Audio" };
+    juce::ComboBox channelSelector;
+    juce::Label inputGainLabel { {}, "0.0 dB" };
+    juce::Slider inputGainSlider;
+    juce::Label nameLabel { {}, "Name:" };
+    juce::TextEditor nameEditor;
+    juce::ToggleButton autoTrimButton { "Trim" };
+    juce::ToggleButton normalizeButton { "Norm" };
+    juce::TextButton saveSelectedButton { "Save" };
+    juce::TextButton toEditorButton { "Edit" };
+    juce::TextButton clearAllButton { "Clear" };
     juce::Label statusLabel;
 
+    // ── Full-Height Scrollable Lanes Area ──
+    juce::Viewport lanesViewport;
+    juce::Component lanesContainer;
+    std::vector<std::unique_ptr<RecordingLaneData>> lanes;
+    juce::OwnedArray<LaneRowComponent> laneRows;
+    int armedLaneIndex { -1 };
+    int selectedLaneIndex { -1 };
+    int lastSentToEditorLaneIndex { -1 };
+
     // Metering & Clip Hold
+    juce::Rectangle<float> projectCardBounds;
+    juce::Rectangle<float> transportCardBounds;
+    juce::Rectangle<float> inputCardBounds;
+    juce::Rectangle<float> tunerCardBounds;
+    juce::Rectangle<float> tunerGaugeBounds;
+    juce::TextButton tunerUseRootButton { "Use Root" };
+    float tunerDetectedHz { 0.0f };
+    int tunerDetectedMidi { -1 };
+    float tunerSmoothedCents { 0.0f };
+    int tunerHoldFrames { 0 };
+    bool tunerHasPitch { false };
+    std::array<float, 2048> tunerSampleScratch {};
+    std::array<float, 1024> tunerYinDiff {};
+    juce::Rectangle<float> lanesCardBounds;
+    juce::Rectangle<float> columnHeaderBounds;
+    int lastViewportScrollX { -1 };
+    juce::Rectangle<float> meterBounds;
     float smoothLeftLevel { 0.0f };
     float smoothRightLevel { 0.0f };
     float peakHoldLeft { 0.0f };
     float peakHoldRight { 0.0f };
-    uint32_t peakHoldTimeL { 0 };
-    uint32_t peakHoldTimeR { 0 };
     bool clipLeft { false };
     bool clipRight { false };
 
@@ -129,32 +210,9 @@ private:
     int countdownValue { 3 };
     int beatCounter { 0 };
     uint32_t lastBeatMs { 0 };
-    float flashAlpha { 0.0f };
 
-    // Recorded Takes & Trim Handles
-    std::vector<RecordedTake> takes;
-    int activeTakeIndex { -1 };
-    double trimStartRatio { 0.0 };
-    double trimEndRatio { 1.0 };
-    bool hasRecordedBuffer { false };
-    juce::File lastSavedFile;
     juce::File lastPreviewTempFile;
     int previewTempCounter { 0 };
-
-    // Interactive Waveform / Trim / Meter Hitboxes
-    juce::Rectangle<float> cachedScopeArea;
-    juce::Rectangle<float> cachedMeterArea;
-    enum class DragMode { None, EqNode, TrimStart, TrimEnd, WaveDragOut };
-    DragMode dragMode { DragMode::None };
-    bool externalDragStarted { false };
-
-    // Interactive 9-Band Parametric EQ Parameters
-    std::array<float, 9> eqFreqs { 60.0f, 120.0f, 250.0f, 500.0f, 1000.0f, 2000.0f, 4000.0f, 8000.0f, 16000.0f };
-    std::array<float, 9> eqGains { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-
-    juce::Rectangle<float> cachedEqArea;
-    int draggedNodeIndex { -1 };
-    int hoveredNodeIndex { -1 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(RecorderComponent)
 };

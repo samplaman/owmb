@@ -49,6 +49,17 @@ public:
                                    double& outSampleRate,
                                    juce::String& outError);
 
+    // Cross-synthesis STFT spectral morph (hybridizes magnitude spectra of A and B)
+    static bool renderSpectralMorphBuffer(const juce::File& fileA,
+                                          float gainDbA,
+                                          const juce::File& fileB,
+                                          float gainDbB,
+                                          float morphAmount,
+                                          bool normalizePeak,
+                                          juce::AudioBuffer<float>& outBuffer,
+                                          double& outSampleRate,
+                                          juce::String& outError);
+
     static bool writeWav24Bit(const juce::AudioBuffer<float>& buffer,
                               double sampleRate,
                               const juce::File& outputFile,
@@ -93,6 +104,10 @@ private:
     juce::Slider volSliderB;
 
     juce::ToggleButton normalizeToggle { "Normalize output peak (-0.3 dB)" };
+    juce::Label modeLabel { {}, "Mode" };
+    juce::ComboBox modeBox;
+    juce::Label morphLabel { {}, "Morph" };
+    juce::Slider morphSlider;
     juce::Label infoLabel { {}, "" };
 
     juce::TextButton previewButton { "Preview" };

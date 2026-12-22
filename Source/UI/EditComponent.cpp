@@ -448,6 +448,12 @@ EditComponent::EditComponent(AudioEngine& engine)
     };
     setupMenuBtn(selectMenuButton, "Selection: Select All, Deselect, Crop, Reset, Snap 0-X", [this] { showSelectMenu(); });
     setupMenuBtn(processMenuButton, "Process: Silence, Reverse, Normalize, Gain, Auto-Trim, Bake Fades", [this] { showProcessMenu(); });
+
+    deleteRegionButton.setComponentID("textOnlyMenuBtn");
+    deleteRegionButton.setTooltip("Delete Selected Time Region (Backspace / Delete)");
+    deleteRegionButton.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::favoriteRed.withAlpha(0.18f));
+    deleteRegionButton.onClick = [this] { deleteSelectedRegion(); };
+    addAndMakeVisible(deleteRegionButton);
     setupMenuBtn(loopMenuButton, "Loop: Loop to Selection, Snap Loop 0-X, Preview Seam", [this] { showLoopMenu(); });
     setupMenuBtn(spectralShapeMenuButton, "Spectral Selection Shape", [this] { showSpectralShapeMenu(); });
     setupMenuBtn(spectralToolsMenuButton, "Spectral Processing Tools", [this] { showSpectralToolsMenu(); });
@@ -772,6 +778,7 @@ void EditComponent::updateControlVisibility()
     processMenuButton.setVisible(showWaveformTools);
     loopMenuButton.setVisible(showWaveformTools);
     moreDspButton.setVisible(showWaveformTools);
+    deleteRegionButton.setVisible(showWaveformTools);
     spectralShapeMenuButton.setVisible(showSpectralTools);
     spectralToolsMenuButton.setVisible(showSpectralTools);
 
@@ -874,6 +881,8 @@ void EditComponent::resized()
         loopMenuButton.setBounds(row2.removeFromLeft(64));
         row2.removeFromLeft(iconBtnGap);
         moreDspButton.setBounds(row2.removeFromLeft(88));
+        row2.removeFromLeft(8);
+        deleteRegionButton.setBounds(row2.removeFromLeft(116));
     }
     juce::ignoreUnused(iconBtnWidth, iconBtnGap);
 
@@ -1045,7 +1054,13 @@ static juce::String formatTime(double seconds)
 //  Paint
 bool EditComponent::hasAudioToEdit() const
 {
-    return isSliceEditingActive || totalDurationSecs > 0.0 || audioEngine.getTotalLengthSeconds() > 0.0 || audioEngine.isCurrentSampleInSampler();
+    return isSliceEditingActive || (explicitlySentEditorFilePath.isNotEmpty() && totalDurationSecs > 0.0);
+}
+
+void EditComponent::setEditorTargetFile(const juce::String& filePath)
+{
+    explicitlySentEditorFilePath = filePath;
+    sampleLoaded(filePath);
 }
 
 // ─────────────────────────────────────────────────────────
@@ -1056,8 +1071,8 @@ void EditComponent::paint(juce::Graphics& g)
     if (!hasAudioToEdit())
     {
         OpenWavLookAndFeel::drawEmptyState(g, getLocalBounds(),
-            "No Sample Loaded",
-            "Select a sample in List/Cloud or drop an audio file here to edit.");
+            "No File Sent to Editor",
+            "Use 'Edit' / 'Send to Editor' from Library, Folders, or Recorder to open a file here.");
         return;
     }
 
@@ -2656,6 +2671,41 @@ void EditComponent::cropToSelection()
     }
 }
 
+void EditComponent::deleteSelectedRegion()
+{
+    if (!hasAudioToEdit())
+        return;
+
+    const double startR = audioEngine.getSampleStartRatio();
+    const double endR = audioEngine.getSampleEndRatio();
+    if (endR <= startR + 0.0001)
+    {
+        ToastOverlay::show("Select a time region to delete", true);
+        return;
+    }
+
+    const double removedSecs = std::max(0.0, (endR - startR) * totalDurationSecs);
+    pushUndoState();
+    if (audioEngine.deleteSelection(startR, endR))
+    {
+        loopInRatio = 0.0;
+        loopOutRatio = 1.0;
+        loopMarkersSet = false;
+        totalDurationSecs = audioEngine.getTotalLengthSeconds();
+        spectrogramGenerated = false;
+        if (isSpectralView)
+            generateSpectrogram();
+        scrollOffset = juce::jlimit(0.0, std::max(0.0, 1.0 - (1.0 / std::max(1.0, zoomLevel))), scrollOffset);
+        updateSelectionStats();
+        repaint();
+        ToastOverlay::show("Deleted time selection (" + juce::String(removedSecs, 2) + "s)");
+    }
+    else
+    {
+        ToastOverlay::show("Select a sub-region to delete (cannot delete entire file)", true);
+    }
+}
+
 void EditComponent::resetSelection()
 {
     if (!hasAudioToEdit()) return;
@@ -2801,6 +2851,14 @@ bool EditComponent::keyPressed(const juce::KeyPress& key)
     if (sm.matches("transport.play_pause", key))
     {
         playPauseButton.triggerClick();
+        return true;
+    }
+    if (noMods && !shift && (key.getKeyCode() == juce::KeyPress::backspaceKey || key.getKeyCode() == juce::KeyPress::deleteKey))
+    {
+        if (isSpectralView && hasSpectralBoxSelection)
+            removeSpectralSelection();
+        else if (hasAudioToEdit())
+            deleteSelectedRegion();
         return true;
     }
     if (sm.matches("edit.silence_selection", key))
@@ -3774,6 +3832,10 @@ void EditComponent::playbackStateChanged(bool isPlaying)
 
 void EditComponent::sampleLoaded(const juce::String& filePath)
 {
+    // Only display and edit files that were explicitly sent to the Editor.
+    if (filePath.isNotEmpty() && (explicitlySentEditorFilePath.isEmpty() || filePath != explicitlySentEditorFilePath))
+        return;
+
     if (filePath.isEmpty())
     {
         lastLoadedFilePath.clear();
@@ -4149,6 +4211,8 @@ void EditComponent::setState(const EditComponentState& state)
             {
                 audioEngine.loadFile(f, false, true);
             }
+            explicitlySentEditorFilePath = state.filePath;
+            lastLoadedFilePath = state.filePath;
             sampleNameLabel.setText(f.getFileName(), juce::dontSendNotification);
             totalDurationSecs = audioEngine.getTotalLengthSeconds();
             audioEngine.setSampleRange(state.sampleStartRatio, state.sampleEndRatio);
@@ -4548,7 +4612,7 @@ void EditComponent::showSelectMenu()
                     break;
                 case 12: pushUndoState(); refreshAfterLengthChange(audioEngine.pasteClipboardAt(s0, s1, false)); break;
                 case 13: pushUndoState(); refreshAfterLengthChange(audioEngine.pasteClipboardAt(s0, s1, true)); break;
-                case 14: pushUndoState(); refreshAfterLengthChange(audioEngine.deleteSelection(s0, s1)); break;
+                case 14: deleteSelectedRegion(); break;
                 case 15: pushUndoState(); refreshAfterLengthChange(audioEngine.duplicateSelection(s0, s1)); break;
                 case 16: pushUndoState(); refreshAfterLengthChange(audioEngine.insertSilenceAt(s0, 0.5)); break;
                 default: break;
@@ -4561,6 +4625,7 @@ void EditComponent::showProcessMenu()
     const bool hasAudio = hasAudioToEdit();
     const bool isStereo = hasAudio && audioEngine.getNumChannels() >= 2;
     juce::PopupMenu menu;
+    menu.addItem(16, TRANS("Delete Time Selection (Ripple)"), hasAudio);
     menu.addItem(1, TRANS("Silence Selection"), hasAudio);
     menu.addItem(2, TRANS("Reverse Selection"), hasAudio);
     menu.addItem(3, TRANS("Normalize Peak (0 dB)"), hasAudio);
@@ -4609,6 +4674,7 @@ void EditComponent::showProcessMenu()
                 case 13: pushUndoState(); refreshSimple(audioEngine.noiseGateSelection(s0, s1, -40.0f)); break;
                 case 14: pushUndoState(); refreshSimple(audioEngine.extractChannelToBoth(s0, s1, 0)); break;
                 case 15: pushUndoState(); refreshSimple(audioEngine.extractChannelToBoth(s0, s1, 1)); break;
+                case 16: deleteSelectedRegion(); break;
                 case 8:
                 {
                     juce::Component::SafePointer<EditComponent> safeThis(this);
@@ -4619,7 +4685,11 @@ void EditComponent::showProcessMenu()
                         {},
                         [safeThis](const juce::File& mergedFile) {
                             if (safeThis != nullptr && mergedFile.existsAsFile())
-                                safeThis->audioEngine.loadFile(mergedFile, false);
+                            {
+                                safeThis->audioEngine.loadFile(mergedFile, false, true);
+                                safeThis->audioEngine.snapshotOriginalForEditing();
+                                safeThis->setEditorTargetFile(mergedFile.getFullPathName());
+                            }
                         });
                     break;
                 }
@@ -4634,6 +4704,7 @@ void EditComponent::showLoopMenu()
     juce::PopupMenu menu;
     menu.addItem(1, TRANS("Loop to Selection"), hasAudio);
     menu.addItem(2, TRANS("Snap Loop to Zero-Crossings"), hasAudio);
+    menu.addItem(5, TRANS("Auto-Find Seamless Loop"), hasAudio);
     menu.addSeparator();
     menu.addItem(3, TRANS("Preview Loop Seam"), hasAudio);
     menu.addItem(4, TRANS("Bake Loop Crossfade (25 ms)"), hasAudio);
@@ -4646,6 +4717,23 @@ void EditComponent::showLoopMenu()
                 case 1: loopToSelectionButton.triggerClick(); break;
                 case 2: snapLoopZeroButton.triggerClick(); break;
                 case 3: previewLoopSeam(); break;
+                case 5:
+                {
+                    double li = 0.0, lo = 1.0;
+                    if (audioEngine.findBestLoopPoints(li, lo, 50.0))
+                    {
+                        loopInRatio = li;
+                        loopOutRatio = lo;
+                        loopMarkersSet = true;
+                        repaint();
+                        ToastOverlay::show("Auto-found seamless loop points");
+                    }
+                    else
+                    {
+                        ToastOverlay::show("Sample is too short to auto-find a loop", true);
+                    }
+                    break;
+                }
                 case 4:
                     pushUndoState();
                     if (audioEngine.bakeLoopCrossfade(25.0))
@@ -4702,6 +4790,8 @@ void EditComponent::showSpectralToolsMenu()
     menu.addItem(24, TRANS("Learn Noise Profile (from Selection)"), hasAudio);
     menu.addItem(25, TRANS("Reduce Noise (Use Learned Profile)"), hasAudio && hasNoiseProf);
     menu.addItem(26, TRANS("De-bleed / Spectral Gate Band"), hasAudio);
+    menu.addItem(27, TRANS("Keep Harmonic Stem Only (HPSS)"), hasAudio);
+    menu.addItem(28, TRANS("Keep Percussive Stem Only (HPSS)"), hasAudio);
     menu.addSeparator();
     menu.addSectionHeader(TRANS("Spectral Sculpting"));
     menu.addItem(1, TRANS("Heal / Inpaint"), hasAudio);
@@ -4760,6 +4850,8 @@ void EditComponent::showSpectralToolsMenu()
                     break;
                 case 25: pushUndoState(); finishSpectral(audioEngine.applyLearnedNoiseReduction(s0, s1, 16.0f), "Spectral noise reduction applied"); break;
                 case 26: pushUndoState(); finishSpectral(audioEngine.spectralDeBleedRegion(s0, s1, f0, f1, 14.0f), "Spectral De-bleed applied"); break;
+                case 27: pushUndoState(); finishSpectral(audioEngine.separateHarmonicPercussive(s0, s1, true), "HPSS: kept harmonic stem"); break;
+                case 28: pushUndoState(); finishSpectral(audioEngine.separateHarmonicPercussive(s0, s1, false), "HPSS: kept percussive stem"); break;
                 default: break;
             }
         });

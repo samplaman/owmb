@@ -439,6 +439,9 @@ public:
     bool hasLearnedNoiseProfile() const;
     bool applyLearnedNoiseReduction(double startRatio, double endRatio, float reductionDb = 16.0f);
     bool spectralDeBleedRegion(double startRatio, double endRatio, float minFreqHz, float maxFreqHz, float reductionDb = 14.0f);
+    // Auto-Loop Finder (zero-crossing + normalized cross-correlation) and HPSS stem separation
+    bool findBestLoopPoints(double& outLoopInRatio, double& outLoopOutRatio, double minLoopMs = 50.0);
+    bool separateHarmonicPercussive(double startRatio, double endRatio, bool keepHarmonic);
     bool reverseSelection(double startRatio, double endRatio);
     bool deverbSelection(double startRatio, double endRatio, float amount = 0.6f);
     bool adjustGainSelection(double startRatio, double endRatio, float gaindB);
@@ -549,6 +552,7 @@ public:
     RecordingChannelMode getRecordingChannelMode() const { return channelMode.load(std::memory_order_relaxed); }
     double getRecordingDurationSeconds() const;
     void getLiveInputLevels(float& leftLevel, float& rightLevel) const;
+    bool getRecentInputSamplesForTuner(float* dest, int numSamples, double& sampleRate) const;
     bool getRecordedBufferCopy(juce::AudioBuffer<float>& destBuffer, double& sampleRate) const;
     juce::File saveRecordingToWav(const juce::String& baseFileName);
     void playMetronomeClick(bool isAccent = false);
@@ -655,6 +659,9 @@ private:
     std::atomic<int> recordingWritePosition { 0 };
     std::atomic<float> liveInputLeft { 0.0f };
     std::atomic<float> liveInputRight { 0.0f };
+    static constexpr int kTunerRingSize = 4096;
+    std::array<float, kTunerRingSize> tunerRingBuffer {};
+    std::atomic<int> tunerWritePosition { 0 };
 
     juce::Reverb reverbDSP;
     juce::Reverb::Parameters reverbParams;

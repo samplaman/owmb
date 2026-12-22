@@ -1,6 +1,7 @@
 #include "SampleMapComponent.h"
 #include "OpenWavLookAndFeel.h"
 #include "LorisResynthesisDialog.h"
+#include "../Audio/WavetableConverter.h"
 #include "ShortcutManager.h"
 #include "../Models/SfzParser.h"
 #include "../Models/DecentSamplerFormat.h"
@@ -1764,6 +1765,42 @@ static int parseRoundRobinFromFilename(const juce::String& filename)
 // ─────────────────────────────────────────────────────────
 //  Zone Actions & Operations
 // ─────────────────────────────────────────────────────────
+void SampleMapComponent::addSampleWithMapping(const MediaItem& item,
+                                              int rootNote,
+                                              int keyLow,
+                                              int keyHigh,
+                                              int velLow,
+                                              int velHigh,
+                                              int roundRobinIndex)
+{
+    SampleMapZone z;
+    z.filePath = item.filePath;
+    z.sampleName = item.fileName;
+    z.rootNote = juce::jlimit(0, 127, rootNote);
+    z.keyLow = juce::jlimit(0, 127, keyLow);
+    z.keyHigh = juce::jlimit(z.keyLow, 127, keyHigh);
+    z.velLow = juce::jlimit(0, 127, velLow);
+    z.velHigh = juce::jlimit(z.velLow, 127, velHigh);
+    z.roundRobinIndex = juce::jmax(1, roundRobinIndex);
+    z.outputBus = instrumentOutputBus;
+    z.attackMs = globalAttackMs;
+    z.decayMs = globalDecayMs;
+    z.sustainLevel = globalSustainLevel;
+    z.releaseMs = globalReleaseMs;
+
+    juce::File itemFile(item.filePath);
+    if (itemFile.existsAsFile())
+        audioEngine.loadFile(itemFile, false, true);
+
+    zones.push_back(std::move(z));
+    selectedZoneIndex = static_cast<int>(zones.size()) - 1;
+    selectedZoneIndices.clear();
+    selectedZoneIndices.insert(selectedZoneIndex);
+    resized();
+    repaint();
+    if (onStateChanged) onStateChanged();
+}
+
 void SampleMapComponent::addSample(const MediaItem& item)
 {
     SampleMapZone z;
@@ -2485,6 +2522,12 @@ void SampleMapComponent::showSaveMapMenu()
     m.addItem(9, "Export Bitwig / Studio One Multisample (.multisample)...", !zones.empty());
     m.addItem(10, "Export Soundbox Pack (.sbpack, unencrypted)...", !zones.empty());
     m.addItem(11, "Export HISE SampleMap (.xml + Samples/)...", !zones.empty());
+    m.addSeparator();
+    juce::PopupMenu wtSub;
+    wtSub.addItem(20, "Combined Morphing Wavetable (.wav, By Pitch)...", !zones.empty());
+    wtSub.addItem(21, "Combined Morphing Wavetable (.wav, By Velocity)...", !zones.empty());
+    wtSub.addItem(22, "Per-Sample Wavetables (Folder of .wav)...", !zones.empty());
+    m.addSubMenu("Convert Map to Wavetable (2048 smp/frame)", wtSub, !zones.empty());
 
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&saveMapButton),
         [this](int res) {
@@ -2499,6 +2542,9 @@ void SampleMapComponent::showSaveMapMenu()
             else if (res == 9) exportBitwigMultisamplePreset();
             else if (res == 10) exportSoundboxPack();
             else if (res == 11) exportHiseSampleMap();
+            else if (res == 20) convertMapToWavetable(0);
+            else if (res == 21) convertMapToWavetable(1);
+            else if (res == 22) convertMapToWavetable(2);
         });
 }
 
@@ -2518,6 +2564,12 @@ void SampleMapComponent::showExportBundleMenu()
     m.addItem(9, "Export Bitwig / Studio One Multisample (.multisample)...", !zones.empty());
     m.addItem(10, "Export Soundbox Pack (.sbpack, unencrypted)...", !zones.empty());
     m.addItem(11, "Export HISE SampleMap (.xml + Samples/)...", !zones.empty());
+    m.addSeparator();
+    juce::PopupMenu wtSub;
+    wtSub.addItem(20, "Combined Morphing Wavetable (.wav, By Pitch)...", !zones.empty());
+    wtSub.addItem(21, "Combined Morphing Wavetable (.wav, By Velocity)...", !zones.empty());
+    wtSub.addItem(22, "Per-Sample Wavetables (Folder of .wav)...", !zones.empty());
+    m.addSubMenu("Convert Map to Wavetable (2048 smp/frame)", wtSub, !zones.empty());
 
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&exportZipButton),
         [this](int res) {
@@ -2532,7 +2584,102 @@ void SampleMapComponent::showExportBundleMenu()
             else if (res == 9) exportBitwigMultisamplePreset();
             else if (res == 10) exportSoundboxPack();
             else if (res == 11) exportHiseSampleMap();
+            else if (res == 20) convertMapToWavetable(0);
+            else if (res == 21) convertMapToWavetable(1);
+            else if (res == 22) convertMapToWavetable(2);
         });
+}
+
+void SampleMapComponent::convertMapToWavetable(int mode)
+{
+    if (zones.empty())
+    {
+        ToastOverlay::show("Add samples to the map before converting to wavetable", true);
+        return;
+    }
+
+    std::vector<WavetableZoneInput> inputs;
+    inputs.reserve(zones.size());
+    for (const auto& z : zones)
+    {
+        if (z.filePath.isEmpty())
+            continue;
+        const juce::File f(z.filePath);
+        if (!f.existsAsFile())
+            continue;
+        WavetableZoneInput in;
+        in.audioFile = f;
+        in.name = z.sampleName.isNotEmpty() ? z.sampleName : f.getFileNameWithoutExtension();
+        in.rootNote = z.rootNote;
+        in.keyLow = z.keyLow;
+        in.keyHigh = z.keyHigh;
+        in.velLow = z.velLow;
+        in.velHigh = z.velHigh;
+        inputs.push_back(std::move(in));
+    }
+
+    if (inputs.empty())
+    {
+        ToastOverlay::show("No readable audio files in this sample map", true);
+        return;
+    }
+
+    if (mode == 2) // Per-sample folder export
+    {
+        auto chooser = std::make_shared<juce::FileChooser>(
+            "Select Folder for Per-Sample Wavetables",
+            juce::File::getSpecialLocation(juce::File::userDocumentsDirectory));
+
+        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+            [chooser, inputs = std::move(inputs)](const juce::FileChooser& fc) mutable {
+                const juce::File outDir = fc.getResult();
+                if (outDir == juce::File())
+                    return;
+                ToastOverlay::show("Converting " + juce::String(inputs.size()) + " sample(s) to wavetables...");
+                std::thread([inputs = std::move(inputs), outDir]() mutable {
+                    int exportedCount = 0;
+                    juce::String err;
+                    const bool ok = WavetableConverter::exportPerSampleWavetables(inputs, outDir, 16, exportedCount, err);
+                    juce::MessageManager::callAsync([ok, exportedCount, err, outDir]() {
+                        if (ok)
+                            ToastOverlay::show("Exported " + juce::String(exportedCount) + " wavetable(s) to " + outDir.getFileName());
+                        else
+                            ToastOverlay::show("Wavetable export failed: " + err, true);
+                    });
+                }).detach();
+            });
+    }
+    else // Combined morphing wavetable (0 = by pitch, 1 = by velocity)
+    {
+        const bool sortByVel = (mode == 1);
+        const juce::String defName = sortByVel ? "OWMB_Map_Velocity_WT.wav" : "OWMB_Map_Pitch_WT.wav";
+        auto chooser = std::make_shared<juce::FileChooser>(
+            "Save Combined Morphing Wavetable (.wav)",
+            juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(defName),
+            "*.wav");
+
+        chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+            [chooser, inputs = std::move(inputs), sortByVel](const juce::FileChooser& fc) mutable {
+                juce::File target = fc.getResult();
+                if (target == juce::File())
+                    return;
+                if (!target.hasFileExtension(".wav"))
+                    target = target.withFileExtension(".wav");
+
+                ToastOverlay::show("Building morphing wavetable from " + juce::String(inputs.size()) + " sample(s)...");
+                std::thread([inputs = std::move(inputs), target, sortByVel]() mutable {
+                    int totalFrames = 0;
+                    juce::String err;
+                    const bool ok = WavetableConverter::exportCombinedWavetable(inputs, target, 8, sortByVel, 4, totalFrames, err);
+                    juce::MessageManager::callAsync([ok, totalFrames, err, target]() {
+                        if (ok)
+                            ToastOverlay::show("Exported wavetable: " + target.getFileName() + " (" + juce::String(totalFrames) + " frames x 2048)");
+                        else
+                            ToastOverlay::show("Wavetable export failed: " + err, true);
+                    });
+                }).detach();
+            });
+    }
 }
 
 void SampleMapComponent::exportHiseSampleMap()
@@ -7165,6 +7312,12 @@ void SampleMapComponent::showSamplesMenu()
     rrSub.addItem(24, TRANS("Wide (±15 cents)"), true, std::abs(lorisRrDetuneCents - 15.0f) < 0.5f);
     menu.addSubMenu(TRANS("Generate RR Groups (Loris, per sample)"), rrSub, hasZones);
 
+    juce::PopupMenu wtSub;
+    wtSub.addItem(30, TRANS("Combined Morphing Wavetable (.wav, By Pitch)..."), hasZones);
+    wtSub.addItem(31, TRANS("Combined Morphing Wavetable (.wav, By Velocity)..."), hasZones);
+    wtSub.addItem(32, TRANS("Per-Sample Wavetables (Folder of .wav)..."), hasZones);
+    menu.addSubMenu(TRANS("Convert Map to Wavetable (2048 smp/frame)"), wtSub, hasZones);
+
     menu.addSeparator();
     menu.addItem(3, TRANS("Delete Selected Zone"), hasSelection);
 
@@ -7186,6 +7339,9 @@ void SampleMapComponent::showSamplesMenu()
                 case 22: lorisRrDetuneCents = 4.0f; break;
                 case 23: lorisRrDetuneCents = 8.0f; break;
                 case 24: lorisRrDetuneCents = 15.0f; break;
+                case 30: convertMapToWavetable(0); break;
+                case 31: convertMapToWavetable(1); break;
+                case 32: convertMapToWavetable(2); break;
                 default: break;
             }
         });
@@ -7249,6 +7405,11 @@ void SampleMapComponent::showFileMenu()
     menu.addSeparator();
     menu.addItem(3, TRANS("Save / Export Sample Map..."), hasZones);
     menu.addItem(4, TRANS("Export Bundle / ZIP..."), hasZones);
+    juce::PopupMenu wtSub;
+    wtSub.addItem(10, TRANS("Combined Morphing Wavetable (.wav, By Pitch)..."), hasZones);
+    wtSub.addItem(11, TRANS("Combined Morphing Wavetable (.wav, By Velocity)..."), hasZones);
+    wtSub.addItem(12, TRANS("Per-Sample Wavetables (Folder of .wav)..."), hasZones);
+    menu.addSubMenu(TRANS("Convert Map to Wavetable (2048 smp/frame)"), wtSub, hasZones);
     menu.addSeparator();
     menu.addItem(5, TRANS("Clear All Zones"), hasZones);
 
@@ -7262,6 +7423,9 @@ void SampleMapComponent::showFileMenu()
                 case 3: saveMapButton.triggerClick(); break;
                 case 4: exportZipButton.triggerClick(); break;
                 case 5: clearMapButton.triggerClick(); break;
+                case 10: convertMapToWavetable(0); break;
+                case 11: convertMapToWavetable(1); break;
+                case 12: convertMapToWavetable(2); break;
                 default: break;
             }
         });

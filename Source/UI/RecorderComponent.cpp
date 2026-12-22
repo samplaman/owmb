@@ -1,484 +1,717 @@
 #include "RecorderComponent.h"
 #include "OpenWavLookAndFeel.h"
 #include "ToastOverlay.h"
+#include "../Audio/LorisResynthesizer.h"
+
+#include <algorithm>
+#include <cmath>
 
 namespace openwav
 {
 
+namespace
+{
+void populateMidiNoteBox(juce::ComboBox& box, int selectedMidi)
+{
+    box.clear(juce::dontSendNotification);
+    for (int midi = 24; midi <= 96; ++midi) // C1 .. C7
+        box.addItem(LorisResynthesizer::getMidiNoteName(midi), midi + 1);
+    box.setSelectedId(juce::jlimit(24, 96, selectedMidi) + 1, juce::dontSendNotification);
+}
+} // namespace
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  LaneRowComponent: One independent DAW recording lane with inline mapping
+// ─────────────────────────────────────────────────────────────────────────────
+class RecorderComponent::LaneRowComponent : public juce::Component
+{
+public:
+    LaneRowComponent(RecorderComponent& ownerRef, int idx, RecordingLaneData& laneData)
+        : owner(ownerRef), laneIndex(idx), data(laneData)
+    {
+        nameEdit.setText(data.label, juce::dontSendNotification);
+        nameEdit.setFont(juce::Font(juce::FontOptions(12.0f).withStyle("Bold")));
+        nameEdit.setJustification(juce::Justification::centredLeft);
+        nameEdit.setIndents(4, 0);
+        nameEdit.onTextChange = [this] { data.label = nameEdit.getText(); };
+        addAndMakeVisible(nameEdit);
+
+        armBtn.setClickingTogglesState(false);
+        armBtn.setTooltip("Arm this lane for the next recording");
+        armBtn.onClick = [this] { owner.armLane(laneIndex); };
+        addAndMakeVisible(armBtn);
+
+        playBtn.setTooltip("Audition this lane (respects S/E trim)");
+        playBtn.onClick = [this] { owner.playLane(laneIndex); };
+        addAndMakeVisible(playBtn);
+
+        muteBtn.setTooltip("Mute/exclude this lane from Map All");
+        muteBtn.onClick = [this] {
+            data.muted = !data.muted;
+            refreshVisualState();
+            owner.refreshHeaderStats();
+        };
+        addAndMakeVisible(muteBtn);
+
+        delBtn.setTooltip("Delete this lane");
+        delBtn.onClick = [this] { owner.deleteLane(laneIndex); };
+        addAndMakeVisible(delBtn);
+
+        mapBtn.setTooltip("Export and map this lane directly to Sample Map");
+        mapBtn.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::accentCyan.withAlpha(0.18f));
+        mapBtn.onClick = [this] { owner.mapSingleLaneToSampleMap(laneIndex); };
+        addAndMakeVisible(mapBtn);
+
+        editLaneBtn.setTooltip("Open this lane in Waveform Editor (edits sync back automatically)");
+        editLaneBtn.onClick = [this] { owner.sendLaneToEditor(laneIndex); };
+        addAndMakeVisible(editLaneBtn);
+
+        dupLaneBtn.setTooltip("Duplicate this lane");
+        dupLaneBtn.onClick = [this] { owner.duplicateLane(laneIndex); };
+        addAndMakeVisible(dupLaneBtn);
+
+        // Right mapping panel controls
+        auto styleLbl = [](juce::Label& l) {
+            l.setFont(OpenWavLookAndFeel::getCaptionFont(10.0f, false));
+            l.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
+            l.setJustificationType(juce::Justification::centredLeft);
+        };
+        styleLbl(rootLbl); addAndMakeVisible(rootLbl);
+        styleLbl(keyLbl);  addAndMakeVisible(keyLbl);
+        styleLbl(velLbl);  addAndMakeVisible(velLbl);
+        styleLbl(rrLbl);   addAndMakeVisible(rrLbl);
+
+        populateMidiNoteBox(rootBox, data.rootNote);
+        rootBox.setTooltip("Root note (embedded as WAV MidiUnityNote)");
+        rootBox.onChange = [this] {
+            const int prevRoot = data.rootNote;
+            data.rootNote = juce::jlimit(24, 96, rootBox.getSelectedId() - 1);
+            // If key range was locked to root, move it together cleanly
+            if (data.keyLow == prevRoot && data.keyHigh == prevRoot)
+            {
+                data.keyLow = data.keyHigh = data.rootNote;
+                keyLoBox.setSelectedId(data.keyLow + 1, juce::dontSendNotification);
+                keyHiBox.setSelectedId(data.keyHigh + 1, juce::dontSendNotification);
+            }
+        };
+        addAndMakeVisible(rootBox);
+
+        autoPitchBtn.setTooltip("Auto-detect pitch of this lane's audio");
+        autoPitchBtn.onClick = [this] { owner.detectLanePitch(laneIndex); };
+        addAndMakeVisible(autoPitchBtn);
+
+        populateMidiNoteBox(keyLoBox, data.keyLow);
+        keyLoBox.onChange = [this] {
+            data.keyLow = juce::jlimit(24, 96, keyLoBox.getSelectedId() - 1);
+            if (data.keyHigh < data.keyLow)
+            {
+                data.keyHigh = data.keyLow;
+                keyHiBox.setSelectedId(data.keyHigh + 1, juce::dontSendNotification);
+            }
+        };
+        addAndMakeVisible(keyLoBox);
+
+        populateMidiNoteBox(keyHiBox, data.keyHigh);
+        keyHiBox.onChange = [this] {
+            data.keyHigh = juce::jlimit(24, 96, keyHiBox.getSelectedId() - 1);
+            if (data.keyLow > data.keyHigh)
+            {
+                data.keyLow = data.keyHigh;
+                keyLoBox.setSelectedId(data.keyLow + 1, juce::dontSendNotification);
+            }
+        };
+        addAndMakeVisible(keyHiBox);
+
+        velLoBox.setRange(0, 127, 1);
+        velLoBox.setValue(data.velLow, juce::dontSendNotification);
+        velLoBox.setSliderStyle(juce::Slider::LinearBar);
+        velLoBox.setTooltip("Low Velocity (0-127)");
+        velLoBox.onValueChange = [this] {
+            data.velLow = static_cast<int>(velLoBox.getValue());
+            if (data.velHigh < data.velLow)
+            {
+                data.velHigh = data.velLow;
+                velHiBox.setValue(data.velHigh, juce::dontSendNotification);
+            }
+        };
+        addAndMakeVisible(velLoBox);
+
+        velHiBox.setRange(0, 127, 1);
+        velHiBox.setValue(data.velHigh, juce::dontSendNotification);
+        velHiBox.setSliderStyle(juce::Slider::LinearBar);
+        velHiBox.setTooltip("High Velocity (0-127)");
+        velHiBox.onValueChange = [this] {
+            data.velHigh = static_cast<int>(velHiBox.getValue());
+            if (data.velLow > data.velHigh)
+            {
+                data.velLow = data.velHigh;
+                velLoBox.setValue(data.velLow, juce::dontSendNotification);
+            }
+        };
+        addAndMakeVisible(velHiBox);
+
+        for (int rr = 1; rr <= 8; ++rr)
+            rrBox.addItem("RR" + juce::String(rr), rr);
+        rrBox.setSelectedId(juce::jlimit(1, 8, data.roundRobinIndex), juce::dontSendNotification);
+        rrBox.onChange = [this] { data.roundRobinIndex = juce::jlimit(1, 8, rrBox.getSelectedId()); };
+        addAndMakeVisible(rrBox);
+
+        refreshVisualState();
+    }
+
+    void refreshVisualState()
+    {
+        const bool isArmed = (owner.armedLaneIndex == laneIndex);
+        const bool isRecHere = isArmed && owner.audioEngine.isRecording();
+        const bool hasAudio = (data.buffer.getNumSamples() > 0);
+
+        armBtn.setButtonText(isRecHere ? "REC" : "ARM");
+        armBtn.setColour(juce::TextButton::buttonColourId,
+                         isArmed ? OpenWavLookAndFeel::favoriteRed.withAlpha(isRecHere ? 0.85f : 0.30f)
+                                 : OpenWavLookAndFeel::bgCard);
+        armBtn.setColour(juce::TextButton::textColourOffId,
+                         isArmed ? juce::Colours::white : OpenWavLookAndFeel::textSecondary);
+
+        muteBtn.setColour(juce::TextButton::buttonColourId,
+                          data.muted ? OpenWavLookAndFeel::favoriteRed.withAlpha(0.75f)
+                                     : OpenWavLookAndFeel::bgCard);
+        muteBtn.setColour(juce::TextButton::textColourOffId,
+                          data.muted ? juce::Colours::white : OpenWavLookAndFeel::textSecondary);
+
+        playBtn.setEnabled(hasAudio);
+        mapBtn.setEnabled(hasAudio);
+        editLaneBtn.setEnabled(hasAudio);
+        dupLaneBtn.setEnabled(hasAudio);
+        autoPitchBtn.setEnabled(hasAudio);
+        rootBox.setSelectedId(juce::jlimit(24, 96, data.rootNote) + 1, juce::dontSendNotification);
+        keyLoBox.setSelectedId(juce::jlimit(24, 96, data.keyLow) + 1, juce::dontSendNotification);
+        keyHiBox.setSelectedId(juce::jlimit(24, 96, data.keyHigh) + 1, juce::dontSendNotification);
+        repaint();
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const bool isArmed = (owner.armedLaneIndex == laneIndex);
+        const bool isSelected = (owner.selectedLaneIndex == laneIndex);
+        const bool isRecHere = isArmed && owner.audioEngine.isRecording();
+        auto b = getLocalBounds().toFloat().reduced(0.5f);
+
+        g.setColour(isSelected ? OpenWavLookAndFeel::bgCard.brighter(0.05f) : OpenWavLookAndFeel::bgHeader);
+        g.fillRoundedRectangle(b, 8.0f);
+
+        const auto borderCol = isRecHere ? OpenWavLookAndFeel::favoriteRed
+                                         : (isArmed ? OpenWavLookAndFeel::favoriteRed.withAlpha(0.55f)
+                                                    : (isSelected ? OpenWavLookAndFeel::accentCyan.withAlpha(0.75f)
+                                                                  : OpenWavLookAndFeel::borderColour));
+        g.setColour(borderCol);
+        g.drawRoundedRectangle(b, 8.0f, (isArmed || isSelected) ? 1.4f : 1.0f);
+
+        // Left vertical state stripe
+        g.setColour(isArmed ? OpenWavLookAndFeel::favoriteRed
+                            : (isSelected ? OpenWavLookAndFeel::accentCyan
+                                          : OpenWavLookAndFeel::borderColour));
+        g.fillRoundedRectangle(b.getX() + 1.0f, b.getY() + 6.0f, 3.5f, b.getHeight() - 12.0f, 1.5f);
+
+        // Vertical separators
+        g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.65f));
+        g.drawVerticalLine(304, b.getY() + 8.0f, b.getBottom() - 8.0f);
+        g.drawVerticalLine(getWidth() - 330, b.getY() + 8.0f, b.getBottom() - 8.0f);
+
+        // Waveform well
+        g.setColour(OpenWavLookAndFeel::bgDark);
+        g.fillRoundedRectangle(waveArea, 5.0f);
+        g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.5f));
+        g.drawRoundedRectangle(waveArea, 5.0f, 0.8f);
+
+        // Center zero line
+        const float midY = waveArea.getCentreY();
+        g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.35f));
+        g.drawHorizontalLine(static_cast<int>(midY), waveArea.getX() + 2.0f, waveArea.getRight() - 2.0f);
+
+        if (isRecHere)
+        {
+            const float pulse = 0.55f + 0.45f * std::sin(juce::Time::getMillisecondCounter() * 0.012f);
+            g.setColour(OpenWavLookAndFeel::favoriteRed.withAlpha(pulse));
+            g.setFont(juce::Font(juce::FontOptions(12.0f).withStyle("Bold")));
+            g.drawText("RECORDING LIVE INTO THIS LANE...", waveArea.toNearestInt(), juce::Justification::centred, true);
+        }
+        else if (data.buffer.getNumSamples() <= 0)
+        {
+            g.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.65f));
+            g.setFont(OpenWavLookAndFeel::getCaptionFont(11.0f, false));
+            g.drawText(isArmed ? "Armed - press REC to record into this lane" : "Empty lane - click ARM to record here",
+                       waveArea.toNearestInt(), juce::Justification::centred, true);
+        }
+        else
+        {
+            // Waveform peak bars
+            const size_t n = data.peaks.size();
+            const float halfH = waveArea.getHeight() * 0.44f;
+            const auto waveCol = data.muted ? OpenWavLookAndFeel::textSecondary.withAlpha(0.30f)
+                                            : OpenWavLookAndFeel::accentCyan;
+            g.setColour(waveCol);
+            if (n > 0)
+            {
+                const float stepX = waveArea.getWidth() / static_cast<float>(n);
+                for (size_t i = 0; i < n; ++i)
+                {
+                    const float h = std::max(1.0f, data.peaks[i] * halfH * 2.0f);
+                    const float x = waveArea.getX() + static_cast<float>(i) * stepX;
+                    g.fillRect(x, midY - h * 0.5f, std::max(1.0f, stepX - 0.5f), h);
+                }
+            }
+
+            // Trim shading & draggable S / E handles
+            const float sx = waveArea.getX() + static_cast<float>(data.trimStartRatio) * waveArea.getWidth();
+            const float ex = waveArea.getX() + static_cast<float>(data.trimEndRatio) * waveArea.getWidth();
+            if (data.trimStartRatio > 0.002)
+            {
+                g.setColour(juce::Colours::black.withAlpha(0.5f));
+                g.fillRect(waveArea.getX(), waveArea.getY(), sx - waveArea.getX(), waveArea.getHeight());
+            }
+            if (data.trimEndRatio < 0.998)
+            {
+                g.setColour(juce::Colours::black.withAlpha(0.5f));
+                g.fillRect(ex, waveArea.getY(), waveArea.getRight() - ex, waveArea.getHeight());
+            }
+
+            g.setColour(juce::Colours::orange);
+            g.drawLine(sx, waveArea.getY(), sx, waveArea.getBottom(), 2.0f);
+            g.drawLine(ex, waveArea.getY(), ex, waveArea.getBottom(), 2.0f);
+            g.fillRoundedRectangle(sx - 1.0f, waveArea.getY(), 13.0f, 13.0f, 2.0f);
+            g.fillRoundedRectangle(ex - 12.0f, waveArea.getY(), 13.0f, 13.0f, 2.0f);
+            g.setColour(juce::Colours::black);
+            g.setFont(juce::Font(juce::FontOptions(8.5f).withStyle("Bold")));
+            g.drawText("S", sx - 1.0f, waveArea.getY(), 13.0f, 13.0f, juce::Justification::centred, false);
+            g.drawText("E", ex - 12.0f, waveArea.getY(), 13.0f, 13.0f, juce::Justification::centred, false);
+
+            // Duration badge + optional "Edited" badge
+            const double durSec = static_cast<double>(data.buffer.getNumSamples()) / std::max(1.0, data.sampleRate);
+            const double selSec = durSec * (data.trimEndRatio - data.trimStartRatio);
+            g.setColour(OpenWavLookAndFeel::textSecondary);
+            g.setFont(OpenWavLookAndFeel::getMonoFont(9.5f, false));
+            g.drawText(juce::String(selSec, 2) + "s",
+                       waveArea.reduced(6.0f, 3.0f).toNearestInt(),
+                       juce::Justification::bottomRight, false);
+
+            if (data.editedInEditor)
+            {
+                auto badge = juce::Rectangle<float>(waveArea.getX() + 6.0f, waveArea.getBottom() - 18.0f, 44.0f, 13.0f);
+                g.setColour(OpenWavLookAndFeel::accentCyan.withAlpha(0.22f));
+                g.fillRoundedRectangle(badge, 3.0f);
+                g.setColour(OpenWavLookAndFeel::accentCyan.withAlpha(0.85f));
+                g.drawRoundedRectangle(badge, 3.0f, 0.8f);
+                g.setFont(juce::Font(juce::FontOptions(8.5f).withStyle("Bold")));
+                g.drawText("EDITED", badge.toNearestInt(), juce::Justification::centred, false);
+            }
+        }
+    }
+
+    void resized() override
+    {
+        // Left header (304px total, 284px inner) - vertically centered
+        auto left = getLocalBounds().removeFromLeft(304);
+        const int leftTop = (getHeight() - 62) / 2;
+        left = left.withTrimmedTop(leftTop).withHeight(62).reduced(10, 0);
+        auto topRow = left.removeFromTop(26);
+        mapBtn.setBounds(topRow.removeFromRight(48));
+        topRow.removeFromRight(4);
+        nameEdit.setBounds(topRow);
+        left.removeFromTop(8);
+        auto btnRow = left.removeFromTop(28);
+        armBtn.setBounds(btnRow.removeFromLeft(46));
+        btnRow.removeFromLeft(4);
+        playBtn.setBounds(btnRow.removeFromLeft(58));
+        btnRow.removeFromLeft(4);
+        editLaneBtn.setBounds(btnRow.removeFromLeft(56));
+        btnRow.removeFromLeft(4);
+        dupLaneBtn.setBounds(btnRow.removeFromLeft(42));
+        btnRow.removeFromLeft(4);
+        muteBtn.setBounds(btnRow.removeFromLeft(28));
+        btnRow.removeFromLeft(4);
+        delBtn.setBounds(btnRow.removeFromLeft(28));
+
+        // Right Sample Map assignment panel (330px total, 310px inner) - vertically centered
+        auto right = getLocalBounds().removeFromRight(330);
+        const int rightTop = (getHeight() - 60) / 2;
+        right = right.withTrimmedTop(rightTop).withHeight(60).reduced(10, 0);
+        auto r1 = right.removeFromTop(26);
+        rootLbl.setBounds(r1.removeFromLeft(30));
+        rootBox.setBounds(r1.removeFromLeft(76));
+        r1.removeFromLeft(6);
+        autoPitchBtn.setBounds(r1.removeFromLeft(62));
+        r1.removeFromLeft(10);
+        rrLbl.setBounds(r1.removeFromLeft(24));
+        rrBox.setBounds(r1);
+
+        right.removeFromTop(8);
+        auto r2 = right.removeFromTop(26);
+        keyLbl.setBounds(r2.removeFromLeft(30));
+        keyLoBox.setBounds(r2.removeFromLeft(72));
+        r2.removeFromLeft(4);
+        keyHiBox.setBounds(r2.removeFromLeft(72));
+        r2.removeFromLeft(10);
+        velLbl.setBounds(r2.removeFromLeft(24));
+        velLoBox.setBounds(r2.removeFromLeft(46));
+        r2.removeFromLeft(4);
+        velHiBox.setBounds(r2);
+
+        // Center waveform area
+        waveArea = juce::Rectangle<float>(314.0f, 10.0f,
+                                          std::max(100.0f, static_cast<float>(getWidth() - 314 - 340)),
+                                          static_cast<float>(getHeight() - 20));
+    }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        owner.selectedLaneIndex = laneIndex;
+        owner.armLane(laneIndex);
+
+        if (data.buffer.getNumSamples() > 0 && waveArea.contains(e.position))
+        {
+            const float sx = waveArea.getX() + static_cast<float>(data.trimStartRatio) * waveArea.getWidth();
+            const float ex = waveArea.getX() + static_cast<float>(data.trimEndRatio) * waveArea.getWidth();
+            if (std::abs(e.position.x - sx) <= 8.0f)
+                trimDrag = 1;
+            else if (std::abs(e.position.x - ex) <= 8.0f)
+                trimDrag = 2;
+            else
+                trimDrag = 0;
+        }
+    }
+
+    void mouseDrag(const juce::MouseEvent& e) override
+    {
+        if (trimDrag == 0 || waveArea.getWidth() <= 1.0f)
+            return;
+
+        const double ratio = juce::jlimit(0.0, 1.0,
+            static_cast<double>((e.position.x - waveArea.getX()) / waveArea.getWidth()));
+        if (trimDrag == 1)
+            data.trimStartRatio = juce::jlimit(0.0, data.trimEndRatio - 0.01, ratio);
+        else if (trimDrag == 2)
+            data.trimEndRatio = juce::jlimit(data.trimStartRatio + 0.01, 1.0, ratio);
+        repaint();
+    }
+
+    void mouseUp(const juce::MouseEvent&) override
+    {
+        trimDrag = 0;
+    }
+
+    void mouseMove(const juce::MouseEvent& e) override
+    {
+        if (data.buffer.getNumSamples() > 0 && waveArea.contains(e.position))
+        {
+            const float sx = waveArea.getX() + static_cast<float>(data.trimStartRatio) * waveArea.getWidth();
+            const float ex = waveArea.getX() + static_cast<float>(data.trimEndRatio) * waveArea.getWidth();
+            if (std::abs(e.position.x - sx) <= 8.0f || std::abs(e.position.x - ex) <= 8.0f)
+            {
+                setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+                return;
+            }
+        }
+        setMouseCursor(juce::MouseCursor::NormalCursor);
+    }
+
+private:
+    RecorderComponent& owner;
+    int laneIndex;
+    RecordingLaneData& data;
+
+    juce::TextEditor nameEdit;
+    juce::TextButton armBtn { "ARM" };
+    juce::TextButton playBtn { "Play" };
+    juce::TextButton muteBtn { "M" };
+    juce::TextButton delBtn { "X" };
+    juce::TextButton mapBtn { "Map" };
+    juce::TextButton editLaneBtn { "Edit" };
+    juce::TextButton dupLaneBtn { "Dup" };
+
+    juce::Label rootLbl { {}, "Root" };
+    juce::ComboBox rootBox;
+    juce::TextButton autoPitchBtn { "Auto" };
+    juce::Label keyLbl { {}, "Keys" };
+    juce::ComboBox keyLoBox;
+    juce::ComboBox keyHiBox;
+    juce::Label velLbl { {}, "Vel" };
+    juce::Slider velLoBox;
+    juce::Slider velHiBox;
+    juce::Label rrLbl { {}, "RR" };
+    juce::ComboBox rrBox;
+
+    juce::Rectangle<float> waveArea;
+    int trimDrag { 0 }; // 0=none, 1=start, 2=end
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  RecorderComponent Implementation
+// ─────────────────────────────────────────────────────────────────────────────
 RecorderComponent::RecorderComponent(AudioEngine& engine, TagDatabaseManager& db)
     : audioEngine(engine), dbManager(db)
 {
     setWantsKeyboardFocus(true);
-    // Record / Stop Toggle Button
-    recordButton.setComponentID("iconOnlyBtn");
-    recordButton.setTooltip("Record / Stop (Arm or capture live audio)");
+
+    // ── Project Bar ──
+    projectTitleLabel.setFont(OpenWavLookAndFeel::getBodyFont(11.5f, true));
+    projectTitleLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textPrimary);
+    projectTitleLabel.setJustificationType(juce::Justification::centredLeft);
+    addAndMakeVisible(projectTitleLabel);
+
+    newProjectButton.setTooltip("Start a new empty recording project");
+    newProjectButton.onClick = [this] { startNewProject(true); };
+    addAndMakeVisible(newProjectButton);
+
+    openProjectButton.setTooltip("Open an existing .owmbrec recording project from disk");
+    openProjectButton.onClick = [this] { openProjectDialog(); };
+    addAndMakeVisible(openProjectButton);
+
+    saveProjectButton.setTooltip("Save current recording project and lane WAVs to disk");
+    saveProjectButton.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::accentCyan.withAlpha(0.18f));
+    saveProjectButton.onClick = [this] { saveProjectDialog(false); };
+    addAndMakeVisible(saveProjectButton);
+
+    saveAsProjectButton.setTooltip("Save current recording project to a new location on disk");
+    saveAsProjectButton.onClick = [this] { saveProjectDialog(true); };
+    addAndMakeVisible(saveAsProjectButton);
+
+    OpenWavLookAndFeel::groupButtons({ &newProjectButton, &openProjectButton, &saveProjectButton, &saveAsProjectButton });
+    updateProjectTitleLabel();
+
+    // ── Transport Bar ──
+    recordButton.setTooltip("Record into Armed Lane (or auto-create a new lane)");
+    recordButton.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::favoriteRed.withAlpha(0.24f));
+    recordButton.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::favoriteRed);
     recordButton.onClick = [this] { toggleRecording(); };
     addAndMakeVisible(recordButton);
 
-    // Pause / Resume Button
-    pauseButton.setComponentID("iconOnlyBtn");
-    pauseButton.setTooltip("Pause / Resume (Punch-In at current position)");
-    pauseButton.onClick = [this] { togglePauseRecording(); };
+    pauseButton.setTooltip("Pause / Resume Recording");
     pauseButton.setEnabled(false);
+    pauseButton.onClick = [this] { togglePauseRecording(); };
     addAndMakeVisible(pauseButton);
 
-    // Clear Button
-    clearButton.setComponentID("iconOnlyBtn");
-    clearButton.setTooltip("Clear current recorded take");
-    clearButton.onClick = [this] { clearCurrentTake(); };
-    clearButton.setEnabled(false);
-    addAndMakeVisible(clearButton);
+    stopButton.setTooltip("Stop Recording & Store in Armed Lane");
+    stopButton.setEnabled(false);
+    stopButton.onClick = [this] { stopAndCaptureIntoLane(); };
+    addAndMakeVisible(stopButton);
 
-    // Preview / Play Button
-    previewButton.setComponentID("iconOnlyBtn");
-    previewButton.setTooltip("Play / Audition recorded take (respects Trim range)");
-    previewButton.onClick = [this] { playPreview(); };
-    previewButton.setEnabled(false);
-    addAndMakeVisible(previewButton);
+    OpenWavLookAndFeel::groupButtons({ &recordButton, &pauseButton, &stopButton });
 
-    // Trim Button
-    trimButton.setComponentID("iconOnlyBtn");
-    trimButton.setTooltip("Crop recorded take to Trim Start / End markers");
-    trimButton.onClick = [this] { trimCurrentTake(); };
-    trimButton.setEnabled(false);
-    addAndMakeVisible(trimButton);
+    timeLabel.setFont(OpenWavLookAndFeel::getMonoFont(18.0f, true));
+    timeLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textPrimary);
+    timeLabel.setJustificationType(juce::Justification::centredLeft);
+    timeLabel.setBorderSize(juce::BorderSize<int>(0));
+    timeLabel.setText("00:00.0", juce::dontSendNotification);
+    addAndMakeVisible(timeLabel);
 
-    // Save Button
-    saveButton.setComponentID("iconOnlyBtn");
-    saveButton.setTooltip("Save recording to WAV and add to Library");
-    saveButton.onClick = [this] { saveAndAddToLibrary(); };
-    saveButton.setEnabled(false);
-    addAndMakeVisible(saveButton);
+    formatInfoLabel.setFont(OpenWavLookAndFeel::getCaptionFont(10.5f, false));
+    formatInfoLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
+    formatInfoLabel.setJustificationType(juce::Justification::centredLeft);
+    formatInfoLabel.setBorderSize(juce::BorderSize<int>(0));
+    formatInfoLabel.setText("24-bit | Stereo", juce::dontSendNotification);
+    addAndMakeVisible(formatInfoLabel);
 
-    // Send to Editor Button
-    toEditorButton.setComponentID("iconOnlyBtn");
-    toEditorButton.setTooltip("Save recording and open directly in Audio Editor");
-    toEditorButton.onClick = [this] {
-        MediaItem item;
-        if (saveCurrentTakeToDiskAndDb(item, false) && onSendToEditor)
-            onSendToEditor(item);
-    };
-    toEditorButton.setEnabled(false);
-    addAndMakeVisible(toEditorButton);
-
-    // Send to Sampler Button
-    toSamplerButton.setComponentID("iconOnlyBtn");
-    toSamplerButton.setTooltip("Save recording and add directly to Sample Map");
-    toSamplerButton.onClick = [this] {
-        MediaItem item;
-        if (saveCurrentTakeToDiskAndDb(item, false) && onSendToSampleMap)
-            onSendToSampleMap(item);
-    };
-    toSamplerButton.setEnabled(false);
-    addAndMakeVisible(toSamplerButton);
-
-    OpenWavLookAndFeel::groupButtons({ &recordButton, &pauseButton, &clearButton, &previewButton });
-    OpenWavLookAndFeel::groupButtons({ &saveButton, &toEditorButton, &toSamplerButton });
-
-    // Audio Setup Button
-    audioSetupButton.setComponentID("iconOnlyBtn");
-    audioSetupButton.setTooltip("Open Audio / Microphone Input Device Settings");
-    audioSetupButton.onClick = [this] {
-        if (onOpenAudioSettings)
-            onOpenAudioSettings();
-    };
-    addAndMakeVisible(audioSetupButton);
-
-    // Input Monitoring Toggle (Default OFF to prevent mic feedback)
-    monitorButton.setToggleState(false, juce::dontSendNotification);
-    monitorButton.setTooltip("Live Input Monitoring (listen to input through speakers/headphones)");
+    monitorButton.setTooltip("Live Input Monitoring");
     monitorButton.onClick = [this] { updateInputState(); };
     addAndMakeVisible(monitorButton);
 
-    // Metronome Click & BPM
-    metronomeButton.setToggleState(false, juce::dontSendNotification);
-    metronomeButton.setTooltip("Play metronome click during recording");
+    waitSignalButton.setTooltip("Threshold Recording: wait for signal above -36 dB");
+    addAndMakeVisible(waitSignalButton);
+
+    metronomeButton.setTooltip("Metronome Click");
     addAndMakeVisible(metronomeButton);
 
     bpmSlider.setRange(60.0, 200.0, 1.0);
     bpmSlider.setValue(120.0, juce::dontSendNotification);
     bpmSlider.setSliderStyle(juce::Slider::LinearHorizontal);
     bpmSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-    bpmSlider.setTooltip("Recording Metronome Tempo (BPM)");
     bpmSlider.onValueChange = [this] {
-        int bpm = juce::roundToInt(bpmSlider.getValue());
-        bpmLabel.setText(juce::String(bpm) + " BPM", juce::dontSendNotification);
+        bpmLabel.setText(juce::String(juce::roundToInt(bpmSlider.getValue())) + " BPM", juce::dontSendNotification);
     };
     addAndMakeVisible(bpmSlider);
 
-    bpmLabel.setFont(OpenWavLookAndFeel::getMonoFont(11.5f, true));
+    bpmLabel.setFont(OpenWavLookAndFeel::getMonoFont(11.0f, true));
     bpmLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
-    bpmLabel.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(bpmLabel);
 
-    // Wait Signal (Auto-Threshold Arm)
-    waitSignalButton.setToggleState(false, juce::dontSendNotification);
-    waitSignalButton.setTooltip("Threshold Recording: waits for audio signal above -36 dB before starting");
-    addAndMakeVisible(waitSignalButton);
-
-    // Input Gain Slider
-    inputGainSlider.setRange(-24.0, 24.0, 0.5);
-    inputGainSlider.setValue(0.0, juce::dontSendNotification);
-    inputGainSlider.setSliderStyle(juce::Slider::LinearHorizontal);
-    inputGainSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-    inputGainSlider.setTooltip("Input Pre-Gain (-24 dB to +24 dB)");
-    inputGainSlider.onValueChange = [this] {
-        float db = static_cast<float>(inputGainSlider.getValue());
-        audioEngine.setInputGainDb(db);
-        inputGainLabel.setText("Gain: " + juce::String(db, 1) + " dB", juce::dontSendNotification);
-    };
-    addAndMakeVisible(inputGainSlider);
-
-    inputGainLabel.setFont(OpenWavLookAndFeel::getMonoFont(11.5f, true));
-    inputGainLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
-    addAndMakeVisible(inputGainLabel);
-
-    // Input Channel Selector
-    channelLabel.setFont(juce::Font(juce::FontOptions(11.5f).withStyle("Bold")));
-    channelLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
-    addAndMakeVisible(channelLabel);
-
-    channelSelector.addItem("Stereo (Ch 1+2)", 1);
-    channelSelector.addItem("Mono - Input 1 (L)", 2);
-    channelSelector.addItem("Mono - Input 2 (R)", 3);
-    channelSelector.setSelectedId(1, juce::dontSendNotification);
-    channelSelector.onChange = [this] {
-        int id = channelSelector.getSelectedId();
-        if (id == 2)
-        {
-            audioEngine.setRecordingChannelMode(AudioEngine::RecordingChannelMode::MonoLeft);
-            formatInfoLabel.setText("24-bit WAV  •  Mono (L)", juce::dontSendNotification);
-        }
-        else if (id == 3)
-        {
-            audioEngine.setRecordingChannelMode(AudioEngine::RecordingChannelMode::MonoRight);
-            formatInfoLabel.setText("24-bit WAV  •  Mono (R)", juce::dontSendNotification);
-        }
-        else
-        {
-            audioEngine.setRecordingChannelMode(AudioEngine::RecordingChannelMode::Stereo);
-            formatInfoLabel.setText("24-bit WAV  •  Stereo", juce::dontSendNotification);
-        }
-    };
-    addAndMakeVisible(channelSelector);
-
-    // Count-In Selector
-    countInLabel.setFont(juce::Font(juce::FontOptions(11.5f).withStyle("Bold")));
+    countInLabel.setFont(OpenWavLookAndFeel::getCaptionFont(11.0f, false));
     countInLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     addAndMakeVisible(countInLabel);
 
     countInSelector.addItem("Off", 1);
-    countInSelector.addItem("1 Bar (4 Beats)", 2);
-    countInSelector.addItem("3s Count-In", 3);
-    countInSelector.setSelectedId(2, juce::dontSendNotification);
+    countInSelector.addItem("1 Bar", 2);
+    countInSelector.addItem("3s", 3);
+    countInSelector.setSelectedId(1, juce::dontSendNotification);
+    countInSelector.setTooltip("Count-in before recording");
     addAndMakeVisible(countInSelector);
+    countInLabel.setVisible(false);
 
-    // Take Switcher
-    takeLabel.setFont(juce::Font(juce::FontOptions(11.5f).withStyle("Bold")));
-    takeLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
-    addAndMakeVisible(takeLabel);
+    addLaneButton.setTooltip("Add a new empty recording lane (auto-advances root note)");
+    addLaneButton.onClick = [this] { addNewLane(); };
+    addAndMakeVisible(addLaneButton);
 
-    takeSelector.setTextWhenNoChoicesAvailable("No Takes");
-    takeSelector.onChange = [this] {
-        int id = takeSelector.getSelectedId();
-        if (id >= 1)
-            loadTakeIntoView(id - 1);
+    mapAllButton.setTooltip("Export all unmuted lanes and map them directly onto their assigned keys in Sample Map");
+    mapAllButton.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::accentCyan.withAlpha(0.24f));
+    mapAllButton.setEnabled(false);
+    mapAllButton.onClick = [this] { mapAllLanesToSampleMap(); };
+    addAndMakeVisible(mapAllButton);
+
+    // ── Input & Global Strip ──
+    audioSetupButton.setTooltip("Audio / Microphone Input Settings");
+    audioSetupButton.onClick = [this] { if (onOpenAudioSettings) onOpenAudioSettings(); };
+    addAndMakeVisible(audioSetupButton);
+
+    channelSelector.addItem("Stereo (1+2)", 1);
+    channelSelector.addItem("Mono (L / 1)", 2);
+    channelSelector.addItem("Mono (R / 2)", 3);
+    channelSelector.setSelectedId(1, juce::dontSendNotification);
+    channelSelector.onChange = [this] {
+        const int id = channelSelector.getSelectedId();
+        if (id == 2)
+        {
+            audioEngine.setRecordingChannelMode(AudioEngine::RecordingChannelMode::MonoLeft);
+            formatInfoLabel.setText("24-bit | Mono L", juce::dontSendNotification);
+        }
+        else if (id == 3)
+        {
+            audioEngine.setRecordingChannelMode(AudioEngine::RecordingChannelMode::MonoRight);
+            formatInfoLabel.setText("24-bit | Mono R", juce::dontSendNotification);
+        }
+        else
+        {
+            audioEngine.setRecordingChannelMode(AudioEngine::RecordingChannelMode::Stereo);
+            formatInfoLabel.setText("24-bit | Stereo", juce::dontSendNotification);
+        }
     };
-    addAndMakeVisible(takeSelector);
+    addAndMakeVisible(channelSelector);
 
-    // Name Label & Editor
-    nameLabel.setFont(juce::Font(juce::FontOptions(11.5f).withStyle("Bold")));
+    inputGainLabel.setFont(OpenWavLookAndFeel::getMonoFont(11.0f, true));
+    inputGainLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
+    addAndMakeVisible(inputGainLabel);
+
+    inputGainSlider.setRange(-24.0, 24.0, 0.5);
+    inputGainSlider.setValue(0.0, juce::dontSendNotification);
+    inputGainSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+    inputGainSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    inputGainSlider.onValueChange = [this] {
+        const float db = static_cast<float>(inputGainSlider.getValue());
+        audioEngine.setInputGainDb(db);
+        inputGainLabel.setText(juce::String(db, 1) + " dB", juce::dontSendNotification);
+    };
+    addAndMakeVisible(inputGainSlider);
+
+    nameLabel.setFont(OpenWavLookAndFeel::getCaptionFont(11.0f, false));
     nameLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
     addAndMakeVisible(nameLabel);
 
-    nameEditor.setText("Rec_" + juce::Time::getCurrentTime().formatted("%Y%m%d_%H%M%S"));
+    nameEditor.setText("MyInstrument", juce::dontSendNotification);
     nameEditor.setJustification(juce::Justification::centredLeft);
     nameEditor.setIndents(6, 0);
     addAndMakeVisible(nameEditor);
 
-    // Tags Label & Editor
-    tagsLabel.setFont(juce::Font(juce::FontOptions(11.5f).withStyle("Bold")));
-    tagsLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
-    addAndMakeVisible(tagsLabel);
-
-    tagsEditor.setText("Recorded, Custom");
-    tagsEditor.setJustification(juce::Justification::centredLeft);
-    tagsEditor.setIndents(6, 0);
-    addAndMakeVisible(tagsEditor);
-
-    // Time Label
-    timeLabel.setFont(OpenWavLookAndFeel::getMonoFont(22.0f, true));
-    timeLabel.setJustificationType(juce::Justification::centredLeft);
-    timeLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textPrimary);
-    timeLabel.setText("00:00.0", juce::dontSendNotification);
-    addAndMakeVisible(timeLabel);
-
-    formatInfoLabel.setFont(juce::Font(juce::FontOptions(11.0f).withStyle("Bold")));
-    formatInfoLabel.setJustificationType(juce::Justification::centredLeft);
-    formatInfoLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
-    formatInfoLabel.setText("24-bit WAV  •  Stereo", juce::dontSendNotification);
-    addAndMakeVisible(formatInfoLabel);
-
-    // Status Label
-    statusLabel.setFont(juce::Font(juce::FontOptions(12.0f).withStyle("Bold")));
-    statusLabel.setJustificationType(juce::Justification::centredLeft);
-    statusLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
-    statusLabel.setText("Ready — live input meters active. Press REC or arm Wait Signal.", juce::dontSendNotification);
-    addAndMakeVisible(statusLabel);
-
-    // DSP Filter & Normalization Toggles
-    lowCutButton.setToggleState(false, juce::dontSendNotification);
-    lowCutButton.onClick = [this] {
-        audioEngine.setInputParametricEq(eqFreqs, eqGains, lowCutButton.getToggleState());
-        repaint();
-    };
-    addAndMakeVisible(lowCutButton);
+    autoTrimButton.setToggleState(true, juce::dontSendNotification);
+    autoTrimButton.setTooltip("Auto-trim silence (-48 dB) on export");
+    addAndMakeVisible(autoTrimButton);
 
     normalizeButton.setToggleState(true, juce::dontSendNotification);
+    normalizeButton.setTooltip("Peak normalize to -0.2 dB on export");
     addAndMakeVisible(normalizeButton);
 
-    resetEqButton.setComponentID("iconOnlyBtn");
-    resetEqButton.setTooltip("Reset all 9 parametric EQ bands to 0 dB");
-    resetEqButton.onClick = [this] { resetEq(); };
-    addAndMakeVisible(resetEqButton);
+    saveSelectedButton.setTooltip("Save the selected lane to Library");
+    saveSelectedButton.onClick = [this] { saveSelectedLaneToLibrary(); };
+    saveSelectedButton.setEnabled(false);
+    addAndMakeVisible(saveSelectedButton);
 
-    lookAndFeelChanged();
+    toEditorButton.setTooltip("Save selected lane and open in Waveform Editor");
+    toEditorButton.onClick = [this] { sendSelectedLaneToEditor(); };
+    toEditorButton.setEnabled(false);
+    addAndMakeVisible(toEditorButton);
 
-    audioEngine.setInputParametricEq(eqFreqs, eqGains, lowCutButton.getToggleState());
+    clearAllButton.setTooltip("Remove all recording lanes");
+    clearAllButton.onClick = [this] {
+        if (audioEngine.isRecording())
+            audioEngine.stopRecording();
+        lanes.clear();
+        armedLaneIndex = -1;
+        selectedLaneIndex = -1;
+        rebuildLaneRows();
+        refreshHeaderStats();
+        repaint();
+    };
+    clearAllButton.setEnabled(false);
+    addAndMakeVisible(clearAllButton);
+
+    OpenWavLookAndFeel::groupButtons({ &saveSelectedButton, &toEditorButton, &clearAllButton });
+
+    statusLabel.setFont(OpenWavLookAndFeel::getCaptionFont(11.0f, false));
+    statusLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
+    statusLabel.setText("Ready - click '+ Lane' or press REC.", juce::dontSendNotification);
+    addAndMakeVisible(statusLabel);
+
+    // ── Live Chromatic Tuner ──
+    tunerUseRootButton.setTooltip("Assign the live detected tuner note as the selected lane's root note");
+    tunerUseRootButton.setEnabled(false);
+    tunerUseRootButton.onClick = [this] { applyTunerNoteToSelectedLane(); };
+    addAndMakeVisible(tunerUseRootButton);
+
+    // ── Scrollable Multi-Lane Viewport ──
+    lanesViewport.setViewedComponent(&lanesContainer, false);
+    lanesViewport.setScrollBarsShown(true, true);
+    addAndMakeVisible(lanesViewport);
+
     audioEngine.setInputGainDb(0.0f);
-
     startTimerHz(30);
-    updateInputState();
 }
 
 RecorderComponent::~RecorderComponent()
 {
     stopTimer();
     audioEngine.setInputListeningEnabled(false);
-    audioEngine.setInputMuted(true);
+    if (audioEngine.isRecording())
+        audioEngine.stopRecording();
+    if (lastPreviewTempFile.existsAsFile())
+        lastPreviewTempFile.deleteFile();
 }
 
-void RecorderComponent::resetEq()
+void RecorderComponent::lookAndFeelChanged()
 {
-    eqFreqs = { 60.0f, 120.0f, 250.0f, 500.0f, 1000.0f, 2000.0f, 4000.0f, 8000.0f, 16000.0f };
-    eqGains.fill(0.0f);
-    lowCutButton.setToggleState(false, juce::dontSendNotification);
-    audioEngine.setInputParametricEq(eqFreqs, eqGains, false);
     repaint();
 }
 
-juce::Point<float> RecorderComponent::getEqNodeScreenPos(float freq, float gainDb, juce::Rectangle<float> eqBounds) const
+void RecorderComponent::visibilityChanged()
 {
-    if (eqBounds.isEmpty()) return { 0.0f, 0.0f };
-
-    float normX = std::log10(juce::jlimit(20.0f, 20000.0f, freq) / 20.0f) / std::log10(1000.0f);
-    float x = eqBounds.getX() + eqBounds.getWidth() * juce::jlimit(0.0f, 1.0f, normX);
-
-    float normY = juce::jlimit(-15.0f, 15.0f, gainDb) / 15.0f;
-    float y = eqBounds.getCentreY() - normY * (eqBounds.getHeight() * 0.40f);
-
-    return { x, y };
-}
-
-void RecorderComponent::updateEqNodeFromScreenPos(int nodeIdx, juce::Point<float> pos, juce::Rectangle<float> eqBounds)
-{
-    if (eqBounds.isEmpty()) return;
-
-    float normX = juce::jlimit(0.0f, 1.0f, (pos.x - eqBounds.getX()) / eqBounds.getWidth());
-    float freq = 20.0f * std::pow(1000.0f, normX);
-
-    float normY = (eqBounds.getCentreY() - pos.y) / (eqBounds.getHeight() * 0.40f);
-    float gainDb = juce::jlimit(-12.0f, 12.0f, normY * 15.0f);
-
-    if (nodeIdx >= 0 && nodeIdx < 9)
+    if (!isVisible())
     {
-        eqFreqs[nodeIdx] = juce::jlimit(20.0f, 20000.0f, freq);
-        eqGains[nodeIdx] = gainDb;
+        isCountingDown = false;
+        isArmedWaitSignal = false;
+        if (audioEngine.isRecording())
+            audioEngine.stopRecording();
+        audioEngine.setInputListeningEnabled(false);
+        monitorButton.setToggleState(false, juce::dontSendNotification);
     }
-
-    audioEngine.setInputParametricEq(eqFreqs, eqGains, lowCutButton.getToggleState());
-}
-
-void RecorderComponent::mouseMove(const juce::MouseEvent& e)
-{
-    juce::Point<float> mousePos = e.position.toFloat();
-
-    if (!cachedScopeArea.isEmpty() && hasRecordedBuffer && !audioEngine.isRecording())
+    else
     {
-        float startX = cachedScopeArea.getX() + static_cast<float>(trimStartRatio) * cachedScopeArea.getWidth();
-        float endX = cachedScopeArea.getX() + static_cast<float>(trimEndRatio) * cachedScopeArea.getWidth();
-        if (cachedScopeArea.contains(mousePos) && (std::abs(mousePos.x - startX) <= 7.0f || std::abs(mousePos.x - endX) <= 7.0f))
+        updateInputState();
+        syncEditedLanesFromEngine();
+        if (!hasPromptedForProject)
         {
-            setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
-            return;
+            hasPromptedForProject = true;
+            juce::MessageManager::callAsync([safeThis = juce::Component::SafePointer<RecorderComponent>(this)] {
+                if (safeThis != nullptr && safeThis->isVisible())
+                    safeThis->promptNewOrOpenProject();
+            });
         }
-    }
-
-    if (cachedEqArea.isEmpty())
-    {
-        setMouseCursor(juce::MouseCursor::NormalCursor);
-        return;
-    }
-
-    int prevHovered = hoveredNodeIndex;
-    hoveredNodeIndex = -1;
-
-    for (int i = 0; i < 9; ++i)
-    {
-        juce::Point<float> nodePos = getEqNodeScreenPos(eqFreqs[i], eqGains[i], cachedEqArea);
-        if (nodePos.getDistanceFrom(mousePos) <= 14.0f)
-        {
-            hoveredNodeIndex = i;
-            break;
-        }
-    }
-
-    if (hoveredNodeIndex != prevHovered)
-    {
-        setMouseCursor(hoveredNodeIndex >= 0 ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
-        repaint();
-    }
-    else if (hoveredNodeIndex < 0)
-    {
-        setMouseCursor(juce::MouseCursor::NormalCursor);
-    }
-}
-
-void RecorderComponent::mouseDown(const juce::MouseEvent& e)
-{
-    juce::Point<float> mousePos = e.position.toFloat();
-    dragMode = DragMode::None;
-    draggedNodeIndex = -1;
-
-    // Click on VU Meters resets clip LEDs
-    if (!cachedMeterArea.isEmpty() && cachedMeterArea.expanded(4.0f).contains(mousePos))
-    {
-        clipLeft = false;
-        clipRight = false;
-        peakHoldLeft = 0.0f;
-        peakHoldRight = 0.0f;
-        repaint();
-        return;
-    }
-
-    // Check Trim handles on recorded waveform
-    if (!cachedScopeArea.isEmpty() && hasRecordedBuffer && !audioEngine.isRecording() && cachedScopeArea.contains(mousePos))
-    {
-        float startX = cachedScopeArea.getX() + static_cast<float>(trimStartRatio) * cachedScopeArea.getWidth();
-        float endX = cachedScopeArea.getX() + static_cast<float>(trimEndRatio) * cachedScopeArea.getWidth();
-        if (std::abs(mousePos.x - startX) <= 8.0f)
-        {
-            dragMode = DragMode::TrimStart;
-            return;
-        }
-        if (std::abs(mousePos.x - endX) <= 8.0f)
-        {
-            dragMode = DragMode::TrimEnd;
-            return;
-        }
-        dragMode = DragMode::WaveDragOut;
-        externalDragStarted = false;
-        return;
-    }
-
-    if (cachedEqArea.isEmpty()) return;
-
-    for (int i = 0; i < 9; ++i)
-    {
-        juce::Point<float> nodePos = getEqNodeScreenPos(eqFreqs[i], eqGains[i], cachedEqArea);
-        if (nodePos.getDistanceFrom(mousePos) <= 16.0f)
-        {
-            dragMode = DragMode::EqNode;
-            draggedNodeIndex = i;
-            break;
-        }
-    }
-}
-
-void RecorderComponent::mouseDrag(const juce::MouseEvent& e)
-{
-    if (dragMode == DragMode::TrimStart && !cachedScopeArea.isEmpty())
-    {
-        double ratio = juce::jlimit(0.0, trimEndRatio - 0.005, static_cast<double>((e.position.x - cachedScopeArea.getX()) / cachedScopeArea.getWidth()));
-        trimStartRatio = ratio;
-        repaint();
-    }
-    else if (dragMode == DragMode::TrimEnd && !cachedScopeArea.isEmpty())
-    {
-        double ratio = juce::jlimit(trimStartRatio + 0.005, 1.0, static_cast<double>((e.position.x - cachedScopeArea.getX()) / cachedScopeArea.getWidth()));
-        trimEndRatio = ratio;
-        repaint();
-    }
-    else if (dragMode == DragMode::WaveDragOut && !externalDragStarted && e.getDistanceFromDragStart() > 6)
-    {
-        externalDragStarted = true;
-        juce::File dragFile = lastSavedFile.existsAsFile() ? lastSavedFile : lastPreviewTempFile;
-        if (!dragFile.existsAsFile())
-        {
-            syncGlobalWaveformToCurrentTake();
-            dragFile = lastPreviewTempFile;
-        }
-        if (dragFile.existsAsFile())
-        {
-            juce::DragAndDropContainer::performExternalDragDropOfFiles({ dragFile.getFullPathName() }, false, this);
-        }
-    }
-    else if (dragMode == DragMode::EqNode && draggedNodeIndex >= 0 && !cachedEqArea.isEmpty())
-    {
-        updateEqNodeFromScreenPos(draggedNodeIndex, e.position.toFloat(), cachedEqArea);
-        repaint();
-    }
-}
-
-void RecorderComponent::mouseUp(const juce::MouseEvent& /*e*/)
-{
-    dragMode = DragMode::None;
-    draggedNodeIndex = -1;
-}
-
-void RecorderComponent::mouseDoubleClick(const juce::MouseEvent& e)
-{
-    juce::Point<float> mousePos = e.position.toFloat();
-    if (!cachedEqArea.isEmpty() && cachedEqArea.contains(mousePos))
-    {
-        for (int i = 0; i < 9; ++i)
-        {
-            juce::Point<float> nodePos = getEqNodeScreenPos(eqFreqs[i], eqGains[i], cachedEqArea);
-            if (nodePos.getDistanceFrom(mousePos) <= 16.0f)
-            {
-                eqGains[i] = 0.0f;
-                audioEngine.setInputParametricEq(eqFreqs, eqGains, lowCutButton.getToggleState());
-                repaint();
-                return;
-            }
-        }
-    }
-    if (!cachedScopeArea.isEmpty() && cachedScopeArea.contains(mousePos) && hasRecordedBuffer && !audioEngine.isRecording())
-    {
-        trimStartRatio = 0.0;
-        trimEndRatio = 1.0;
-        repaint();
     }
 }
 
 bool RecorderComponent::keyPressed(const juce::KeyPress& key)
 {
-    if (key.getKeyCode() == juce::KeyPress::escapeKey && (isCountingDown || isArmedWaitSignal))
+    if (key == juce::KeyPress::spaceKey)
     {
-        toggleRecording();
-        return true;
-    }
-    if (key.getTextCharacter() == 'r' || key.getTextCharacter() == 'R')
-    {
-        toggleRecording();
-        return true;
-    }
-    if (key.getKeyCode() == juce::KeyPress::spaceKey)
-    {
-        if (audioEngine.isRecording() || isPausedRecording)
-            togglePauseRecording();
-        else if (hasRecordedBuffer)
-            playPreview();
+        if (audioEngine.isRecording())
+            stopAndCaptureIntoLane();
+        else if (selectedLaneIndex >= 0 && selectedLaneIndex < static_cast<int>(lanes.size()))
+            playLane(selectedLaneIndex);
         return true;
     }
     return false;
@@ -488,1138 +721,1665 @@ void RecorderComponent::paint(juce::Graphics& g)
 {
     g.fillAll(OpenWavLookAndFeel::bgDark);
 
-    auto bounds = getLocalBounds().reduced(14);
-
-    // Top Transport Bar Background
-    auto transportBar = bounds.removeFromTop(54).toFloat();
-    OpenWavLookAndFeel::drawPanelCard(g, transportBar, 8.0f, false);
-    OpenWavLookAndFeel::drawButtonGroup(g, { &recordButton, &pauseButton, &clearButton, &previewButton });
-
-    bounds.removeFromTop(10);
-
-    // Bottom Controls Deck Reserve (2 rows inside rounded DAW card = 86px)
-    auto mainCard = bounds.removeFromTop(std::max(160, bounds.getHeight() - 96)).toFloat();
-    auto bottomDeck = bounds.withTrimmedTop(10).toFloat();
-    OpenWavLookAndFeel::drawPanelCard(g, bottomDeck, 8.0f, false);
-    OpenWavLookAndFeel::drawButtonGroup(g, { &saveButton, &toEditorButton, &toSamplerButton });
-    g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.35f));
-    g.drawHorizontalLine(static_cast<int>(bottomDeck.getY() + 42.0f), bottomDeck.getX() + 10.0f, bottomDeck.getRight() - 10.0f);
-
-    // Split into Left (DAW Waveform Timeline + Stereo VU Meters) and Right (Parametric EQ)
-    float gap = 12.0f;
-    float leftW = std::max(260.0f, (mainCard.getWidth() - gap) * 0.56f);
-    float rightW = mainCard.getWidth() - leftW - gap;
-
-    auto leftCard = mainCard.removeFromLeft(leftW);
-    mainCard.removeFromLeft(gap);
-    auto rightCard = mainCard.removeFromLeft(rightW);
-
-    // --- LEFT CARD: DAW WAVEFORM TIMELINE & STEREO VU METERS ---
-    g.setColour(OpenWavLookAndFeel::bgHeader);
-    g.fillRoundedRectangle(leftCard, 8.0f);
-    g.setColour(OpenWavLookAndFeel::borderColour);
-    g.drawRoundedRectangle(leftCard, 8.0f, 1.0f);
-
-    auto scopeOuter = leftCard.reduced(12.0f);
-
-    // Header Row inside Left Card
-    auto leftHdr = scopeOuter.removeFromTop(18.0f);
-    g.setFont(juce::Font(juce::FontOptions(11.5f).withStyle("Bold")));
-    if (audioEngine.isRecording())
+    // Project Bar Card
+    if (!projectCardBounds.isEmpty())
     {
-        float pulse = 0.55f + 0.45f * std::sin(juce::Time::getMillisecondCounter() * 0.01f);
-        g.setColour(OpenWavLookAndFeel::favoriteRed.withAlpha(pulse));
-        g.fillEllipse(leftHdr.getX(), leftHdr.getCentreY() - 4.0f, 8.0f, 8.0f);
-        g.setColour(OpenWavLookAndFeel::favoriteRed);
-        g.drawText("LIVE RECORDING TIMELINE", leftHdr.withTrimmedLeft(14.0f), juce::Justification::left, true);
-    }
-    else
-    {
-        g.setColour(isArmedWaitSignal ? juce::Colours::orange : OpenWavLookAndFeel::accentCyan);
-        juce::String timelineTitle = isArmedWaitSignal
-            ? "ARMED — WAITING FOR AUDIO SIGNAL"
-            : "RECORDING TIMELINE & TRIM";
-        g.drawText(timelineTitle, leftHdr, juce::Justification::left, true);
-    }
-    scopeOuter.removeFromTop(4.0f);
-
-    // Reserve right side of Left Card for Stereo VU Meters + dB Scale
-    auto meterCol = scopeOuter.removeFromRight(62.0f);
-    scopeOuter.removeFromRight(10.0f);
-    cachedMeterArea = meterCol;
-
-    // Time Ruler above waveform
-    auto rulerArea = scopeOuter.removeFromTop(18.0f);
-    g.setColour(OpenWavLookAndFeel::bgDark.brighter(0.05f));
-    g.fillRoundedRectangle(rulerArea, 4.0f);
-
-    // Waveform Area
-    auto scopeArea = scopeOuter;
-    cachedScopeArea = scopeArea;
-
-    g.setColour(OpenWavLookAndFeel::bgDark);
-    g.fillRoundedRectangle(scopeArea, 6.0f);
-    g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.6f));
-    g.drawRoundedRectangle(scopeArea, 6.0f, 1.0f);
-
-    // Amplitude Grid Lines (0dB center, +/-50%)
-    g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.28f));
-    g.drawHorizontalLine(static_cast<int>(scopeArea.getCentreY()), scopeArea.getX(), scopeArea.getRight());
-    g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.14f));
-    g.drawHorizontalLine(static_cast<int>(scopeArea.getY() + scopeArea.getHeight() * 0.25f), scopeArea.getX(), scopeArea.getRight());
-    g.drawHorizontalLine(static_cast<int>(scopeArea.getY() + scopeArea.getHeight() * 0.75f), scopeArea.getX(), scopeArea.getRight());
-
-    // Resolve waveform buffer (live recording buffer or selected take)
-    juce::AudioBuffer<float> recBuf;
-    double sr = 44100.0;
-    bool hasData = audioEngine.getRecordedBufferCopy(recBuf, sr);
-    if (!hasData && activeTakeIndex >= 0 && activeTakeIndex < static_cast<int>(takes.size()))
-    {
-        recBuf.makeCopyOf(takes[static_cast<size_t>(activeTakeIndex)].buffer);
-        sr = takes[static_cast<size_t>(activeTakeIndex)].sampleRate;
-        hasData = (recBuf.getNumSamples() > 0);
+        g.setColour(OpenWavLookAndFeel::bgHeader);
+        g.fillRoundedRectangle(projectCardBounds, 8.0f);
+        g.setColour(OpenWavLookAndFeel::borderColour);
+        g.drawRoundedRectangle(projectCardBounds.reduced(0.5f), 8.0f, 1.0f);
     }
 
-    // Draw Time Ruler Ticks
-    double totalDurSecs = (hasData && sr > 0.0) ? (static_cast<double>(recBuf.getNumSamples()) / sr) : 10.0;
-    double tickInterval = (totalDurSecs <= 5.0) ? 0.5 : (totalDurSecs <= 20.0 ? 2.0 : (totalDurSecs <= 60.0 ? 5.0 : 15.0));
-    g.setFont(juce::Font(juce::FontOptions(9.5f)));
-    for (double t = 0.0; t <= totalDurSecs + 0.001; t += tickInterval)
+    // Top Transport Card
+    if (!transportCardBounds.isEmpty())
     {
-        float normT = static_cast<float>(t / std::max(0.1, totalDurSecs));
-        float tx = rulerArea.getX() + normT * rulerArea.getWidth();
-        if (tx > rulerArea.getRight() - 4.0f) break;
-        g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.5f));
-        g.drawVerticalLine(static_cast<int>(tx), rulerArea.getBottom() - 5.0f, rulerArea.getBottom());
-        g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.12f));
-        g.drawVerticalLine(static_cast<int>(tx), scopeArea.getY(), scopeArea.getBottom());
-        g.setColour(OpenWavLookAndFeel::textSecondary);
-        g.drawText(juce::String(t, tickInterval < 1.0 ? 1 : 0) + "s", tx + 2.0f, rulerArea.getY(), 36.0f, rulerArea.getHeight(), juce::Justification::centredLeft, false);
+        g.setColour(OpenWavLookAndFeel::bgHeader);
+        g.fillRoundedRectangle(transportCardBounds, 8.0f);
+        g.setColour(OpenWavLookAndFeel::borderColour);
+        g.drawRoundedRectangle(transportCardBounds.reduced(0.5f), 8.0f, 1.0f);
     }
 
-    if (hasData && recBuf.getNumSamples() > 0)
+    // Input Strip Card
+    if (!inputCardBounds.isEmpty())
     {
-        int numSamples = recBuf.getNumSamples();
-        int width = std::max(1, static_cast<int>(scopeArea.getWidth()));
-        float centerY = scopeArea.getCentreY();
-        float halfH = (scopeArea.getHeight() - 8.0f) * 0.5f;
-
-        juce::Colour waveCol = audioEngine.isRecording() ? OpenWavLookAndFeel::favoriteRed : OpenWavLookAndFeel::accentCyan;
-
-        juce::Path scopePath;
-        juce::Path fillTop, fillBot;
-        int step = std::max(1, numSamples / width);
-
-        for (int x = 0; x < width; ++x)
-        {
-            int sStart = x * step;
-            if (sStart >= numSamples) break;
-            int sEnd = std::min(numSamples, sStart + step);
-
-            float minVal = 0.0f, maxVal = 0.0f;
-            for (int ch = 0; ch < recBuf.getNumChannels(); ++ch)
-            {
-                auto r = recBuf.findMinMax(ch, sStart, sEnd - sStart);
-                if (r.getStart() < minVal) minVal = r.getStart();
-                if (r.getEnd() > maxVal) maxVal = r.getEnd();
-            }
-
-            float px = scopeArea.getX() + x;
-            float clampedMax = juce::jlimit(-1.0f, 1.0f, maxVal);
-            float clampedMin = juce::jlimit(-1.0f, 1.0f, minVal);
-            float pyMin = juce::jlimit(scopeArea.getY() + 1.0f, scopeArea.getBottom() - 1.0f, centerY - clampedMax * halfH);
-            float pyMax = juce::jlimit(scopeArea.getY() + 1.0f, scopeArea.getBottom() - 1.0f, centerY - clampedMin * halfH);
-
-            if (x == 0)
-            {
-                scopePath.startNewSubPath(px, pyMin);
-                fillTop.startNewSubPath(px, centerY);
-                fillBot.startNewSubPath(px, centerY);
-            }
-
-            scopePath.lineTo(px, pyMax);
-            scopePath.lineTo(px, pyMin);
-            fillTop.lineTo(px, pyMin);
-            fillBot.lineTo(px, pyMax);
-        }
-
-        g.saveState();
-        g.reduceClipRegion(scopeArea.reduced(1.0f).toNearestInt());
-
-        if (width > 1)
-        {
-            float lastX = scopeArea.getX() + static_cast<float>(width - 1);
-            fillTop.lineTo(lastX, centerY);
-            fillTop.closeSubPath();
-            fillBot.lineTo(lastX, centerY);
-            fillBot.closeSubPath();
-            g.setColour(waveCol.withAlpha(0.16f));
-            g.fillPath(fillTop);
-            g.fillPath(fillBot);
-        }
-
-        g.setColour(waveCol);
-        g.strokePath(scopePath, juce::PathStrokeType(1.25f));
-        g.restoreState();
-
-        // Draw Trim Regions & Handles when not actively recording
-        if (!audioEngine.isRecording() && (trimStartRatio > 0.0 || trimEndRatio < 1.0 || hasRecordedBuffer))
-        {
-            float sx = scopeArea.getX() + static_cast<float>(trimStartRatio) * scopeArea.getWidth();
-            float ex = scopeArea.getX() + static_cast<float>(trimEndRatio) * scopeArea.getWidth();
-
-            if (trimStartRatio > 0.001)
-            {
-                g.setColour(juce::Colours::black.withAlpha(0.45f));
-                g.fillRect(scopeArea.getX(), scopeArea.getY(), sx - scopeArea.getX(), scopeArea.getHeight());
-            }
-            if (trimEndRatio < 0.999)
-            {
-                g.setColour(juce::Colours::black.withAlpha(0.45f));
-                g.fillRect(ex, scopeArea.getY(), scopeArea.getRight() - ex, scopeArea.getHeight());
-            }
-
-            g.setColour(juce::Colours::orange);
-            g.drawLine(sx, scopeArea.getY(), sx, scopeArea.getBottom(), 2.0f);
-            g.drawLine(ex, scopeArea.getY(), ex, scopeArea.getBottom(), 2.0f);
-
-            // Handle flags
-            g.fillRoundedRectangle(sx - 1.0f, scopeArea.getY(), 14.0f, 14.0f, 2.0f);
-            g.fillRoundedRectangle(ex - 13.0f, scopeArea.getY(), 14.0f, 14.0f, 2.0f);
-            g.setFont(juce::Font(juce::FontOptions(9.0f).withStyle("Bold")));
-            g.setColour(juce::Colours::black);
-            g.drawText("S", sx - 1.0f, scopeArea.getY(), 14.0f, 14.0f, juce::Justification::centred, false);
-            g.drawText("E", ex - 13.0f, scopeArea.getY(), 14.0f, 14.0f, juce::Justification::centred, false);
-
-            if (trimStartRatio > 0.001 || trimEndRatio < 0.999)
-            {
-                double selDur = (trimEndRatio - trimStartRatio) * totalDurSecs;
-                juce::String selText = "Sel: " + juce::String(selDur, 2) + "s";
-                auto badgeRect = juce::Rectangle<float>(scopeArea.getRight() - 82.0f, scopeArea.getY() + 4.0f, 76.0f, 18.0f);
-                g.setColour(OpenWavLookAndFeel::bgHeader.withAlpha(0.9f));
-                g.fillRoundedRectangle(badgeRect, 4.0f);
-                g.setColour(juce::Colours::orange);
-                g.setFont(juce::Font(juce::FontOptions(9.5f).withStyle("Bold")));
-                g.drawText(selText, badgeRect, juce::Justification::centred, false);
-            }
-        }
-
-        // Live preview playhead when auditioning this take
-        if (!audioEngine.isRecording() && lastPreviewTempFile.existsAsFile()
-            && audioEngine.getCurrentFile() == lastPreviewTempFile)
-        {
-            double totalLen = audioEngine.getTotalLengthSeconds();
-            if (totalLen > 0.0)
-            {
-                double normPos = juce::jlimit(0.0, 1.0, audioEngine.getCurrentPositionSeconds() / totalLen);
-                float playX = scopeArea.getX() + static_cast<float>(normPos) * scopeArea.getWidth();
-                g.setColour(juce::Colours::white.withAlpha(0.9f));
-                g.drawLine(playX, scopeArea.getY(), playX, scopeArea.getBottom(), 1.5f);
-            }
-        }
-    }
-    else
-    {
-        g.setFont(juce::Font(juce::FontOptions(13.0f)));
-        g.setColour(OpenWavLookAndFeel::textSecondary);
-        juce::String emptyMsg = isArmedWaitSignal
-            ? "Armed: play or speak above -36 dB to start recording..."
-            : "Live input meters are active. Press REC to record.";
-        g.drawText(emptyMsg, scopeArea, juce::Justification::centred, true);
+        g.setColour(OpenWavLookAndFeel::bgHeader);
+        g.fillRoundedRectangle(inputCardBounds, 8.0f);
+        g.setColour(OpenWavLookAndFeel::borderColour);
+        g.drawRoundedRectangle(inputCardBounds.reduced(0.5f), 8.0f, 1.0f);
     }
 
-    // Beat Flash Pulse Overlay
-    if (flashAlpha > 0.01f)
+    // Live stereo input meter inside input card
+    if (!meterBounds.isEmpty())
     {
-        g.setColour(OpenWavLookAndFeel::favoriteRed.withAlpha(flashAlpha * 0.30f));
-        g.fillRoundedRectangle(scopeArea, 6.0f);
-        flashAlpha *= 0.82f;
-    }
-
-    // Visual Countdown HUD Overlay
-    if (isCountingDown)
-    {
-        auto hudRect = scopeArea.withSizeKeepingCentre(160.0f, 110.0f);
-        g.setColour(OpenWavLookAndFeel::bgHeader.withAlpha(0.94f));
-        g.fillRoundedRectangle(hudRect, 14.0f);
-        g.setColour(OpenWavLookAndFeel::favoriteRed);
-        g.drawRoundedRectangle(hudRect, 14.0f, 2.5f);
-
-        auto numRect = hudRect.removeFromTop(72.0f);
-        g.setFont(juce::Font(juce::FontOptions(48.0f).withStyle("Bold")));
-        g.setColour(OpenWavLookAndFeel::favoriteRed);
-        g.drawText(juce::String(countdownValue), numRect, juce::Justification::centred, false);
-
-        g.setFont(juce::Font(juce::FontOptions(11.5f).withStyle("Bold")));
-        g.setColour(OpenWavLookAndFeel::textPrimary);
-        g.drawText("COUNT-IN...", hudRect, juce::Justification::centred, false);
-    }
-
-    // Draw Dual Stereo VU Level Meters with Clip LED, Peak Hold, and dB Scale
-    auto clipRow = meterCol.removeFromTop(14.0f);
-    meterCol.removeFromTop(3.0f);
-    auto dbScaleArea = meterCol.removeFromLeft(22.0f);
-    auto meterBarsArea = meterCol;
-    auto meterLeft = meterBarsArea.removeFromLeft(16.0f);
-    auto meterRight = meterBarsArea.removeFromRight(16.0f);
-
-    // Clip LEDs
-    auto clipLRect = clipRow.removeFromRight(16.0f);
-    clipRow.removeFromRight(4.0f);
-    auto clipRRect = clipRow.removeFromRight(16.0f);
-    g.setColour(clipLeft ? OpenWavLookAndFeel::favoriteRed : OpenWavLookAndFeel::bgDark);
-    g.fillRoundedRectangle(clipRRect, 2.0f);
-    g.setColour(clipRight ? OpenWavLookAndFeel::favoriteRed : OpenWavLookAndFeel::bgDark);
-    g.fillRoundedRectangle(clipLRect, 2.0f);
-    g.setFont(juce::Font(juce::FontOptions(8.5f).withStyle("Bold")));
-    g.setColour(OpenWavLookAndFeel::textSecondary);
-    g.drawText("CLIP", clipRow, juce::Justification::centredLeft, false);
-
-    // dB scale ticks
-    const float dbMarks[4] = { 0.0f, -6.0f, -12.0f, -24.0f };
-    g.setFont(juce::Font(juce::FontOptions(8.5f)));
-    g.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.75f));
-    for (float db : dbMarks)
-    {
-        float norm = juce::jlimit(0.0f, 1.0f, (db + 50.0f) / 50.0f);
-        float y = meterBarsArea.getBottom() - norm * meterBarsArea.getHeight();
-        g.drawText(juce::String(static_cast<int>(db)), dbScaleArea.getX(), y - 6.0f, dbScaleArea.getWidth() - 2.0f, 12.0f, juce::Justification::right, false);
-    }
-
-    auto drawMeter = [&g](juce::Rectangle<float> rect, float level, float peakHold) {
         g.setColour(OpenWavLookAndFeel::bgDark);
-        g.fillRoundedRectangle(rect, 3.0f);
-        g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.5f));
-        g.drawRoundedRectangle(rect, 3.0f, 1.0f);
+        g.fillRoundedRectangle(meterBounds, 4.0f);
 
-        float fillH = rect.getHeight() * juce::jlimit(0.0f, 1.0f, level);
-        if (fillH > 0.0f)
-        {
-            auto fillRect = rect.withTop(rect.getBottom() - fillH);
-            juce::Colour barCol = (level > 0.92f) ? OpenWavLookAndFeel::favoriteRed
-                                : (level > 0.75f ? juce::Colours::orange : OpenWavLookAndFeel::accentCyan);
-            g.setColour(barCol);
-            g.fillRoundedRectangle(fillRect, 2.0f);
-        }
+        auto drawBar = [&](juce::Rectangle<float> r, float level, bool clip) {
+            const float w = r.getWidth() * juce::jlimit(0.0f, 1.0f, level);
+            const auto col = clip ? OpenWavLookAndFeel::favoriteRed
+                                  : (level > 0.85f ? juce::Colours::orange : OpenWavLookAndFeel::accentCyan);
+            g.setColour(col);
+            g.fillRoundedRectangle(r.getX(), r.getY(), w, r.getHeight(), 2.0f);
+        };
 
-        if (peakHold > 0.02f)
-        {
-            float py = rect.getBottom() - rect.getHeight() * juce::jlimit(0.0f, 1.0f, peakHold);
-            g.setColour(peakHold > 0.96f ? OpenWavLookAndFeel::favoriteRed : juce::Colours::white);
-            g.fillRect(rect.getX() + 1.0f, py, rect.getWidth() - 2.0f, 2.0f);
-        }
-    };
-
-    drawMeter(meterLeft, smoothLeftLevel, peakHoldLeft);
-    drawMeter(meterRight, smoothRightLevel, peakHoldRight);
-
-    // --- RIGHT CARD: PARAMETRIC EQ GRAPH ---
-    g.setColour(OpenWavLookAndFeel::bgHeader);
-    g.fillRoundedRectangle(rightCard, 8.0f);
-    g.setColour(OpenWavLookAndFeel::borderColour);
-    g.drawRoundedRectangle(rightCard, 8.0f, 1.0f);
-
-    auto eqArea = rightCard.reduced(12.0f);
-
-    g.setFont(juce::Font(juce::FontOptions(11.5f).withStyle("Bold")));
-    g.setColour(OpenWavLookAndFeel::accentCyan);
-    g.drawText("INPUT PARAMETRIC EQ (9-BAND)", eqArea.removeFromTop(18.0f), juce::Justification::left, true);
-    eqArea.removeFromTop(4.0f);
-
-    cachedEqArea = eqArea;
-
-    g.setColour(OpenWavLookAndFeel::bgDark);
-    g.fillRoundedRectangle(eqArea, 6.0f);
-    g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.6f));
-    g.drawRoundedRectangle(eqArea, 6.0f, 1.0f);
-
-    // EQ Grid Lines (0dB, +6dB, -6dB)
-    float eqCenterY = eqArea.getCentreY();
-    g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.35f));
-    g.drawHorizontalLine(static_cast<int>(eqCenterY), eqArea.getX(), eqArea.getRight());
-
-    g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.18f));
-    float plus6Y = eqCenterY - (6.0f / 15.0f) * (eqArea.getHeight() * 0.40f);
-    float minus6Y = eqCenterY + (6.0f / 15.0f) * (eqArea.getHeight() * 0.40f);
-    g.drawHorizontalLine(static_cast<int>(plus6Y), eqArea.getX(), eqArea.getRight());
-    g.drawHorizontalLine(static_cast<int>(minus6Y), eqArea.getX(), eqArea.getRight());
-
-    // Frequency Grid Lines
-    float gridFreqs[3] = { 100.0f, 1000.0f, 10000.0f };
-    const char* gridLabels[3] = { "100Hz", "1kHz", "10kHz" };
-
-    g.setFont(juce::Font(juce::FontOptions(9.5f)));
-    for (int i = 0; i < 3; ++i)
-    {
-        auto p = getEqNodeScreenPos(gridFreqs[i], 0.0f, eqArea);
-        g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.20f));
-        g.drawVerticalLine(static_cast<int>(p.x), eqArea.getY(), eqArea.getBottom());
-
-        g.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.6f));
-        g.drawText(gridLabels[i], p.x - 20.0f, eqArea.getBottom() - 16.0f, 40.0f, 14.0f, juce::Justification::centred, false);
+        auto innerM = meterBounds.reduced(3.0f, 3.0f);
+        const float halfH = (innerM.getHeight() - 2.0f) * 0.5f;
+        drawBar(innerM.removeFromTop(halfH), smoothLeftLevel, clipLeft);
+        innerM.removeFromTop(2.0f);
+        drawBar(innerM.removeFromTop(halfH), smoothRightLevel, clipRight);
     }
 
-    // Composite 9-Band Parametric EQ Transfer Function Curve
-    juce::Path eqCurve;
-    int points = 120;
-    bool isFirst = true;
-
-    for (int i = 0; i <= points; ++i)
+    // Live Chromatic Tuner Strip
+    if (!tunerCardBounds.isEmpty())
     {
-        float normX = static_cast<float>(i) / points;
-        float f = 20.0f * std::pow(1000.0f, normX);
+        g.setColour(OpenWavLookAndFeel::bgHeader);
+        g.fillRoundedRectangle(tunerCardBounds, 8.0f);
+        g.setColour(OpenWavLookAndFeel::borderColour);
+        g.drawRoundedRectangle(tunerCardBounds.reduced(0.5f), 8.0f, 1.0f);
 
-        float totalGain = 0.0f;
-        for (int b = 0; b < 9; ++b)
-        {
-            totalGain += eqGains[b] * std::exp(-std::pow(std::log(f / eqFreqs[b]), 2.0f) / 0.35f);
-        }
+        const float y = tunerCardBounds.getY();
+        const float h = tunerCardBounds.getHeight();
+        float lx = tunerCardBounds.getX() + 12.0f;
 
-        if (lowCutButton.getToggleState())
-        {
-            totalGain -= 12.0f / (1.0f + std::pow(f / 80.0f, 2.0f));
-        }
+        // "TUNER" label
+        g.setFont(OpenWavLookAndFeel::getSectionHeaderFont(10.0f));
+        g.setColour(OpenWavLookAndFeel::textSecondary);
+        g.drawText("TUNER", juce::Rectangle<float>(lx, y, 44.0f, h).toNearestInt(),
+                   juce::Justification::centredLeft, false);
+        lx += 48.0f;
 
-        auto p = getEqNodeScreenPos(f, totalGain, eqArea);
-        if (isFirst)
+        // Tuning color based on cents deviation
+        const float absCents = std::abs(tunerSmoothedCents);
+        const bool inTune = tunerHasPitch && (absCents <= 5.0f);
+        const bool close = tunerHasPitch && (absCents <= 18.0f);
+        const juce::Colour tuneCol = !tunerHasPitch
+                                         ? OpenWavLookAndFeel::textSecondary.withAlpha(0.55f)
+                                         : (inTune ? juce::Colour(0xFF34D399)
+                                                   : (close ? juce::Colours::orange : OpenWavLookAndFeel::favoriteRed));
+
+        // Note pill
+        const juce::Rectangle<float> notePill(lx, y + 6.0f, 52.0f, h - 12.0f);
+        g.setColour(tunerHasPitch ? tuneCol.withAlpha(0.18f) : OpenWavLookAndFeel::bgDark);
+        g.fillRoundedRectangle(notePill, 5.0f);
+        g.setColour(tunerHasPitch ? tuneCol.withAlpha(0.8f) : OpenWavLookAndFeel::borderColour);
+        g.drawRoundedRectangle(notePill, 5.0f, 1.0f);
+        g.setFont(OpenWavLookAndFeel::getMonoFont(14.0f, true));
+        g.setColour(tunerHasPitch ? tuneCol : OpenWavLookAndFeel::textSecondary.withAlpha(0.6f));
+        const juce::String noteTxt = (tunerHasPitch && tunerDetectedMidi >= 12 && tunerDetectedMidi <= 120)
+                                         ? LorisResynthesizer::getMidiNoteName(tunerDetectedMidi)
+                                         : "--";
+        g.drawText(noteTxt, notePill.toNearestInt(), juce::Justification::centred, false);
+
+        // Cents gauge track (-50 .. 0 .. +50)
+        if (!tunerGaugeBounds.isEmpty())
         {
-            eqCurve.startNewSubPath(p);
-            isFirst = false;
-        }
-        else
-        {
-            eqCurve.lineTo(p);
+            g.setColour(OpenWavLookAndFeel::bgDark);
+            g.fillRoundedRectangle(tunerGaugeBounds, 5.0f);
+            g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.6f));
+            g.drawRoundedRectangle(tunerGaugeBounds, 5.0f, 0.8f);
+
+            const float cx = tunerGaugeBounds.getCentreX();
+            const float halfW = tunerGaugeBounds.getWidth() * 0.5f - 8.0f;
+
+            // Tick marks every 10 cents
+            for (int c = -50; c <= 50; c += 10)
+            {
+                const float tx = cx + (static_cast<float>(c) / 50.0f) * halfW;
+                const bool isCenter = (c == 0);
+                const float tickH = isCenter ? (tunerGaugeBounds.getHeight() - 4.0f) : 7.0f;
+                const float ty = isCenter ? (tunerGaugeBounds.getY() + 2.0f) : (tunerGaugeBounds.getCentreY() - tickH * 0.5f);
+                g.setColour(isCenter ? (inTune ? tuneCol : OpenWavLookAndFeel::textSecondary.withAlpha(0.9f))
+                                     : OpenWavLookAndFeel::textSecondary.withAlpha(0.32f));
+                g.fillRect(tx - (isCenter ? 1.0f : 0.5f), ty, isCenter ? 2.0f : 1.0f, tickH);
+            }
+
+            // Soft active bar + crisp needle when a pitch is detected
+            if (tunerHasPitch)
+            {
+                const float norm = juce::jlimit(-1.0f, 1.0f, tunerSmoothedCents / 50.0f);
+                const float nx = cx + norm * halfW;
+                const float barX = std::min(cx, nx);
+                const float barW = std::abs(nx - cx);
+                if (barW > 1.0f)
+                {
+                    g.setColour(tuneCol.withAlpha(0.28f));
+                    g.fillRoundedRectangle(barX, tunerGaugeBounds.getY() + 4.0f, barW,
+                                           tunerGaugeBounds.getHeight() - 8.0f, 2.0f);
+                }
+                g.setColour(tuneCol);
+                g.fillRoundedRectangle(nx - 2.0f, tunerGaugeBounds.getY() + 2.0f, 4.0f,
+                                       tunerGaugeBounds.getHeight() - 4.0f, 2.0f);
+            }
+
+            // Small b / # labels at ends
+            g.setFont(OpenWavLookAndFeel::getCaptionFont(9.5f, false));
+            g.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.55f));
+            g.drawText("-50", tunerGaugeBounds.reduced(4.0f, 0.0f).toNearestInt(), juce::Justification::centredLeft, false);
+            g.drawText("+50", tunerGaugeBounds.reduced(4.0f, 0.0f).toNearestInt(), juce::Justification::centredRight, false);
+
+            // Cents & Hz numeric readout right after gauge
+            const float rx = tunerGaugeBounds.getRight() + 10.0f;
+            g.setFont(OpenWavLookAndFeel::getMonoFont(11.0f, true));
+            g.setColour(tunerHasPitch ? tuneCol : OpenWavLookAndFeel::textSecondary.withAlpha(0.55f));
+            const juce::String centsTxt = tunerHasPitch
+                                              ? ((tunerSmoothedCents >= 0.0f ? "+" : "")
+                                                 + juce::String(juce::roundToInt(tunerSmoothedCents)) + "c")
+                                              : "-- c";
+            g.drawText(centsTxt, juce::Rectangle<float>(rx, y, 42.0f, h).toNearestInt(),
+                       juce::Justification::centredRight, false);
+
+            g.setFont(OpenWavLookAndFeel::getMonoFont(10.5f, false));
+            g.setColour(OpenWavLookAndFeel::textSecondary);
+            const juce::String hzTxt = tunerHasPitch
+                                           ? (juce::String(tunerDetectedHz, 1) + " Hz")
+                                           : "A4=440 Hz";
+            g.drawText(hzTxt, juce::Rectangle<float>(rx + 46.0f, y, 68.0f, h).toNearestInt(),
+                       juce::Justification::centredRight, false);
         }
     }
 
-    juce::Path fillCurve = eqCurve;
-    fillCurve.lineTo(eqArea.getRight(), eqArea.getCentreY());
-    fillCurve.lineTo(eqArea.getX(), eqArea.getCentreY());
-    fillCurve.closeSubPath();
-
-    g.setColour(OpenWavLookAndFeel::accentCyan.withAlpha(0.18f));
-    g.fillPath(fillCurve);
-
-    g.setColour(OpenWavLookAndFeel::accentCyan);
-    g.strokePath(eqCurve, juce::PathStrokeType(2.0f));
-
-    // Draw 9 Interactive EQ Handles
-    for (int i = 0; i < 9; ++i)
+    // Main Lanes Card background + empty state when no lanes exist
+    if (!lanesCardBounds.isEmpty())
     {
-        auto p = getEqNodeScreenPos(eqFreqs[i], eqGains[i], eqArea);
-        bool isHovered = (hoveredNodeIndex == i);
-        bool isDragged = (draggedNodeIndex == i);
+        g.setColour(OpenWavLookAndFeel::bgDark.darker(0.15f));
+        g.fillRoundedRectangle(lanesCardBounds, 8.0f);
+        g.setColour(OpenWavLookAndFeel::borderColour);
+        g.drawRoundedRectangle(lanesCardBounds.reduced(0.5f), 8.0f, 1.0f);
 
-        float r = (isHovered || isDragged) ? 10.0f : 8.0f;
-
-        if (isHovered || isDragged)
+        if (lanes.empty())
         {
-            g.setColour(OpenWavLookAndFeel::accentCyan.withAlpha(0.35f));
-            g.fillEllipse(p.x - r * 1.6f, p.y - r * 1.6f, r * 3.2f, r * 3.2f);
+            OpenWavLookAndFeel::drawEmptyState(
+                g, lanesCardBounds.toNearestInt(),
+                "No Recording Lanes Yet",
+                "Click '+ Lane' or press REC to capture your first instrument take and map it to any MIDI key.",
+                "Each lane keeps its own waveform, S/E trim, Root note, Key range, Velocity range & RR group.");
         }
+        else if (!columnHeaderBounds.isEmpty())
+        {
+            // Align column headers pixel-for-pixel with the lane rows (including horizontal scroll)
+            juce::Graphics::ScopedSaveState ss(g);
+            g.reduceClipRegion(columnHeaderBounds.toNearestInt());
 
-        g.setColour(isDragged ? juce::Colours::white : OpenWavLookAndFeel::bgCard);
-        g.fillEllipse(p.x - r, p.y - r, r * 2.0f, r * 2.0f);
+            const float contentX = columnHeaderBounds.getX() - static_cast<float>(lanesViewport.getViewPositionX());
+            const float laneW = static_cast<float>(std::max(900, lanesViewport.getMaximumVisibleWidth()));
+            const float y = columnHeaderBounds.getY();
+            const float h = columnHeaderBounds.getHeight();
 
-        g.setColour(OpenWavLookAndFeel::accentCyan);
-        g.drawEllipse(p.x - r, p.y - r, r * 2.0f, r * 2.0f, 1.8f);
-
-        g.setFont(juce::Font(juce::FontOptions(9.5f).withStyle("Bold")));
-        g.setColour(isDragged ? OpenWavLookAndFeel::bgDark : OpenWavLookAndFeel::textPrimary);
-        g.drawText(juce::String(i + 1), p.x - r, p.y - r, r * 2.0f, r * 2.0f, juce::Justification::centred, false);
-    }
-
-    // Active Band Frequency / Gain Readout Pill
-    int activeBand = (draggedNodeIndex >= 0) ? draggedNodeIndex : hoveredNodeIndex;
-    if (activeBand >= 0 && activeBand < 9)
-    {
-        float f = eqFreqs[activeBand];
-        juce::String fStr = (f >= 1000.0f) ? (juce::String(f / 1000.0f, 2) + " kHz") : (juce::String(static_cast<int>(f)) + " Hz");
-        juce::String readout = "Band " + juce::String(activeBand + 1) + ": " + fStr + "  " + (eqGains[activeBand] >= 0.0f ? "+" : "") + juce::String(eqGains[activeBand], 1) + " dB";
-        auto pill = juce::Rectangle<float>(eqArea.getRight() - 190.0f, eqArea.getY() + 6.0f, 182.0f, 20.0f);
-        g.setColour(OpenWavLookAndFeel::bgHeader.withAlpha(0.9f));
-        g.fillRoundedRectangle(pill, 4.0f);
-        g.setColour(OpenWavLookAndFeel::accentCyan);
-        g.setFont(juce::Font(juce::FontOptions(10.0f).withStyle("Bold")));
-        g.drawText(readout, pill, juce::Justification::centred, false);
+            g.setFont(OpenWavLookAndFeel::getSectionHeaderFont(10.0f));
+            g.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.85f));
+            g.drawText("LANE / CAPTURE",
+                       juce::Rectangle<float>(contentX + 10.0f, y, 288.0f, h).toNearestInt(),
+                       juce::Justification::centredLeft, false);
+            g.drawText("WAVEFORM & TRIM",
+                       juce::Rectangle<float>(contentX + 314.0f, y, std::max(80.0f, laneW - 314.0f - 340.0f), h).toNearestInt(),
+                       juce::Justification::centredLeft, false);
+            g.drawText("SAMPLE MAP ASSIGNMENT",
+                       juce::Rectangle<float>(contentX + laneW - 320.0f, y, 310.0f, h).toNearestInt(),
+                       juce::Justification::centredLeft, false);
+        }
     }
 }
 
 void RecorderComponent::resized()
 {
-    auto area = getLocalBounds().reduced(14);
+    auto area = getLocalBounds().reduced(12);
+    const int availInnerW = std::max(200, area.getWidth() - 20);
 
-    // 1. Top DAW Transport Bar (54px, responsive FlexBox)
-    auto transport = area.removeFromTop(54).reduced(10, 9);
-    auto timeCol = juce::Rectangle<int>();
+    // 0. Project Bar (New / Open / Save Project / Save As)
+    projectCardBounds = area.removeFromTop(38).toFloat();
     {
-        juce::FlexBox fb;
-        fb.flexDirection = juce::FlexBox::Direction::row;
-        fb.alignItems = juce::FlexBox::AlignItems::center;
+        auto projRow = projectCardBounds.toNearestInt().reduced(10, 6);
+        saveAsProjectButton.setBounds(projRow.removeFromRight(68));
+        saveProjectButton.setBounds(projRow.removeFromRight(94));
+        openProjectButton.setBounds(projRow.removeFromRight(58));
+        newProjectButton.setBounds(projRow.removeFromRight(54));
+        projRow.removeFromRight(10);
+        projectTitleLabel.setBounds(projRow);
+    }
 
-        auto addFixed = [&](juce::Component& c, float w, float mr = 6.0f) {
-            fb.items.add(juce::FlexItem(c).withWidth(w).withHeight(static_cast<float>(transport.getHeight())).withMargin({ 0.0f, mr, 0.0f, 0.0f }));
-        };
+    area.removeFromTop(6);
 
-        addFixed(recordButton, 36.0f);
-        addFixed(pauseButton, 36.0f);
-        addFixed(clearButton, 36.0f);
-        addFixed(previewButton, 36.0f, 10.0f);
+    // 1. Transport Bar (responsive: 1 row when wide, 2 clean rows when compact)
+    // Note: REC/STOP/PAUSE render with 14px SVG icons + 4px gap + 8px padding in OpenWavLookAndFeel.
+    const bool transportCompact = (availInnerW < 990);
+    const int transportH = transportCompact ? 86 : 58;
+    transportCardBounds = area.removeFromTop(transportH).toFloat();
+    auto transport = transportCardBounds.toNearestInt().reduced(10, 9);
 
-        // Timecode column placeholder
-        fb.items.add(juce::FlexItem().withWidth(124.0f).withHeight(static_cast<float>(transport.getHeight())).withMargin({ 0.0f, 8.0f, 0.0f, 0.0f }));
+    if (!transportCompact)
+    {
+        // Left cluster: REC|PAUSE|STOP (72 + 80 + 72 = 224px) + time/format
+        auto grpRow = transport.withSizeKeepingCentre(transport.getWidth(), 32);
+        recordButton.setBounds(grpRow.removeFromLeft(72));
+        pauseButton.setBounds(grpRow.removeFromLeft(80));
+        stopButton.setBounds(grpRow.removeFromLeft(72));
+        grpRow.removeFromLeft(12);
 
-        addFixed(monitorButton, 78.0f);
-        addFixed(waitSignalButton, 94.0f);
-        addFixed(metronomeButton, 62.0f, 4.0f);
-        fb.items.add(juce::FlexItem(bpmSlider).withMinWidth(56.0f).withMaxWidth(100.0f).withFlex(0.4f).withHeight(28.0f).withMargin({ 0.0f, 4.0f, 0.0f, 0.0f }));
-        addFixed(bpmLabel, 58.0f, 8.0f);
+        auto timeCol = transport.withWidth(104).withX(grpRow.getX());
+        timeLabel.setBounds(timeCol.removeFromTop(22));
+        formatInfoLabel.setBounds(timeCol.removeFromTop(16));
+        grpRow.removeFromLeft(104 + 10);
 
-        fb.items.add(juce::FlexItem().withFlex(1.0f)); // Spacer pushes Count-In neatly right
+        // Right cluster: reserve BEFORE placing middle controls so nothing ever overlaps
+        mapAllButton.setBounds(grpRow.removeFromRight(108));
+        grpRow.removeFromRight(6);
+        addLaneButton.setBounds(grpRow.removeFromRight(70));
+        grpRow.removeFromRight(10);
 
-        addFixed(countInLabel, 56.0f, 4.0f);
-        addFixed(countInSelector, 114.0f, 0.0f);
+        // Middle cluster: Monitor / Wait / Click / BPM / Count-in
+        monitorButton.setBounds(grpRow.removeFromLeft(74));
+        grpRow.removeFromLeft(4);
+        waitSignalButton.setBounds(grpRow.removeFromLeft(56));
+        grpRow.removeFromLeft(4);
+        metronomeButton.setBounds(grpRow.removeFromLeft(56));
+        grpRow.removeFromLeft(6);
+        bpmSlider.setBounds(grpRow.removeFromLeft(66));
+        grpRow.removeFromLeft(4);
+        bpmLabel.setBounds(grpRow.removeFromLeft(56));
+        grpRow.removeFromLeft(8);
+        if (grpRow.getWidth() >= 106)
+        {
+            countInLabel.setVisible(true);
+            countInLabel.setBounds(grpRow.removeFromLeft(40));
+            countInSelector.setBounds(grpRow.removeFromLeft(64));
+        }
+        else
+        {
+            countInLabel.setVisible(false);
+            countInSelector.setBounds(grpRow.removeFromLeft(std::max(54, grpRow.getWidth())));
+        }
+    }
+    else
+    {
+        auto row1 = transport.removeFromTop(36);
+        auto grpRow = row1.withSizeKeepingCentre(row1.getWidth(), 32);
+        recordButton.setBounds(grpRow.removeFromLeft(72));
+        pauseButton.setBounds(grpRow.removeFromLeft(80));
+        stopButton.setBounds(grpRow.removeFromLeft(72));
+        grpRow.removeFromLeft(10);
 
-        fb.performLayout(transport);
-        timeCol = fb.items[4].currentBounds.toNearestInt();
+        auto timeCol = row1.withWidth(104).withX(grpRow.getX());
         timeLabel.setBounds(timeCol.removeFromTop(21));
-        formatInfoLabel.setBounds(timeCol);
+        formatInfoLabel.setBounds(timeCol.removeFromTop(15));
+
+        mapAllButton.setBounds(grpRow.removeFromRight(106));
+        grpRow.removeFromRight(6);
+        addLaneButton.setBounds(grpRow.removeFromRight(68));
+
+        transport.removeFromTop(6);
+        auto row2 = transport.removeFromTop(26);
+        monitorButton.setBounds(row2.removeFromLeft(74));
+        row2.removeFromLeft(4);
+        waitSignalButton.setBounds(row2.removeFromLeft(56));
+        row2.removeFromLeft(4);
+        metronomeButton.setBounds(row2.removeFromLeft(56));
+        row2.removeFromLeft(8);
+        bpmSlider.setBounds(row2.removeFromLeft(72));
+        row2.removeFromLeft(4);
+        bpmLabel.setBounds(row2.removeFromLeft(56));
+        row2.removeFromLeft(8);
+        if (row2.getWidth() >= 106)
+        {
+            countInLabel.setVisible(true);
+            countInLabel.setBounds(row2.removeFromLeft(40));
+            countInSelector.setBounds(row2.removeFromLeft(66));
+        }
+        else
+        {
+            countInLabel.setVisible(false);
+            countInSelector.setBounds(row2.removeFromLeft(std::min(66, std::max(54, row2.getWidth()))));
+        }
     }
 
-    area.removeFromTop(10);
+    area.removeFromTop(6);
 
-    // Skip Main Split Cards area (reserved dynamically, leaving 96px at bottom)
-    area.removeFromTop(std::max(160, area.getHeight() - 96));
-    area.removeFromTop(10);
+    // 2. Input & Global Strip (responsive: 1 row when wide, 2 clean rows when compact)
+    const bool inputCompact = (availInnerW < 930);
+    const int inputH = inputCompact ? 78 : 44;
+    inputCardBounds = area.removeFromTop(inputH).toFloat();
+    auto inputArea = inputCardBounds.toNearestInt().reduced(10, 8);
 
-    auto deck = area.reduced(10, 6);
-
-    // 2. Bottom Row 1: Input, Gain, Takes, DSP (responsive FlexBox)
+    if (!inputCompact)
     {
-        auto row1 = deck.removeFromTop(28);
-        juce::FlexBox fb;
-        fb.flexDirection = juce::FlexBox::Direction::row;
-        fb.alignItems = juce::FlexBox::AlignItems::center;
+        auto row = inputArea;
+        audioSetupButton.setBounds(row.removeFromLeft(54));
+        row.removeFromLeft(6);
+        channelSelector.setBounds(row.removeFromLeft(102));
+        row.removeFromLeft(8);
+        inputGainLabel.setBounds(row.removeFromLeft(54));
+        inputGainSlider.setBounds(row.removeFromLeft(72));
+        row.removeFromLeft(8);
+        meterBounds = row.removeFromLeft(90).toFloat().reduced(0.0f, 4.0f);
+        row.removeFromLeft(10);
 
-        auto addItem = [&](juce::Component& c, float w, float mr = 6.0f) {
-            fb.items.add(juce::FlexItem(c).withWidth(w).withHeight(26.0f).withMargin({ 0.0f, mr, 0.0f, 0.0f }));
-        };
+        nameLabel.setBounds(row.removeFromLeft(42));
+        nameEditor.setBounds(row.removeFromLeft(116));
+        row.removeFromLeft(8);
+        autoTrimButton.setBounds(row.removeFromLeft(58));
+        row.removeFromLeft(4);
+        normalizeButton.setBounds(row.removeFromLeft(60));
 
-        addItem(audioSetupButton, 32.0f);
-        addItem(channelLabel, 40.0f, 2.0f);
-        fb.items.add(juce::FlexItem(channelSelector).withMinWidth(105.0f).withMaxWidth(150.0f).withFlex(0.4f).withHeight(26.0f).withMargin({ 0.0f, 8.0f, 0.0f, 0.0f }));
-        addItem(inputGainLabel, 82.0f, 2.0f);
-        fb.items.add(juce::FlexItem(inputGainSlider).withMinWidth(70.0f).withMaxWidth(120.0f).withFlex(0.4f).withHeight(26.0f).withMargin({ 0.0f, 8.0f, 0.0f, 0.0f }));
-        addItem(takeLabel, 40.0f, 2.0f);
-        fb.items.add(juce::FlexItem(takeSelector).withMinWidth(95.0f).withMaxWidth(145.0f).withFlex(0.4f).withHeight(26.0f).withMargin({ 0.0f, 8.0f, 0.0f, 0.0f }));
+        // Right side quick actions (sized for icons + labels)
+        clearAllButton.setBounds(row.removeFromRight(56));
+        toEditorButton.setBounds(row.removeFromRight(64));
+        saveSelectedButton.setBounds(row.removeFromRight(58));
+        row.removeFromRight(8);
 
-        fb.items.add(juce::FlexItem().withFlex(1.0f));
-
-        addItem(trimButton, 32.0f);
-        addItem(lowCutButton, 100.0f, 4.0f);
-        addItem(normalizeButton, 110.0f, 4.0f);
-        addItem(resetEqButton, 32.0f, 0.0f);
-
-        fb.performLayout(row1);
+        statusLabel.setVisible(row.getWidth() >= 96);
+        if (statusLabel.isVisible())
+            statusLabel.setBounds(row);
     }
-
-    deck.removeFromTop(10);
-
-    // 3. Bottom Row 2: Metadata, Save, Send To, Status (responsive FlexBox)
+    else
     {
-        auto row2 = deck.removeFromTop(28);
-        juce::FlexBox fb;
-        fb.flexDirection = juce::FlexBox::Direction::row;
-        fb.alignItems = juce::FlexBox::AlignItems::center;
+        auto r1 = inputArea.removeFromTop(28);
+        clearAllButton.setBounds(r1.removeFromRight(56));
+        toEditorButton.setBounds(r1.removeFromRight(64));
+        saveSelectedButton.setBounds(r1.removeFromRight(58));
+        r1.removeFromRight(10);
 
-        fb.items.add(juce::FlexItem(nameLabel).withWidth(44.0f).withHeight(26.0f).withMargin({ 0.0f, 4.0f, 0.0f, 0.0f }));
-        fb.items.add(juce::FlexItem(nameEditor).withMinWidth(100.0f).withMaxWidth(210.0f).withFlex(0.5f).withHeight(26.0f).withMargin({ 0.0f, 8.0f, 0.0f, 0.0f }));
-        fb.items.add(juce::FlexItem(tagsLabel).withWidth(38.0f).withHeight(26.0f).withMargin({ 0.0f, 4.0f, 0.0f, 0.0f }));
-        fb.items.add(juce::FlexItem(tagsEditor).withMinWidth(100.0f).withMaxWidth(200.0f).withFlex(0.5f).withHeight(26.0f).withMargin({ 0.0f, 8.0f, 0.0f, 0.0f }));
-        fb.items.add(juce::FlexItem(saveButton).withWidth(32.0f).withHeight(26.0f).withMargin({ 0.0f, 6.0f, 0.0f, 0.0f }));
-        fb.items.add(juce::FlexItem(toEditorButton).withWidth(32.0f).withHeight(26.0f).withMargin({ 0.0f, 6.0f, 0.0f, 0.0f }));
-        fb.items.add(juce::FlexItem(toSamplerButton).withWidth(32.0f).withHeight(26.0f).withMargin({ 0.0f, 10.0f, 0.0f, 0.0f }));
-        fb.items.add(juce::FlexItem(statusLabel).withMinWidth(120.0f).withFlex(1.0f).withHeight(26.0f));
+        audioSetupButton.setBounds(r1.removeFromLeft(54));
+        r1.removeFromLeft(6);
+        channelSelector.setBounds(r1.removeFromLeft(102));
+        r1.removeFromLeft(8);
+        inputGainLabel.setBounds(r1.removeFromLeft(52));
+        inputGainSlider.setBounds(r1.removeFromLeft(std::min(72, std::max(44, r1.getWidth() - 96))));
+        r1.removeFromLeft(8);
+        meterBounds = r1.removeFromLeft(std::min(90, std::max(40, r1.getWidth()))).toFloat().reduced(0.0f, 4.0f);
 
-        fb.performLayout(row2);
+        inputArea.removeFromTop(6);
+        auto r2 = inputArea.removeFromTop(28);
+        nameLabel.setBounds(r2.removeFromLeft(42));
+        nameEditor.setBounds(r2.removeFromLeft(128));
+        r2.removeFromLeft(8);
+        autoTrimButton.setBounds(r2.removeFromLeft(58));
+        r2.removeFromLeft(4);
+        normalizeButton.setBounds(r2.removeFromLeft(60));
+        r2.removeFromLeft(10);
+        statusLabel.setVisible(r2.getWidth() >= 96);
+        if (statusLabel.isVisible())
+            statusLabel.setBounds(r2);
     }
-}
 
-void RecorderComponent::lookAndFeelChanged()
-{
-    recordButton.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::favoriteRed.withAlpha(0.22f));
-    recordButton.setColour(juce::TextButton::buttonOnColourId, OpenWavLookAndFeel::favoriteRed);
-    recordButton.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::favoriteRed);
-    recordButton.setColour(juce::TextButton::textColourOnId, juce::Colours::white);
+    area.removeFromTop(6);
 
-    pauseButton.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::bgCard);
-    pauseButton.setColour(juce::TextButton::buttonOnColourId, juce::Colours::orange);
-    pauseButton.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::textPrimary);
-    pauseButton.setColour(juce::TextButton::textColourOnId, juce::Colours::black);
+    // 2b. Live Chromatic Tuner Strip (38px)
+    tunerCardBounds = area.removeFromTop(38).toFloat();
+    {
+        auto tr = tunerCardBounds.toNearestInt().reduced(10, 6);
+        tunerUseRootButton.setBounds(tr.removeFromRight(72));
+        // Reserve right numeric readout (cents 42 + gap 4 + Hz 68 + gap 10 = 124px)
+        tr.removeFromRight(124);
+        // Reserve left "TUNER" (48px) + note pill (52px) + gap (10px) = 110px
+        tr.removeFromLeft(110);
+        tunerGaugeBounds = (tr.getWidth() >= 80) ? tr.toFloat().reduced(0.0f, 1.0f) : juce::Rectangle<float>();
+    }
 
-    clearButton.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::bgCard);
-    clearButton.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::textSecondary);
+    area.removeFromTop(6);
 
-    trimButton.setColour(juce::TextButton::buttonColourId, juce::Colours::orange.withAlpha(0.18f));
-    trimButton.setColour(juce::TextButton::textColourOffId, juce::Colours::orange);
+    // 3. Full-height scrollable lanes viewport
+    lanesCardBounds = area.toFloat();
+    const int hdrInset = lanes.empty() ? 8 : 24;
+    auto vpBounds = area.withTrimmedTop(hdrInset).reduced(8, 6);
+    lanesViewport.setBounds(vpBounds);
 
-    saveButton.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::accentCyan.withAlpha(0.22f));
-    saveButton.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::accentCyan);
+    const int laneW = std::max(900, lanesViewport.getMaximumVisibleWidth());
+    const int laneH = 92;
+    const int laneGap = 8;
+    const int totalH = std::max(lanesViewport.getHeight(),
+                                static_cast<int>(laneRows.size()) * (laneH + laneGap) + 8);
+    lanesContainer.setSize(laneW, totalH);
 
-    toEditorButton.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::bgCard);
-    toEditorButton.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::accentCyan);
+    // Column header aligns with viewport X and visible width (excluding vertical scrollbar)
+    columnHeaderBounds = lanes.empty()
+                             ? juce::Rectangle<float>()
+                             : juce::Rectangle<float>(static_cast<float>(vpBounds.getX()),
+                                                      lanesCardBounds.getY() + 4.0f,
+                                                      static_cast<float>(std::max(1, lanesViewport.getMaximumVisibleWidth())),
+                                                      18.0f);
 
-    toSamplerButton.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::bgCard);
-    toSamplerButton.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::accentCyan);
-
-    audioSetupButton.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::bgCard);
-    audioSetupButton.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::textPrimary);
-
-    previewButton.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::bgCard);
-    previewButton.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::textPrimary);
-
-    resetEqButton.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::bgCard);
-    resetEqButton.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::textSecondary);
-}
-
-void RecorderComponent::visibilityChanged()
-{
-    updateInputState();
-}
-
-void RecorderComponent::updateInputState()
-{
-    bool isRecordViewActive = isVisible();
-    audioEngine.setInputListeningEnabled(isRecordViewActive);
-    bool shouldMonitor = isRecordViewActive && monitorButton.getToggleState();
-    audioEngine.setInputMuted(!shouldMonitor);
-}
-
-void RecorderComponent::storeTakeSnapshot()
-{
-    juce::AudioBuffer<float> buf;
-    double sr = 44100.0;
-    if (!audioEngine.getRecordedBufferCopy(buf, sr) || buf.getNumSamples() <= 0)
-        return;
-
-    RecordedTake take;
-    take.name = "Take " + juce::String(static_cast<int>(takes.size()) + 1)
-        + " (" + juce::String(static_cast<double>(buf.getNumSamples()) / std::max(1.0, sr), 1) + "s)";
-    take.buffer.makeCopyOf(buf);
-    take.sampleRate = sr;
-
-    if (takes.size() >= 8)
-        takes.erase(takes.begin());
-    takes.push_back(std::move(take));
-    activeTakeIndex = static_cast<int>(takes.size()) - 1;
-
-    takeSelector.clear(juce::dontSendNotification);
-    for (size_t i = 0; i < takes.size(); ++i)
-        takeSelector.addItem(takes[i].name, static_cast<int>(i) + 1);
-    takeSelector.setSelectedId(activeTakeIndex + 1, juce::dontSendNotification);
-}
-
-void RecorderComponent::loadTakeIntoView(int takeIndex)
-{
-    if (audioEngine.isRecording() || takeIndex < 0 || takeIndex >= static_cast<int>(takes.size()))
-        return;
-
-    activeTakeIndex = takeIndex;
-    trimStartRatio = 0.0;
-    trimEndRatio = 1.0;
-    hasRecordedBuffer = (takes[static_cast<size_t>(takeIndex)].buffer.getNumSamples() > 0);
-    saveButton.setEnabled(hasRecordedBuffer);
-    toEditorButton.setEnabled(hasRecordedBuffer);
-    toSamplerButton.setEnabled(hasRecordedBuffer);
-    previewButton.setEnabled(hasRecordedBuffer);
-    trimButton.setEnabled(hasRecordedBuffer);
-    clearButton.setEnabled(hasRecordedBuffer);
-    if (hasRecordedBuffer)
-        syncGlobalWaveformToCurrentTake();
-    repaint();
+    int y = 4;
+    for (auto* row : laneRows)
+    {
+        row->setBounds(0, y, laneW, laneH);
+        y += laneH + laneGap;
+    }
 }
 
 void RecorderComponent::timerCallback()
 {
-    updateInputState();
-    float rawL = 0.0f, rawR = 0.0f;
-    audioEngine.getLiveInputLevels(rawL, rawR);
+    // Update live stereo input levels
+    float l = 0.0f, r = 0.0f;
+    audioEngine.getLiveInputLevels(l, r);
+    smoothLeftLevel = std::max(l, smoothLeftLevel * 0.85f);
+    smoothRightLevel = std::max(r, smoothRightLevel * 0.85f);
+    if (l > 0.99f) clipLeft = true;
+    if (r > 0.99f) clipRight = true;
 
-    if (rawL >= 0.99f) clipLeft = true;
-    if (rawR >= 0.99f) clipRight = true;
-
-    // Convert linear peak amplitude to responsive dB meter scale (-50dB to 0dB -> 0.0 to 1.0)
-    float dbL = (rawL > 0.001f) ? juce::Decibels::gainToDecibels(rawL, -50.0f) : -50.0f;
-    float dbR = (rawR > 0.001f) ? juce::Decibels::gainToDecibels(rawR, -50.0f) : -50.0f;
-
-    float normL = juce::jlimit(0.0f, 1.0f, (dbL + 50.0f) / 50.0f);
-    float normR = juce::jlimit(0.0f, 1.0f, (dbR + 50.0f) / 50.0f);
-
-    if (normL > smoothLeftLevel)
-        smoothLeftLevel = normL;
-    else
-        smoothLeftLevel += (normL - smoothLeftLevel) * 0.25f;
-
-    if (normR > smoothRightLevel)
-        smoothRightLevel = normR;
-    else
-        smoothRightLevel += (normR - smoothRightLevel) * 0.25f;
-
-    uint32_t nowMs = juce::Time::getMillisecondCounter();
-    if (normL >= peakHoldLeft || nowMs - peakHoldTimeL > 1500)
-    {
-        peakHoldLeft = normL;
-        peakHoldTimeL = nowMs;
-    }
-    if (normR >= peakHoldRight || nowMs - peakHoldTimeR > 1500)
-    {
-        peakHoldRight = normR;
-        peakHoldTimeR = nowMs;
-    }
-
-    // Threshold / Wait-Signal Auto-Start (-36 dB = ~0.0158 linear)
+    // Wait-for-signal threshold arming (-36 dB)
     if (isArmedWaitSignal && !audioEngine.isRecording())
     {
-        if (std::max(rawL, rawR) >= 0.016f)
+        if (std::max(l, r) >= juce::Decibels::decibelsToGain(-36.0f))
         {
             isArmedWaitSignal = false;
-            isPausedRecording = false;
-            audioEngine.startRecording(true);
-            recordButton.setButtonText("STOP");
-            recordButton.setToggleState(true, juce::dontSendNotification);
-            pauseButton.setEnabled(true);
-            statusLabel.setText("Signal detected — RECORDING!", juce::dontSendNotification);
-            statusLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::favoriteRed);
+            audioEngine.startRecording();
+            statusLabel.setText("Signal detected - recording!", juce::dontSendNotification);
+            refreshHeaderStats();
+            for (auto* row : laneRows) row->refreshVisualState();
         }
     }
 
-    const uint32_t beatIntervalMs = static_cast<uint32_t>(std::max(250.0, 60000.0 / bpmSlider.getValue()));
-
+    // Countdown handling
     if (isCountingDown)
     {
-        uint32_t interval = (countInSelector.getSelectedId() == 3) ? 1000u : beatIntervalMs;
-        if (nowMs - lastBeatMs >= interval)
+        const uint32_t now = juce::Time::getMillisecondCounter();
+        const uint32_t interval = (countInSelector.getSelectedId() == 3)
+                                      ? 1000u
+                                      : static_cast<uint32_t>(60000.0 / std::max(40.0, bpmSlider.getValue()));
+        if (now - lastBeatMs >= interval)
         {
-            lastBeatMs = nowMs;
-            countdownValue--;
-            flashAlpha = 1.0f;
-
-            if (countdownValue > 0)
+            lastBeatMs = now;
+            if (--countdownValue <= 0)
             {
-                audioEngine.playMetronomeClick(false);
+                isCountingDown = false;
+                if (waitSignalButton.getToggleState())
+                {
+                    isArmedWaitSignal = true;
+                    statusLabel.setText("Armed - waiting for input signal...", juce::dontSendNotification);
+                }
+                else
+                {
+                    audioEngine.startRecording();
+                    statusLabel.setText("Recording into lane...", juce::dontSendNotification);
+                }
+                refreshHeaderStats();
+                for (auto* row : laneRows) row->refreshVisualState();
             }
             else
             {
-                isCountingDown = false;
-                isPausedRecording = false;
-                beatCounter = 0;
-                audioEngine.playMetronomeClick(true);
-                audioEngine.startRecording(true);
-                recordButton.setButtonText("STOP");
-                recordButton.setToggleState(true, juce::dontSendNotification);
-                pauseButton.setEnabled(true);
+                statusLabel.setText("Count-in: " + juce::String(countdownValue) + "...", juce::dontSendNotification);
             }
         }
     }
 
+    // Update recording clock
     if (audioEngine.isRecording())
     {
-        if (metronomeButton.getToggleState() && (nowMs - lastBeatMs >= beatIntervalMs))
-        {
-            lastBeatMs = nowMs;
-            beatCounter = (beatCounter + 1) % 4;
-            audioEngine.playMetronomeClick(beatCounter == 0);
-            flashAlpha = (beatCounter == 0) ? 0.55f : 0.25f;
-        }
-
-        double durSecs = audioEngine.getRecordingDurationSeconds();
-        int mins = static_cast<int>(durSecs) / 60;
-        int secs = static_cast<int>(durSecs) % 60;
-        int tenths = static_cast<int>((durSecs - static_cast<int>(durSecs)) * 10.0);
-
-        timeLabel.setText(juce::String::formatted("%02d:%02d.%d", mins, secs, tenths), juce::dontSendNotification);
-        statusLabel.setText("RECORDING LIVE AUDIO...", juce::dontSendNotification);
-        statusLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::favoriteRed);
-        hasRecordedBuffer = true;
+        const double secs = audioEngine.getRecordingDurationSeconds();
+        const int mins = static_cast<int>(secs) / 60;
+        const double rem = secs - mins * 60;
+        timeLabel.setText(juce::String(mins).paddedLeft('0', 2) + ":"
+                          + juce::String(rem, 1).paddedLeft('0', 4),
+                          juce::dontSendNotification);
+        if (armedLaneIndex >= 0 && armedLaneIndex < laneRows.size())
+            laneRows[armedLaneIndex]->repaint();
     }
 
-    repaint();
+    const int scrollX = lanesViewport.getViewPositionX();
+    if (scrollX != lastViewportScrollX)
+    {
+        lastViewportScrollX = scrollX;
+        if (!columnHeaderBounds.isEmpty())
+            repaint(columnHeaderBounds.toNearestInt().expanded(2));
+    }
+
+    updateLiveTuner();
+    repaint(meterBounds.toNearestInt().expanded(2));
+}
+
+void RecorderComponent::updateInputState()
+{
+    audioEngine.setInputListeningEnabled(monitorButton.getToggleState());
 }
 
 void RecorderComponent::beginCountdownOrRecord()
 {
-    hasRecordedBuffer = false;
-    if (lastPreviewTempFile.existsAsFile())
-        lastPreviewTempFile.deleteFile();
-    lastPreviewTempFile = juce::File();
+    if (armedLaneIndex < 0 || armedLaneIndex >= static_cast<int>(lanes.size()))
+        addNewLane();
 
-    isPausedRecording = false;
-    trimStartRatio = 0.0;
-    trimEndRatio = 1.0;
-    saveButton.setEnabled(false);
-    toEditorButton.setEnabled(false);
-    toSamplerButton.setEnabled(false);
-    previewButton.setEnabled(false);
-    trimButton.setEnabled(false);
-    clearButton.setEnabled(false);
-    pauseButton.setEnabled(false);
-    pauseButton.setToggleState(false, juce::dontSendNotification);
-    pauseButton.setButtonText("PAUSE");
-
-    nameEditor.setText("Rec_" + juce::Time::getCurrentTime().formatted("%Y%m%d_%H%M%S"));
+    const int mode = countInSelector.getSelectedId();
+    if (mode == 2 || mode == 3)
+    {
+        isCountingDown = true;
+        countdownValue = (mode == 3) ? 3 : 4;
+        lastBeatMs = juce::Time::getMillisecondCounter();
+        statusLabel.setText("Count-in: " + juce::String(countdownValue) + "...", juce::dontSendNotification);
+        return;
+    }
 
     if (waitSignalButton.getToggleState())
     {
         isArmedWaitSignal = true;
-        recordButton.setButtonText("CANCEL");
-        recordButton.setToggleState(true, juce::dontSendNotification);
-        statusLabel.setText("Armed: waiting for input signal above -36 dB...", juce::dontSendNotification);
-        statusLabel.setColour(juce::Label::textColourId, juce::Colours::orange);
-        return;
-    }
-
-    int countId = countInSelector.getSelectedId();
-    if (countId == 2 || countId == 3)
-    {
-        isCountingDown = true;
-        countdownValue = (countId == 2) ? 4 : 3;
-        lastBeatMs = juce::Time::getMillisecondCounter();
-        flashAlpha = 1.0f;
-        audioEngine.playMetronomeClick(true);
-        recordButton.setButtonText("CANCEL");
-        recordButton.setToggleState(true, juce::dontSendNotification);
-        statusLabel.setText("Count-in...", juce::dontSendNotification);
-        statusLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::favoriteRed);
+        statusLabel.setText("Armed - waiting for input signal...", juce::dontSendNotification);
     }
     else
     {
-        lastBeatMs = juce::Time::getMillisecondCounter();
-        beatCounter = 0;
-        if (metronomeButton.getToggleState())
-            audioEngine.playMetronomeClick(true);
-        audioEngine.startRecording(true);
-        recordButton.setButtonText("STOP");
-        recordButton.setToggleState(true, juce::dontSendNotification);
-        pauseButton.setEnabled(true);
+        audioEngine.startRecording();
+        statusLabel.setText("Recording into " + lanes[static_cast<size_t>(armedLaneIndex)]->label + "...",
+                            juce::dontSendNotification);
     }
+    refreshHeaderStats();
+    for (auto* row : laneRows) row->refreshVisualState();
 }
 
 void RecorderComponent::toggleRecording()
 {
-    if (isCountingDown || isArmedWaitSignal)
+    if (audioEngine.isRecording())
+    {
+        stopAndCaptureIntoLane();
+    }
+    else if (isCountingDown || isArmedWaitSignal)
     {
         isCountingDown = false;
         isArmedWaitSignal = false;
-        recordButton.setButtonText("REC");
-        recordButton.setToggleState(false, juce::dontSendNotification);
         statusLabel.setText("Recording cancelled.", juce::dontSendNotification);
-        statusLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
-        return;
-    }
-
-    if (audioEngine.isRecording() || isPausedRecording)
-    {
-        audioEngine.stopRecording();
-        isPausedRecording = false;
-        recordButton.setButtonText("REC");
-        recordButton.setToggleState(false, juce::dontSendNotification);
-        pauseButton.setEnabled(false);
-        pauseButton.setToggleState(false, juce::dontSendNotification);
-        pauseButton.setButtonText("PAUSE");
-
-        if (hasRecordedBuffer)
-        {
-            storeTakeSnapshot();
-            syncGlobalWaveformToCurrentTake();
-        }
-
-        saveButton.setEnabled(hasRecordedBuffer);
-        toEditorButton.setEnabled(hasRecordedBuffer);
-        toSamplerButton.setEnabled(hasRecordedBuffer);
-        previewButton.setEnabled(hasRecordedBuffer);
-        trimButton.setEnabled(hasRecordedBuffer);
-        clearButton.setEnabled(hasRecordedBuffer);
-
-        double durSecs = audioEngine.getRecordingDurationSeconds();
-        statusLabel.setText("Recorded " + juce::String(durSecs, 1) + "s. Drag S/E handles to trim or Save to Library.", juce::dontSendNotification);
-        statusLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
+        refreshHeaderStats();
     }
     else
     {
         beginCountdownOrRecord();
     }
-    updateInputState();
 }
 
 void RecorderComponent::togglePauseRecording()
 {
-    if (audioEngine.isRecording())
-    {
+    if (!audioEngine.isRecording() && !isPausedRecording)
+        return;
+    isPausedRecording = !isPausedRecording;
+    if (isPausedRecording)
         audioEngine.pauseRecording();
-        isPausedRecording = true;
-        pauseButton.setButtonText("RESUME");
-        pauseButton.setToggleState(true, juce::dontSendNotification);
-        statusLabel.setText("Recording PAUSED. Click RESUME to punch-in or STOP to finish.", juce::dontSendNotification);
-        statusLabel.setColour(juce::Label::textColourId, juce::Colours::orange);
-    }
-    else if (isPausedRecording)
+    else
+        audioEngine.startRecording(false);
+    statusLabel.setText(isPausedRecording ? "Recording paused." : "Recording resumed.", juce::dontSendNotification);
+}
+
+void RecorderComponent::stopAndCaptureIntoLane()
+{
+    if (!audioEngine.isRecording() && !isPausedRecording)
+        return;
+
+    isPausedRecording = false;
+    audioEngine.stopRecording();
+
+    juce::AudioBuffer<float> buf;
+    double sr = 44100.0;
+    if (audioEngine.getRecordedBufferCopy(buf, sr) && buf.getNumSamples() > 0)
     {
-        isPausedRecording = false;
-        lastBeatMs = juce::Time::getMillisecondCounter();
-        audioEngine.startRecording(false); // Punch-in at current write position
-        pauseButton.setButtonText("PAUSE");
-        pauseButton.setToggleState(false, juce::dontSendNotification);
-        statusLabel.setText("RECORDING LIVE AUDIO...", juce::dontSendNotification);
-        statusLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::favoriteRed);
+        if (armedLaneIndex < 0 || armedLaneIndex >= static_cast<int>(lanes.size()))
+            addNewLane();
+
+        auto& lane = *lanes[static_cast<size_t>(armedLaneIndex)];
+        lane.buffer.makeCopyOf(buf);
+        lane.sampleRate = (sr > 0.0) ? sr : 44100.0;
+        lane.trimStartRatio = 0.0;
+        lane.trimEndRatio = 1.0;
+        computeLanePeaks(lane);
+
+        selectedLaneIndex = armedLaneIndex;
+        statusLabel.setText("Captured " + juce::String(static_cast<double>(buf.getNumSamples()) / lane.sampleRate, 2)
+                            + "s into " + lane.label + ".", juce::dontSendNotification);
+
+        // Auto-prepare the next lane if the armed lane already has audio
+        const int nextRoot = juce::jlimit(24, 96, lane.rootNote + 3);
+        armedLaneIndex = addNewLane(nextRoot, lane.roundRobinIndex);
+        markProjectDirty();
+    }
+
+    refreshHeaderStats();
+    for (auto* row : laneRows) row->refreshVisualState();
+    repaint();
+}
+
+int RecorderComponent::addNewLane(int suggestedRootNote, int suggestedRr)
+{
+    auto lane = std::make_unique<RecordingLaneData>();
+    const int num = static_cast<int>(lanes.size()) + 1;
+    int root = suggestedRootNote;
+    if (root < 24 || root > 96)
+    {
+        root = lanes.empty() ? 60 : juce::jlimit(24, 96, lanes.back()->rootNote + 3);
+    }
+    lane->rootNote = root;
+    lane->keyLow = root;
+    lane->keyHigh = root;
+    lane->velLow = 0;
+    lane->velHigh = 127;
+    lane->roundRobinIndex = juce::jlimit(1, 8, suggestedRr);
+    lane->label = "Lane " + juce::String(num) + " - " + LorisResynthesizer::getMidiNoteName(root);
+
+    lanes.push_back(std::move(lane));
+    const int newIdx = static_cast<int>(lanes.size()) - 1;
+    armedLaneIndex = newIdx;
+    selectedLaneIndex = newIdx;
+
+    rebuildLaneRows();
+    refreshHeaderStats();
+    markProjectDirty();
+    repaint();
+    return newIdx;
+}
+
+void RecorderComponent::deleteLane(int laneIndex)
+{
+    if (laneIndex < 0 || laneIndex >= static_cast<int>(lanes.size()))
+        return;
+
+    lanes.erase(lanes.begin() + laneIndex);
+    if (lanes.empty())
+    {
+        armedLaneIndex = -1;
+        selectedLaneIndex = -1;
+    }
+    else
+    {
+        armedLaneIndex = juce::jlimit(0, static_cast<int>(lanes.size()) - 1, armedLaneIndex);
+        selectedLaneIndex = juce::jlimit(0, static_cast<int>(lanes.size()) - 1, selectedLaneIndex);
+    }
+
+    rebuildLaneRows();
+    refreshHeaderStats();
+    markProjectDirty();
+    repaint();
+}
+
+void RecorderComponent::armLane(int laneIndex)
+{
+    if (laneIndex < 0 || laneIndex >= static_cast<int>(lanes.size()))
+        return;
+    armedLaneIndex = laneIndex;
+    selectedLaneIndex = laneIndex;
+    for (auto* row : laneRows)
+        row->refreshVisualState();
+    refreshHeaderStats();
+}
+
+void RecorderComponent::rebuildLaneRows()
+{
+    laneRows.clear();
+    lanesContainer.removeAllChildren();
+
+    for (size_t i = 0; i < lanes.size(); ++i)
+    {
+        auto* row = new LaneRowComponent(*this, static_cast<int>(i), *lanes[i]);
+        laneRows.add(row);
+        lanesContainer.addAndMakeVisible(row);
+    }
+
+    resized();
+}
+
+void RecorderComponent::refreshHeaderStats()
+{
+    const bool isRec = audioEngine.isRecording();
+    recordButton.setButtonText(isRec ? "STOP" : "REC");
+    pauseButton.setEnabled(isRec);
+    stopButton.setEnabled(isRec);
+
+    int mappable = 0;
+    for (const auto& l : lanes)
+        if (!l->muted && l->buffer.getNumSamples() > 0)
+            ++mappable;
+
+    mapAllButton.setButtonText("Map All (" + juce::String(mappable) + ")");
+    mapAllButton.setEnabled(mappable > 0);
+    clearAllButton.setEnabled(!lanes.empty());
+
+    const bool selHasAudio = (selectedLaneIndex >= 0 && selectedLaneIndex < static_cast<int>(lanes.size())
+                              && lanes[static_cast<size_t>(selectedLaneIndex)]->buffer.getNumSamples() > 0);
+    saveSelectedButton.setEnabled(selHasAudio);
+    toEditorButton.setEnabled(selHasAudio);
+}
+
+void RecorderComponent::computeLanePeaks(RecordingLaneData& lane) const
+{
+    constexpr int kNumBuckets = 220;
+    lane.peaks.assign(kNumBuckets, 0.0f);
+    const int total = lane.buffer.getNumSamples();
+    const int numCh = lane.buffer.getNumChannels();
+    if (total <= 0 || numCh <= 0)
+        return;
+
+    const float bucketSize = static_cast<float>(total) / static_cast<float>(kNumBuckets);
+    for (int b = 0; b < kNumBuckets; ++b)
+    {
+        const int s0 = juce::jlimit(0, total - 1, static_cast<int>(b * bucketSize));
+        const int s1 = juce::jlimit(s0 + 1, total, static_cast<int>((b + 1) * bucketSize));
+        float peak = 0.0f;
+        for (int ch = 0; ch < numCh; ++ch)
+        {
+            const float* rd = lane.buffer.getReadPointer(ch);
+            for (int i = s0; i < s1; ++i)
+                peak = std::max(peak, std::abs(rd[i]));
+        }
+        lane.peaks[static_cast<size_t>(b)] = peak;
     }
 }
 
-void RecorderComponent::clearCurrentTake()
+void RecorderComponent::playLane(int laneIndex)
+{
+    if (laneIndex < 0 || laneIndex >= static_cast<int>(lanes.size()))
+        return;
+    const auto& lane = *lanes[static_cast<size_t>(laneIndex)];
+    if (lane.buffer.getNumSamples() <= 0)
+        return;
+
+    const int total = lane.buffer.getNumSamples();
+    const int s0 = juce::jlimit(0, total - 1, static_cast<int>(lane.trimStartRatio * total));
+    const int s1 = juce::jlimit(s0 + 16, total, static_cast<int>(lane.trimEndRatio * total));
+    const int len = s1 - s0;
+
+    juce::AudioBuffer<float> slice(lane.buffer.getNumChannels(), len);
+    for (int ch = 0; ch < lane.buffer.getNumChannels(); ++ch)
+        slice.copyFrom(ch, 0, lane.buffer, ch, s0, len);
+
+    if (lastPreviewTempFile.existsAsFile())
+        lastPreviewTempFile.deleteFile();
+    lastPreviewTempFile = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                              .getChildFile("owmb_lane_preview_" + juce::String(++previewTempCounter) + ".wav");
+
+    std::unique_ptr<juce::FileOutputStream> fos(lastPreviewTempFile.createOutputStream());
+    if (!fos) return;
+    juce::WavAudioFormat wavFormat;
+    std::unique_ptr<juce::AudioFormatWriter> writer(
+        wavFormat.createWriterFor(fos.get(), lane.sampleRate, static_cast<unsigned int>(slice.getNumChannels()), 24, {}, 0));
+    if (!writer) return;
+    fos.release();
+    writer->writeFromAudioSampleBuffer(slice, 0, slice.getNumSamples());
+    writer.reset();
+
+    audioEngine.loadFile(lastPreviewTempFile, true);
+}
+
+void RecorderComponent::detectLanePitch(int laneIndex)
+{
+    if (laneIndex < 0 || laneIndex >= static_cast<int>(lanes.size()))
+        return;
+    auto& lane = *lanes[static_cast<size_t>(laneIndex)];
+    if (lane.buffer.getNumSamples() < 64)
+        return;
+
+    const int total = lane.buffer.getNumSamples();
+    const int s0 = juce::jlimit(0, total - 1, static_cast<int>(lane.trimStartRatio * total));
+    const int s1 = juce::jlimit(s0 + 32, total, static_cast<int>(lane.trimEndRatio * total));
+    const int len = s1 - s0;
+
+    juce::AudioBuffer<float> slice(lane.buffer.getNumChannels(), len);
+    for (int ch = 0; ch < lane.buffer.getNumChannels(); ++ch)
+        slice.copyFrom(ch, 0, lane.buffer, ch, s0, len);
+
+    const int detected = LorisResynthesizer::detectRootMidiNote(slice, lane.sampleRate);
+    if (detected >= 24 && detected <= 96)
+    {
+        const int prev = lane.rootNote;
+        lane.rootNote = detected;
+        if (lane.keyLow == prev && lane.keyHigh == prev)
+            lane.keyLow = lane.keyHigh = detected;
+        if (laneIndex < laneRows.size())
+            laneRows[laneIndex]->refreshVisualState();
+        ToastOverlay::show(lane.label + " pitch: " + LorisResynthesizer::getMidiNoteName(detected));
+    }
+    else
+    {
+        ToastOverlay::show("Could not detect pitch for " + lane.label, true);
+    }
+}
+
+void RecorderComponent::autoTrimBufferSilence(juce::AudioBuffer<float>& buf, double sr) const
+{
+    const int numSamples = buf.getNumSamples();
+    const int numCh = buf.getNumChannels();
+    if (numSamples < 64 || numCh <= 0)
+        return;
+
+    const float peak = buf.getMagnitude(0, numSamples);
+    if (peak < 1.0e-5f)
+        return;
+
+    const float thresh = std::max(peak * 0.004f, juce::Decibels::decibelsToGain(-48.0f));
+    int first = 0;
+    while (first < numSamples - 1)
+    {
+        float m = 0.0f;
+        for (int ch = 0; ch < numCh; ++ch)
+            m = std::max(m, std::abs(buf.getSample(ch, first)));
+        if (m >= thresh) break;
+        ++first;
+    }
+
+    int last = numSamples - 1;
+    while (last > first + 1)
+    {
+        float m = 0.0f;
+        for (int ch = 0; ch < numCh; ++ch)
+            m = std::max(m, std::abs(buf.getSample(ch, last)));
+        if (m >= thresh) break;
+        --last;
+    }
+
+    const int prePad = static_cast<int>(std::llround(0.002 * sr));
+    const int postPad = static_cast<int>(std::llround(0.015 * sr));
+    first = std::max(0, first - prePad);
+    last = std::min(numSamples - 1, last + postPad);
+    const int newLen = last - first + 1;
+    if (newLen <= 16 || newLen >= numSamples - 4)
+        return;
+
+    juce::AudioBuffer<float> trimmed(numCh, newLen);
+    for (int ch = 0; ch < numCh; ++ch)
+        trimmed.copyFrom(ch, 0, buf, ch, first, newLen);
+    buf = std::move(trimmed);
+}
+
+bool RecorderComponent::exportSingleLaneToDiskAndDb(const RecordingLaneData& lane,
+                                                    const juce::File& outDir,
+                                                    int laneNumber,
+                                                    ExportedRegionMapping& outMapping)
+{
+    if (lane.buffer.getNumSamples() <= 0)
+        return false;
+
+    const int total = lane.buffer.getNumSamples();
+    const int s0 = juce::jlimit(0, total - 1, static_cast<int>(lane.trimStartRatio * total));
+    const int s1 = juce::jlimit(s0 + 16, total, static_cast<int>(lane.trimEndRatio * total));
+    const int len = s1 - s0;
+    const int numCh = lane.buffer.getNumChannels();
+    const double sr = (lane.sampleRate > 0.0) ? lane.sampleRate : 44100.0;
+
+    juce::AudioBuffer<float> slice(numCh, len);
+    for (int ch = 0; ch < numCh; ++ch)
+        slice.copyFrom(ch, 0, lane.buffer, ch, s0, len);
+
+    if (autoTrimButton.getToggleState())
+        autoTrimBufferSilence(slice, sr);
+
+    if (normalizeButton.getToggleState())
+    {
+        const float peak = slice.getMagnitude(0, slice.getNumSamples());
+        if (peak > 0.0001f)
+            slice.applyGain(0.98f / peak);
+    }
+
+    juce::String baseName = nameEditor.getText().trim();
+    if (baseName.isEmpty()) baseName = "Instrument";
+    const juce::String noteStr = LorisResynthesizer::getMidiNoteName(lane.rootNote);
+    const juce::String fileName = juce::File::createLegalFileName(
+        baseName + "_" + noteStr + "_v" + juce::String(lane.velHigh)
+        + "_rr" + juce::String(lane.roundRobinIndex) + "_L" + juce::String(laneNumber) + ".wav");
+    const juce::File outFile = outDir.getChildFile(fileName);
+    outFile.deleteFile();
+
+    juce::StringPairArray wavMeta;
+    wavMeta.set("MidiUnityNote", juce::String(lane.rootNote));
+    std::unique_ptr<juce::FileOutputStream> fos(outFile.createOutputStream());
+    if (!fos) return false;
+
+    juce::WavAudioFormat wavFormat;
+    std::unique_ptr<juce::AudioFormatWriter> writer(
+        wavFormat.createWriterFor(fos.get(), sr, static_cast<unsigned int>(numCh), 24, wavMeta, 0));
+    if (!writer) return false;
+    fos.release();
+    writer->writeFromAudioSampleBuffer(slice, 0, slice.getNumSamples());
+    writer.reset();
+
+    MediaItem item;
+    item.id = juce::String(outFile.getFullPathName().hashCode64());
+    item.filePath = outFile.getFullPathName();
+    item.fileName = outFile.getFileName();
+    item.fileExtension = ".wav";
+    item.fileSizeBytes = outFile.getSize();
+    item.dateAddedMs = juce::Time::getCurrentTime().toMilliseconds();
+    item.durationSeconds = static_cast<double>(slice.getNumSamples()) / sr;
+    item.sampleRate = sr;
+    item.numChannels = numCh;
+    item.bitDepth = 24;
+    item.tags.insert("Recorded");
+    dbManager.addOrUpdateItem(item);
+
+    outMapping.item = std::move(item);
+    outMapping.rootNote = lane.rootNote;
+    outMapping.keyLow = lane.keyLow;
+    outMapping.keyHigh = lane.keyHigh;
+    outMapping.velLow = lane.velLow;
+    outMapping.velHigh = lane.velHigh;
+    outMapping.roundRobinIndex = lane.roundRobinIndex;
+    return true;
+}
+
+void RecorderComponent::mapSingleLaneToSampleMap(int laneIndex)
+{
+    if (laneIndex < 0 || laneIndex >= static_cast<int>(lanes.size()))
+        return;
+
+    juce::String baseName = nameEditor.getText().trim();
+    if (baseName.isEmpty()) baseName = "Instrument";
+    const juce::File outDir = juce::File::getSpecialLocation(juce::File::userMusicDirectory)
+                                  .getChildFile("OWMB")
+                                  .getChildFile("Recordings")
+                                  .getChildFile(juce::File::createLegalFileName(baseName));
+    outDir.createDirectory();
+
+    ExportedRegionMapping mapping;
+    if (!exportSingleLaneToDiskAndDb(*lanes[static_cast<size_t>(laneIndex)], outDir, laneIndex + 1, mapping))
+    {
+        ToastOverlay::show("Lane has no audio to map", true);
+        return;
+    }
+
+    dbManager.saveToFile();
+    ToastOverlay::show("Mapped " + lanes[static_cast<size_t>(laneIndex)]->label + " to Sample Map");
+    if (onSendRegionsToSampleMap)
+        onSendRegionsToSampleMap({ mapping });
+}
+
+void RecorderComponent::mapAllLanesToSampleMap()
+{
+    juce::String baseName = nameEditor.getText().trim();
+    if (baseName.isEmpty()) baseName = "Instrument";
+    const juce::File outDir = juce::File::getSpecialLocation(juce::File::userMusicDirectory)
+                                  .getChildFile("OWMB")
+                                  .getChildFile("Recordings")
+                                  .getChildFile(juce::File::createLegalFileName(baseName));
+    outDir.createDirectory();
+
+    std::vector<ExportedRegionMapping> all;
+    for (size_t i = 0; i < lanes.size(); ++i)
+    {
+        if (lanes[i]->muted || lanes[i]->buffer.getNumSamples() <= 0)
+            continue;
+        ExportedRegionMapping mapping;
+        if (exportSingleLaneToDiskAndDb(*lanes[i], outDir, static_cast<int>(i) + 1, mapping))
+            all.push_back(std::move(mapping));
+    }
+
+    if (all.empty())
+    {
+        ToastOverlay::show("No unmuted lanes with audio to map", true);
+        return;
+    }
+
+    dbManager.saveToFile();
+    ToastOverlay::show("Mapped " + juce::String(all.size()) + " lane(s) to Sample Map");
+    if (onSendRegionsToSampleMap)
+        onSendRegionsToSampleMap(all);
+}
+
+void RecorderComponent::saveSelectedLaneToLibrary()
+{
+    if (selectedLaneIndex < 0 || selectedLaneIndex >= static_cast<int>(lanes.size()))
+        return;
+    juce::String baseName = nameEditor.getText().trim();
+    if (baseName.isEmpty()) baseName = "Instrument";
+    const juce::File outDir = juce::File::getSpecialLocation(juce::File::userMusicDirectory)
+                                  .getChildFile("OWMB")
+                                  .getChildFile("Recordings")
+                                  .getChildFile(juce::File::createLegalFileName(baseName));
+    outDir.createDirectory();
+
+    ExportedRegionMapping mapping;
+    if (exportSingleLaneToDiskAndDb(*lanes[static_cast<size_t>(selectedLaneIndex)], outDir, selectedLaneIndex + 1, mapping))
+    {
+        dbManager.saveToFile();
+        ToastOverlay::show("Saved " + mapping.item.fileName + " to Library");
+        if (onRecordingSaved)
+            onRecordingSaved(mapping.item);
+    }
+}
+
+void RecorderComponent::sendSelectedLaneToEditor()
+{
+    sendLaneToEditor(selectedLaneIndex);
+}
+
+void RecorderComponent::sendLaneToEditor(int laneIndex)
+{
+    if (laneIndex < 0 || laneIndex >= static_cast<int>(lanes.size()))
+        return;
+
+    auto& lane = *lanes[static_cast<size_t>(laneIndex)];
+    if (lane.buffer.getNumSamples() <= 0)
+    {
+        ToastOverlay::show("Lane has no audio to edit", true);
+        return;
+    }
+
+    juce::String baseName = nameEditor.getText().trim();
+    if (baseName.isEmpty()) baseName = "Instrument";
+    const juce::File outDir = juce::File::getSpecialLocation(juce::File::userMusicDirectory)
+                                  .getChildFile("OWMB")
+                                  .getChildFile("Recordings")
+                                  .getChildFile(juce::File::createLegalFileName(baseName));
+    outDir.createDirectory();
+
+    ExportedRegionMapping mapping;
+    if (exportSingleLaneToDiskAndDb(lane, outDir, laneIndex + 1, mapping))
+    {
+        dbManager.saveToFile();
+        lane.lastExportedFile = juce::File(mapping.item.filePath);
+        lane.hasBeenSentToEditor = true;
+        lastSentToEditorLaneIndex = laneIndex;
+        if (onSendToEditor)
+            onSendToEditor(mapping.item);
+    }
+}
+
+void RecorderComponent::duplicateLane(int laneIndex)
+{
+    if (laneIndex < 0 || laneIndex >= static_cast<int>(lanes.size()))
+        return;
+
+    const auto& src = *lanes[static_cast<size_t>(laneIndex)];
+    auto copy = std::make_unique<RecordingLaneData>();
+    copy->label = src.label + " (Copy)";
+    copy->buffer.makeCopyOf(src.buffer);
+    copy->sampleRate = src.sampleRate;
+    copy->peaks = src.peaks;
+    copy->trimStartRatio = src.trimStartRatio;
+    copy->trimEndRatio = src.trimEndRatio;
+    copy->rootNote = src.rootNote;
+    copy->keyLow = src.keyLow;
+    copy->keyHigh = src.keyHigh;
+    copy->velLow = src.velLow;
+    copy->velHigh = src.velHigh;
+    copy->roundRobinIndex = juce::jlimit(1, 8, src.roundRobinIndex + 1);
+    copy->muted = false;
+
+    lanes.insert(lanes.begin() + laneIndex + 1, std::move(copy));
+    selectedLaneIndex = laneIndex + 1;
+    rebuildLaneRows();
+    refreshHeaderStats();
+    markProjectDirty();
+    repaint();
+}
+
+void RecorderComponent::syncEditedLanesFromEngine()
+{
+    const juce::File currentFile = audioEngine.getCurrentFile();
+    int targetLaneIdx = -1;
+
+    // 1. Prefer lane whose exported file matches the currently loaded Editor file
+    if (currentFile.existsAsFile())
+    {
+        for (size_t i = 0; i < lanes.size(); ++i)
+        {
+            if (lanes[i]->lastExportedFile.existsAsFile() &&
+                lanes[i]->lastExportedFile == currentFile)
+            {
+                targetLaneIdx = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+
+    // 2. Fallback to the last lane explicitly sent to the Editor if still matching
+    if (targetLaneIdx < 0 && lastSentToEditorLaneIndex >= 0 &&
+        lastSentToEditorLaneIndex < static_cast<int>(lanes.size()) &&
+        lanes[static_cast<size_t>(lastSentToEditorLaneIndex)]->hasBeenSentToEditor)
+    {
+        targetLaneIdx = lastSentToEditorLaneIndex;
+    }
+
+    if (targetLaneIdx < 0)
+        return;
+
+    juce::AudioBuffer<float> editedBuf;
+    double editedSr = 44100.0;
+    if (!audioEngine.getAudioBufferCopy(editedBuf, editedSr) || editedBuf.getNumSamples() <= 0)
+        return;
+
+    auto& lane = *lanes[static_cast<size_t>(targetLaneIdx)];
+    // Quick change check so we don't needlessly repaint unchanged lanes
+    const bool lengthChanged = (editedBuf.getNumSamples() != lane.buffer.getNumSamples()
+                                || editedBuf.getNumChannels() != lane.buffer.getNumChannels());
+    bool contentChanged = lengthChanged;
+    if (!contentChanged)
+    {
+        const int n = editedBuf.getNumSamples();
+        const int step = std::max(1, n / 128);
+        for (int i = 0; i < n; i += step)
+        {
+            if (std::abs(editedBuf.getSample(0, i) - lane.buffer.getSample(0, i)) > 1.0e-5f)
+            {
+                contentChanged = true;
+                break;
+            }
+        }
+    }
+
+    if (!contentChanged)
+        return;
+
+    lane.buffer.makeCopyOf(editedBuf);
+    lane.sampleRate = (editedSr > 0.0) ? editedSr : lane.sampleRate;
+    lane.trimStartRatio = 0.0;
+    lane.trimEndRatio = 1.0;
+    lane.editedInEditor = true;
+    computeLanePeaks(lane);
+
+    if (targetLaneIdx < laneRows.size())
+        laneRows[targetLaneIdx]->refreshVisualState();
+    statusLabel.setText("Synced edits back to " + lane.label, juce::dontSendNotification);
+    markProjectDirty();
+    repaint();
+}
+
+void RecorderComponent::notifyFileEditedInEditor(const juce::File& editedFile)
+{
+    if (!editedFile.existsAsFile())
+        return;
+
+    int targetLaneIdx = lastSentToEditorLaneIndex;
+    for (size_t i = 0; i < lanes.size(); ++i)
+    {
+        if (lanes[i]->lastExportedFile == editedFile)
+        {
+            targetLaneIdx = static_cast<int>(i);
+            break;
+        }
+    }
+
+    if (targetLaneIdx < 0 || targetLaneIdx >= static_cast<int>(lanes.size()))
+        return;
+
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(editedFile));
+    if (!reader || reader->lengthInSamples <= 0)
+        return;
+
+    const int ch = juce::jlimit(1, 2, static_cast<int>(reader->numChannels));
+    const int n = static_cast<int>(std::min<int64_t>(reader->lengthInSamples, 48000LL * 300LL));
+    juce::AudioBuffer<float> buf(ch, n);
+    buf.clear();
+    if (!reader->read(&buf, 0, n, 0, true, ch > 1))
+        return;
+
+    auto& lane = *lanes[static_cast<size_t>(targetLaneIdx)];
+    lane.buffer = std::move(buf);
+    lane.sampleRate = (reader->sampleRate > 0.0) ? reader->sampleRate : lane.sampleRate;
+    lane.lastExportedFile = editedFile;
+    lane.trimStartRatio = 0.0;
+    lane.trimEndRatio = 1.0;
+    lane.editedInEditor = true;
+    computeLanePeaks(lane);
+
+    if (targetLaneIdx < laneRows.size())
+        laneRows[targetLaneIdx]->refreshVisualState();
+    markProjectDirty();
+    repaint();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Recording Project Persistence (.owmbrec manifest + sibling _audio/ folder)
+// ─────────────────────────────────────────────────────────────────────────────
+void RecorderComponent::updateProjectTitleLabel()
+{
+    juce::String name = currentProjectFile.existsAsFile()
+                            ? currentProjectFile.getFileNameWithoutExtension()
+                            : "Untitled Project";
+    if (projectDirty)
+        name << " *";
+
+    juce::String suffix = currentProjectFile.existsAsFile()
+                              ? ("  [" + currentProjectFile.getFileName() + "]")
+                              : "  (unsaved)";
+    projectTitleLabel.setText("Project: " + name + suffix, juce::dontSendNotification);
+}
+
+void RecorderComponent::markProjectDirty()
+{
+    if (!projectDirty)
+    {
+        projectDirty = true;
+        updateProjectTitleLabel();
+    }
+}
+
+void RecorderComponent::promptNewOrOpenProject()
+{
+    juce::AlertWindow::showYesNoCancelBox(
+        juce::MessageBoxIconType::QuestionIcon,
+        "Recording Project",
+        "Start a new recording project or open an existing project from disk?",
+        "New Project",
+        "Open Existing...",
+        "Cancel",
+        this,
+        juce::ModalCallbackFunction::create([safeThis = juce::Component::SafePointer<RecorderComponent>(this)](int result) {
+            if (safeThis == nullptr)
+                return;
+            if (result == 1)
+                safeThis->startNewProject(true);
+            else if (result == 2)
+                safeThis->openProjectDialog();
+        }));
+}
+
+void RecorderComponent::startNewProject(bool clearNameToDefault)
 {
     if (audioEngine.isRecording())
         audioEngine.stopRecording();
 
-    audioEngine.clearRecording();
-    audioEngine.clearMasterSample();
-    if (activeTakeIndex >= 0 && activeTakeIndex < static_cast<int>(takes.size()))
-    {
-        takes.erase(takes.begin() + activeTakeIndex);
-    }
-    activeTakeIndex = takes.empty() ? -1 : static_cast<int>(takes.size()) - 1;
-    takeSelector.clear(juce::dontSendNotification);
-    for (size_t i = 0; i < takes.size(); ++i)
-        takeSelector.addItem(takes[i].name, static_cast<int>(i) + 1);
-    if (activeTakeIndex >= 0)
-        takeSelector.setSelectedId(activeTakeIndex + 1, juce::dontSendNotification);
-
-    if (lastPreviewTempFile.existsAsFile())
-        lastPreviewTempFile.deleteFile();
-    lastPreviewTempFile = juce::File();
-
+    isCountingDown = false;
+    isArmedWaitSignal = false;
     isPausedRecording = false;
-    hasRecordedBuffer = (activeTakeIndex >= 0);
-    trimStartRatio = 0.0;
-    trimEndRatio = 1.0;
+    lanes.clear();
+    armedLaneIndex = -1;
+    selectedLaneIndex = -1;
+    lastSentToEditorLaneIndex = -1;
+    currentProjectFile = juce::File();
+    projectDirty = false;
     timeLabel.setText("00:00.0", juce::dontSendNotification);
-    recordButton.setButtonText("REC");
-    recordButton.setToggleState(false, juce::dontSendNotification);
-    pauseButton.setEnabled(false);
-    pauseButton.setToggleState(false, juce::dontSendNotification);
-    pauseButton.setButtonText("PAUSE");
-    saveButton.setEnabled(hasRecordedBuffer);
-    toEditorButton.setEnabled(hasRecordedBuffer);
-    toSamplerButton.setEnabled(hasRecordedBuffer);
-    previewButton.setEnabled(hasRecordedBuffer);
-    trimButton.setEnabled(hasRecordedBuffer);
-    clearButton.setEnabled(hasRecordedBuffer);
-    statusLabel.setText(hasRecordedBuffer ? "Take removed; switched to previous take." : "Take cleared. Ready to record.", juce::dontSendNotification);
-    statusLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
+
+    if (clearNameToDefault)
+    {
+        const int rand4 = 1000 + juce::Random::getSystemRandom().nextInt(9000);
+        nameEditor.setText("MyInstrument_" + juce::String(rand4), juce::dontSendNotification);
+    }
+
+    rebuildLaneRows();
+    refreshHeaderStats();
+    updateProjectTitleLabel();
+    statusLabel.setText("New project ready - click '+ Lane' or press REC.", juce::dontSendNotification);
     repaint();
 }
 
-void RecorderComponent::trimCurrentTake()
+void RecorderComponent::openProjectDialog()
 {
-    if (audioEngine.isRecording())
+    const juce::File defaultDir = juce::File::getSpecialLocation(juce::File::userMusicDirectory)
+                                      .getChildFile("OWMB")
+                                      .getChildFile("RecorderProjects");
+    defaultDir.createDirectory();
+
+    projectFileChooser = std::make_unique<juce::FileChooser>(
+        "Open Recording Project", defaultDir, "*.owmbrec");
+    projectFileChooser->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safeThis = juce::Component::SafePointer<RecorderComponent>(this)](const juce::FileChooser& fc) {
+            if (safeThis == nullptr)
+                return;
+            const auto file = fc.getResult();
+            if (file.existsAsFile())
+                safeThis->loadProjectFromFile(file);
+        });
+}
+
+void RecorderComponent::saveProjectDialog(bool forceSaveAs)
+{
+    if (!forceSaveAs && currentProjectFile.existsAsFile())
+    {
+        saveProjectToFile(currentProjectFile);
         return;
-
-    if (audioEngine.trimRecording(trimStartRatio, trimEndRatio))
-    {
-        trimStartRatio = 0.0;
-        trimEndRatio = 1.0;
-        double durSecs = audioEngine.getRecordingDurationSeconds();
-        int mins = static_cast<int>(durSecs) / 60;
-        int secs = static_cast<int>(durSecs) % 60;
-        int tenths = static_cast<int>((durSecs - static_cast<int>(durSecs)) * 10.0);
-        timeLabel.setText(juce::String::formatted("%02d:%02d.%d", mins, secs, tenths), juce::dontSendNotification);
-        statusLabel.setText("Trimmed take to " + juce::String(durSecs, 1) + "s.", juce::dontSendNotification);
-        statusLabel.setColour(juce::Label::textColourId, juce::Colours::orange);
-        syncGlobalWaveformToCurrentTake();
-        repaint();
     }
+
+    const juce::File defaultDir = juce::File::getSpecialLocation(juce::File::userMusicDirectory)
+                                      .getChildFile("OWMB")
+                                      .getChildFile("RecorderProjects");
+    defaultDir.createDirectory();
+
+    juce::String baseName = nameEditor.getText().trim();
+    if (baseName.isEmpty()) baseName = "MyInstrument";
+    const juce::File suggested = defaultDir.getChildFile(
+        juce::File::createLegalFileName(baseName) + ".owmbrec");
+
+    projectFileChooser = std::make_unique<juce::FileChooser>(
+        "Save Recording Project", suggested, "*.owmbrec");
+    projectFileChooser->launchAsync(
+        juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+            | juce::FileBrowserComponent::warnAboutOverwriting,
+        [safeThis = juce::Component::SafePointer<RecorderComponent>(this)](const juce::FileChooser& fc) {
+            if (safeThis == nullptr)
+                return;
+            auto file = fc.getResult();
+            if (file == juce::File())
+                return;
+            if (!file.hasFileExtension(".owmbrec"))
+                file = file.withFileExtension(".owmbrec");
+            safeThis->saveProjectToFile(file);
+        });
 }
 
-void RecorderComponent::syncGlobalWaveformToCurrentTake()
+bool RecorderComponent::saveProjectToFile(const juce::File& projectFile)
 {
-    juce::AudioBuffer<float> copyBuf;
-    double sr = 44100.0;
-    if (!audioEngine.getRecordedBufferCopy(copyBuf, sr) || copyBuf.getNumSamples() == 0)
+    const juce::File parentDir = projectFile.getParentDirectory();
+    if (!parentDir.exists() && !parentDir.createDirectory())
     {
-        if (activeTakeIndex >= 0 && activeTakeIndex < static_cast<int>(takes.size()))
-        {
-            copyBuf.makeCopyOf(takes[static_cast<size_t>(activeTakeIndex)].buffer);
-            sr = takes[static_cast<size_t>(activeTakeIndex)].sampleRate;
-        }
-    }
-    if (copyBuf.getNumSamples() == 0)
-        return;
-
-    if (lastPreviewTempFile.existsAsFile())
-        lastPreviewTempFile.deleteFile();
-    lastPreviewTempFile = juce::File::getSpecialLocation(juce::File::tempDirectory)
-        .getChildFile("OWMB_rec_preview_" + juce::String(++previewTempCounter) + ".wav");
-
-    juce::WavAudioFormat format;
-    std::unique_ptr<juce::AudioFormatWriter> writer(
-        format.createWriterFor(new juce::FileOutputStream(lastPreviewTempFile), sr, copyBuf.getNumChannels(), 16, {}, 0)
-    );
-    if (writer != nullptr)
-    {
-        writer->writeFromAudioSampleBuffer(copyBuf, 0, copyBuf.getNumSamples());
-        writer.reset();
-        audioEngine.loadFile(lastPreviewTempFile, false);
-    }
-}
-
-void RecorderComponent::playPreview()
-{
-    juce::AudioBuffer<float> copyBuf;
-    double sr = 44100.0;
-    if (!audioEngine.getRecordedBufferCopy(copyBuf, sr) || copyBuf.getNumSamples() == 0)
-    {
-        if (activeTakeIndex >= 0 && activeTakeIndex < static_cast<int>(takes.size()))
-        {
-            copyBuf.makeCopyOf(takes[static_cast<size_t>(activeTakeIndex)].buffer);
-            sr = takes[static_cast<size_t>(activeTakeIndex)].sampleRate;
-        }
-    }
-    if (copyBuf.getNumSamples() == 0)
-        return;
-
-    int total = copyBuf.getNumSamples();
-    int sIdx = juce::jlimit(0, total - 1, static_cast<int>(std::round(trimStartRatio * total)));
-    int eIdx = juce::jlimit(sIdx + 1, total, static_cast<int>(std::round(trimEndRatio * total)));
-    int len = eIdx - sIdx;
-    if (len <= 0) return;
-
-    if (lastPreviewTempFile.existsAsFile())
-        lastPreviewTempFile.deleteFile();
-    lastPreviewTempFile = juce::File::getSpecialLocation(juce::File::tempDirectory)
-        .getChildFile("OWMB_rec_preview_" + juce::String(++previewTempCounter) + ".wav");
-
-    juce::WavAudioFormat format;
-    std::unique_ptr<juce::AudioFormatWriter> writer(
-        format.createWriterFor(new juce::FileOutputStream(lastPreviewTempFile), sr, copyBuf.getNumChannels(), 16, {}, 0)
-    );
-
-    if (writer != nullptr)
-    {
-        writer->writeFromAudioSampleBuffer(copyBuf, sIdx, len);
-        writer.reset();
-        audioEngine.loadFile(lastPreviewTempFile, true);
-    }
-}
-
-void RecorderComponent::saveAndAddToLibrary()
-{
-    MediaItem item;
-    if (saveCurrentTakeToDiskAndDb(item, true))
-        ToastOverlay::show("Saved \"" + item.fileName + "\" to Library");
-}
-
-bool RecorderComponent::saveCurrentTakeToDiskAndDb(MediaItem& outItem, bool autoPreview)
-{
-    juce::String sampleName = nameEditor.getText().trim();
-    if (sampleName.isEmpty())
-        sampleName = "Rec_" + juce::Time::getCurrentTime().formatted("%Y%m%d_%H%M%S");
-
-    // Apply any pending trim before saving
-    if (trimStartRatio > 0.001 || trimEndRatio < 0.999)
-    {
-        audioEngine.trimRecording(trimStartRatio, trimEndRatio);
-        trimStartRatio = 0.0;
-        trimEndRatio = 1.0;
-    }
-
-    bool applyLowCut = lowCutButton.getToggleState();
-    bool applyNormalize = normalizeButton.getToggleState();
-
-    juce::AudioBuffer<float> buf;
-    double sr = 44100.0;
-    if (!audioEngine.getRecordedBufferCopy(buf, sr) || buf.getNumSamples() == 0)
-    {
-        if (activeTakeIndex >= 0 && activeTakeIndex < static_cast<int>(takes.size()))
-        {
-            buf.makeCopyOf(takes[static_cast<size_t>(activeTakeIndex)].buffer);
-            sr = takes[static_cast<size_t>(activeTakeIndex)].sampleRate;
-        }
-    }
-
-    if (buf.getNumSamples() == 0)
-        return false;
-
-    if (sr > 0.0 && applyNormalize)
-    {
-        float maxPeak = buf.getMagnitude(0, buf.getNumSamples());
-        if (maxPeak > 0.0001f)
-            buf.applyGain(0.98f / maxPeak);
-    }
-
-    juce::File savedFile = audioEngine.saveRecordingToWav(sampleName);
-    if (!savedFile.existsAsFile())
-    {
-        statusLabel.setText("Error saving recording file to disk.", juce::dontSendNotification);
-        statusLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::favoriteRed);
+        ToastOverlay::show("Could not create project directory", true);
         return false;
     }
 
+    const juce::String audioFolderName = projectFile.getFileNameWithoutExtension() + "_audio";
+    const juce::File audioDir = parentDir.getChildFile(audioFolderName);
+    if (!audioDir.createDirectory())
     {
-        juce::WavAudioFormat format;
-        std::unique_ptr<juce::AudioFormatWriter> writer(
-            format.createWriterFor(new juce::FileOutputStream(savedFile), sr, buf.getNumChannels(), 24, {}, 0)
-        );
-        if (writer != nullptr)
+        ToastOverlay::show("Could not create project audio folder", true);
+        return false;
+    }
+
+    juce::DynamicObject::Ptr root = new juce::DynamicObject();
+    root->setProperty("format", "owmb-recording-project");
+    root->setProperty("version", 1);
+    root->setProperty("instrumentName", nameEditor.getText().trim());
+    root->setProperty("bpm", bpmSlider.getValue());
+    root->setProperty("channelMode", channelSelector.getSelectedId());
+    root->setProperty("countInMode", countInSelector.getSelectedId());
+    root->setProperty("autoTrim", autoTrimButton.getToggleState());
+    root->setProperty("normalize", normalizeButton.getToggleState());
+
+    juce::Array<juce::var> laneArray;
+    juce::WavAudioFormat wavFormat;
+
+    for (size_t i = 0; i < lanes.size(); ++i)
+    {
+        const auto& lane = *lanes[i];
+        juce::DynamicObject::Ptr obj = new juce::DynamicObject();
+        obj->setProperty("label", lane.label);
+        obj->setProperty("sampleRate", lane.sampleRate);
+        obj->setProperty("trimStartRatio", lane.trimStartRatio);
+        obj->setProperty("trimEndRatio", lane.trimEndRatio);
+        obj->setProperty("rootNote", lane.rootNote);
+        obj->setProperty("keyLow", lane.keyLow);
+        obj->setProperty("keyHigh", lane.keyHigh);
+        obj->setProperty("velLow", lane.velLow);
+        obj->setProperty("velHigh", lane.velHigh);
+        obj->setProperty("roundRobinIndex", lane.roundRobinIndex);
+        obj->setProperty("muted", lane.muted);
+        obj->setProperty("editedInEditor", lane.editedInEditor);
+
+        if (lane.buffer.getNumSamples() > 0 && lane.buffer.getNumChannels() > 0)
         {
-            writer->writeFromAudioSampleBuffer(buf, 0, buf.getNumSamples());
+            const juce::String wavName = juce::File::createLegalFileName(
+                "lane_" + juce::String(i + 1).paddedLeft('0', 2) + "_"
+                + LorisResynthesizer::getMidiNoteName(lane.rootNote) + ".wav");
+            const juce::File wavFile = audioDir.getChildFile(wavName);
+            wavFile.deleteFile();
+
+            juce::StringPairArray wavMeta;
+            wavMeta.set("MidiUnityNote", juce::String(lane.rootNote));
+            std::unique_ptr<juce::FileOutputStream> fos(wavFile.createOutputStream());
+            if (!fos)
+            {
+                ToastOverlay::show("Failed saving audio for " + lane.label, true);
+                return false;
+            }
+            std::unique_ptr<juce::AudioFormatWriter> writer(
+                wavFormat.createWriterFor(fos.get(),
+                                          lane.sampleRate > 0.0 ? lane.sampleRate : 44100.0,
+                                          static_cast<unsigned int>(lane.buffer.getNumChannels()),
+                                          24, wavMeta, 0));
+            if (!writer)
+            {
+                ToastOverlay::show("Failed creating WAV writer for " + lane.label, true);
+                return false;
+            }
+            fos.release();
+            writer->writeFromAudioSampleBuffer(lane.buffer, 0, lane.buffer.getNumSamples());
             writer.reset();
+
+            obj->setProperty("audioFile", audioFolderName + "/" + wavName);
+        }
+        else
+        {
+            obj->setProperty("audioFile", "");
+        }
+
+        laneArray.add(juce::var(obj.get()));
+    }
+
+    root->setProperty("lanes", laneArray);
+
+    const juce::String json = juce::JSON::toString(juce::var(root.get()), false);
+    if (!projectFile.replaceWithText(json))
+    {
+        ToastOverlay::show("Failed to write project file", true);
+        return false;
+    }
+
+    currentProjectFile = projectFile;
+    projectDirty = false;
+    updateProjectTitleLabel();
+    statusLabel.setText("Saved project: " + projectFile.getFileName(), juce::dontSendNotification);
+    ToastOverlay::show("Saved project " + projectFile.getFileName());
+    return true;
+}
+
+bool RecorderComponent::loadProjectFromFile(const juce::File& projectFile)
+{
+    if (!projectFile.existsAsFile())
+        return false;
+
+    const juce::var parsed = juce::JSON::parse(projectFile);
+    auto* root = parsed.getDynamicObject();
+    if (root == nullptr)
+    {
+        ToastOverlay::show("Invalid recording project file", true);
+        return false;
+    }
+
+    if (audioEngine.isRecording())
+        audioEngine.stopRecording();
+
+    const juce::String instName = root->getProperty("instrumentName").toString();
+    if (instName.isNotEmpty())
+        nameEditor.setText(instName, juce::dontSendNotification);
+
+    if (root->hasProperty("bpm"))
+        bpmSlider.setValue(static_cast<double>(root->getProperty("bpm")), juce::sendNotificationSync);
+    if (root->hasProperty("channelMode"))
+        channelSelector.setSelectedId(static_cast<int>(root->getProperty("channelMode")), juce::sendNotificationSync);
+    if (root->hasProperty("countInMode"))
+        countInSelector.setSelectedId(static_cast<int>(root->getProperty("countInMode")), juce::dontSendNotification);
+    if (root->hasProperty("autoTrim"))
+        autoTrimButton.setToggleState(static_cast<bool>(root->getProperty("autoTrim")), juce::dontSendNotification);
+    if (root->hasProperty("normalize"))
+        normalizeButton.setToggleState(static_cast<bool>(root->getProperty("normalize")), juce::dontSendNotification);
+
+    lanes.clear();
+    const juce::File baseDir = projectFile.getParentDirectory();
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+
+    if (auto* arr = root->getProperty("lanes").getArray())
+    {
+        for (const auto& entry : *arr)
+        {
+            auto* obj = entry.getDynamicObject();
+            if (obj == nullptr)
+                continue;
+
+            auto lane = std::make_unique<RecordingLaneData>();
+            lane->label = obj->getProperty("label").toString();
+            lane->sampleRate = static_cast<double>(obj->getProperty("sampleRate"));
+            if (lane->sampleRate <= 0.0) lane->sampleRate = 44100.0;
+            lane->trimStartRatio = juce::jlimit(0.0, 0.99, static_cast<double>(obj->getProperty("trimStartRatio")));
+            lane->trimEndRatio = juce::jlimit(lane->trimStartRatio + 0.01, 1.0,
+                                              obj->hasProperty("trimEndRatio") ? static_cast<double>(obj->getProperty("trimEndRatio")) : 1.0);
+            lane->rootNote = juce::jlimit(24, 96, static_cast<int>(obj->getProperty("rootNote")));
+            lane->keyLow = juce::jlimit(24, 96, obj->hasProperty("keyLow") ? static_cast<int>(obj->getProperty("keyLow")) : lane->rootNote);
+            lane->keyHigh = juce::jlimit(lane->keyLow, 96, obj->hasProperty("keyHigh") ? static_cast<int>(obj->getProperty("keyHigh")) : lane->rootNote);
+            lane->velLow = juce::jlimit(0, 127, static_cast<int>(obj->getProperty("velLow")));
+            lane->velHigh = juce::jlimit(lane->velLow, 127, obj->hasProperty("velHigh") ? static_cast<int>(obj->getProperty("velHigh")) : 127);
+            lane->roundRobinIndex = juce::jlimit(1, 8, obj->hasProperty("roundRobinIndex") ? static_cast<int>(obj->getProperty("roundRobinIndex")) : 1);
+            lane->muted = static_cast<bool>(obj->getProperty("muted"));
+            lane->editedInEditor = static_cast<bool>(obj->getProperty("editedInEditor"));
+
+            const juce::String relAudio = obj->getProperty("audioFile").toString();
+            if (relAudio.isNotEmpty())
+            {
+                const juce::File wavFile = baseDir.getChildFile(relAudio);
+                if (wavFile.existsAsFile())
+                {
+                    if (std::unique_ptr<juce::AudioFormatReader> reader { fm.createReaderFor(wavFile) })
+                    {
+                        if (reader->lengthInSamples > 0)
+                        {
+                            const int ch = juce::jlimit(1, 2, static_cast<int>(reader->numChannels));
+                            const int n = static_cast<int>(std::min<int64_t>(reader->lengthInSamples, 48000LL * 300LL));
+                            lane->buffer.setSize(ch, n);
+                            lane->buffer.clear();
+                            if (reader->read(&lane->buffer, 0, n, 0, true, ch > 1))
+                            {
+                                lane->sampleRate = (reader->sampleRate > 0.0) ? reader->sampleRate : lane->sampleRate;
+                                lane->lastExportedFile = wavFile;
+                                computeLanePeaks(*lane);
+                            }
+                            else
+                            {
+                                lane->buffer.setSize(0, 0);
+                            }
+                        }
+                    }
+                }
+            }
+
+            lanes.push_back(std::move(lane));
         }
     }
 
-    lastSavedFile = savedFile;
+    armedLaneIndex = lanes.empty() ? -1 : static_cast<int>(lanes.size()) - 1;
+    selectedLaneIndex = lanes.empty() ? -1 : 0;
+    lastSentToEditorLaneIndex = -1;
+    currentProjectFile = projectFile;
+    projectDirty = false;
 
-    MediaItem item;
-    item.id = juce::String(savedFile.getFullPathName().hashCode64());
-    item.filePath = savedFile.getFullPathName();
-    item.fileName = savedFile.getFileName();
-    item.fileExtension = savedFile.getFileExtension().toLowerCase();
-    item.fileSizeBytes = savedFile.getSize();
-    item.dateAddedMs = juce::Time::getCurrentTime().toMilliseconds();
-
-    if (sr > 0.0)
-    {
-        item.durationSeconds = static_cast<double>(buf.getNumSamples()) / sr;
-        item.sampleRate = sr;
-        item.numChannels = buf.getNumChannels();
-        item.bitDepth = 24;
-    }
-
-    juce::StringArray tagList;
-    tagList.addTokens(tagsEditor.getText(), ",", "\"'");
-    for (const auto& t : tagList)
-    {
-        juce::String cleanTag = t.trim();
-        if (cleanTag.isNotEmpty())
-            item.tags.insert(cleanTag);
-    }
-    if (applyLowCut) item.tags.insert("#LowCut");
-    if (applyNormalize) item.tags.insert("#Normalized");
-    if (item.tags.empty()) item.tags.insert("Recorded");
-
-    item.precomputeCachedStrings();
-
-    dbManager.addOrUpdateItem(item);
-    dbManager.saveToFile();
-
-    if (autoPreview)
-        audioEngine.loadFile(savedFile, true);
-
-    statusLabel.setText("Saved & added to library: " + savedFile.getFileName(), juce::dontSendNotification);
-    statusLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
-
-    saveButton.setEnabled(false);
-    outItem = item;
-    if (onRecordingSaved)
-        onRecordingSaved(item);
+    rebuildLaneRows();
+    refreshHeaderStats();
+    updateProjectTitleLabel();
+    statusLabel.setText("Opened project: " + projectFile.getFileName()
+                        + " (" + juce::String(lanes.size()) + " lanes)",
+                        juce::dontSendNotification);
+    ToastOverlay::show("Opened " + projectFile.getFileName());
+    repaint();
     return true;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Live Chromatic Tuner (YIN pitch estimator on lock-free input ring buffer)
+// ─────────────────────────────────────────────────────────────────────────────
+void RecorderComponent::updateLiveTuner()
+{
+    if (!isVisible())
+        return;
+
+    constexpr int kN = 2048;
+    constexpr int kMaxLag = 1024;
+    double sr = 44100.0;
+    if (!audioEngine.getRecentInputSamplesForTuner(tunerSampleScratch.data(), kN, sr) || sr <= 1000.0)
+        return;
+
+    // RMS gate so silence fades out instead of jumping
+    double sumSq = 0.0;
+    for (int i = 0; i < kN; ++i)
+        sumSq += static_cast<double>(tunerSampleScratch[static_cast<size_t>(i)])
+                 * static_cast<double>(tunerSampleScratch[static_cast<size_t>(i)]);
+    const float rms = static_cast<float>(std::sqrt(sumSq / static_cast<double>(kN)));
+
+    float detectedHz = 0.0f;
+    if (rms >= 0.004f) // ~ -48 dB
+    {
+        const int minLag = std::max(16, static_cast<int>(sr / 1800.0));
+        const int maxLag = std::min(kMaxLag - 1, static_cast<int>(sr / 45.0));
+        const int win = kN - kMaxLag;
+
+        tunerYinDiff[0] = 1.0f;
+        float runningSum = 0.0f;
+        for (int tau = 1; tau <= maxLag; ++tau)
+        {
+            float d = 0.0f;
+            for (int j = 0; j < win; ++j)
+            {
+                const float delta = tunerSampleScratch[static_cast<size_t>(j)]
+                                    - tunerSampleScratch[static_cast<size_t>(j + tau)];
+                d += delta * delta;
+            }
+            runningSum += d;
+            tunerYinDiff[static_cast<size_t>(tau)] = (runningSum > 1.0e-9f) ? (d * static_cast<float>(tau) / runningSum) : 1.0f;
+        }
+
+        int bestTau = -1;
+        constexpr float kThreshold = 0.16f;
+        for (int tau = minLag; tau < maxLag; ++tau)
+        {
+            if (tunerYinDiff[static_cast<size_t>(tau)] < kThreshold)
+            {
+                while (tau + 1 < maxLag && tunerYinDiff[static_cast<size_t>(tau + 1)] < tunerYinDiff[static_cast<size_t>(tau)])
+                    ++tau;
+                bestTau = tau;
+                break;
+            }
+        }
+
+        if (bestTau > minLag && bestTau < maxLag)
+        {
+            // Parabolic interpolation for sub-sample lag precision
+            const float s0 = tunerYinDiff[static_cast<size_t>(bestTau - 1)];
+            const float s1 = tunerYinDiff[static_cast<size_t>(bestTau)];
+            const float s2 = tunerYinDiff[static_cast<size_t>(bestTau + 1)];
+            const float denom = 2.0f * (2.0f * s1 - s2 - s0);
+            float refinedTau = static_cast<float>(bestTau);
+            if (std::abs(denom) > 1.0e-6f)
+                refinedTau += juce::jlimit(-0.5f, 0.5f, (s2 - s0) / denom);
+            if (refinedTau > 1.0f)
+                detectedHz = static_cast<float>(sr) / refinedTau;
+        }
+    }
+
+    const bool hadPitch = tunerHasPitch;
+    if (detectedHz >= 45.0f && detectedHz <= 1800.0f)
+    {
+        const double midiFloat = 69.0 + 12.0 * std::log2(static_cast<double>(detectedHz) / 440.0);
+        const int nearestMidi = static_cast<int>(std::llround(midiFloat));
+        const float cents = juce::jlimit(-50.0f, 50.0f, static_cast<float>((midiFloat - nearestMidi) * 100.0));
+
+        tunerDetectedHz = detectedHz;
+        if (!tunerHasPitch || nearestMidi != tunerDetectedMidi)
+            tunerSmoothedCents = cents;
+        else
+            tunerSmoothedCents = tunerSmoothedCents * 0.65f + cents * 0.35f;
+
+        tunerDetectedMidi = nearestMidi;
+        tunerHasPitch = true;
+        tunerHoldFrames = 14; // ~0.45s hold at 30 Hz
+    }
+    else if (tunerHoldFrames > 0)
+    {
+        --tunerHoldFrames;
+        if (tunerHoldFrames == 0)
+        {
+            tunerHasPitch = false;
+            tunerDetectedHz = 0.0f;
+            tunerDetectedMidi = -1;
+            tunerSmoothedCents = 0.0f;
+        }
+    }
+
+    const bool canAssign = tunerHasPitch && (tunerDetectedMidi >= 24 && tunerDetectedMidi <= 96)
+                           && (selectedLaneIndex >= 0 && selectedLaneIndex < static_cast<int>(lanes.size()));
+    tunerUseRootButton.setEnabled(canAssign);
+
+    if (tunerHasPitch || hadPitch)
+        repaint(tunerCardBounds.toNearestInt().expanded(2));
+}
+
+void RecorderComponent::applyTunerNoteToSelectedLane()
+{
+    if (!tunerHasPitch || tunerDetectedMidi < 24 || tunerDetectedMidi > 96)
+        return;
+
+    int idx = (selectedLaneIndex >= 0 && selectedLaneIndex < static_cast<int>(lanes.size()))
+                  ? selectedLaneIndex
+                  : armedLaneIndex;
+    if (idx < 0 || idx >= static_cast<int>(lanes.size()))
+        return;
+
+    auto& lane = *lanes[static_cast<size_t>(idx)];
+    const int prev = lane.rootNote;
+    lane.rootNote = tunerDetectedMidi;
+    if (lane.keyLow == prev && lane.keyHigh == prev)
+        lane.keyLow = lane.keyHigh = tunerDetectedMidi;
+
+    if (idx < laneRows.size())
+        laneRows[idx]->refreshVisualState();
+    markProjectDirty();
+    ToastOverlay::show(lane.label + " root set to " + LorisResynthesizer::getMidiNoteName(tunerDetectedMidi));
 }
 
 } // namespace openwav
