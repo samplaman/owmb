@@ -1,7 +1,111 @@
 #include "OpenWavLookAndFeel.h"
 #include <algorithm>
+#include <cmath>
+#include <unordered_map>
 
 namespace openwav {
+
+namespace {
+
+// Lightweight shared micro-animator for buttons and toggles.
+// Runs at 60 Hz ONLY while a control is actively transitioning, then stops itself (0% idle CPU).
+class ControlAnimator : private juce::Timer
+{
+public:
+    struct State
+    {
+        juce::Component::SafePointer<juce::Component> comp;
+        float hover { 0.0f };
+        float down { 0.0f };
+        float toggle { 0.0f };
+        float targetHover { 0.0f };
+        float targetDown { 0.0f };
+        float targetToggle { 0.0f };
+        bool initialized { false };
+    };
+
+    static ControlAnimator& get()
+    {
+        static ControlAnimator instance;
+        return instance;
+    }
+
+    // Updates targets for comp and returns smoothly interpolated {hover, down, toggle}.
+    const State& sample(juce::Component& comp, bool isHover, bool isDown, bool isToggle)
+    {
+        auto& st = states[&comp];
+        if (!st.initialized)
+        {
+            st.comp = &comp;
+            st.hover = st.targetHover = isHover ? 1.0f : 0.0f;
+            st.down = st.targetDown = isDown ? 1.0f : 0.0f;
+            st.toggle = st.targetToggle = isToggle ? 1.0f : 0.0f;
+            st.initialized = true;
+            return st;
+        }
+
+        st.comp = &comp;
+        st.targetHover = isHover ? 1.0f : 0.0f;
+        st.targetDown = isDown ? 1.0f : 0.0f;
+        st.targetToggle = isToggle ? 1.0f : 0.0f;
+
+        const bool needsAnim = (std::abs(st.hover - st.targetHover) > 0.004f ||
+                                std::abs(st.down - st.targetDown) > 0.004f ||
+                                std::abs(st.toggle - st.targetToggle) > 0.004f);
+        if (needsAnim && !isTimerRunning())
+        {
+            lastTickMs = juce::Time::getMillisecondCounterHiRes();
+            startTimerHz(60);
+        }
+        return st;
+    }
+
+private:
+    void timerCallback() override
+    {
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        const float dt = juce::jlimit(0.001f, 0.05f, static_cast<float>((now - lastTickMs) * 0.001));
+        lastTickMs = now;
+
+        const float hoverK = 1.0f - std::exp(-dt * 18.0f); // ~120 ms smooth hover
+        const float downK  = 1.0f - std::exp(-dt * 28.0f); // snappier press
+        const float togK   = 1.0f - std::exp(-dt * 16.0f); // gentle toggle crossfade
+
+        bool anyActive = false;
+        for (auto it = states.begin(); it != states.end();)
+        {
+            auto& st = it->second;
+            if (st.comp == nullptr)
+            {
+                it = states.erase(it);
+                continue;
+            }
+
+            const float dh = st.targetHover - st.hover;
+            const float dd = st.targetDown - st.down;
+            const float dtg = st.targetToggle - st.toggle;
+            const bool moving = (std::abs(dh) > 0.004f || std::abs(dd) > 0.004f || std::abs(dtg) > 0.004f);
+
+            if (moving)
+            {
+                st.hover  = (std::abs(dh)  > 0.004f) ? (st.hover  + dh  * hoverK) : st.targetHover;
+                st.down   = (std::abs(dd)  > 0.004f) ? (st.down   + dd  * downK)  : st.targetDown;
+                st.toggle = (std::abs(dtg) > 0.004f) ? (st.toggle + dtg * togK)   : st.targetToggle;
+                st.comp->repaint();
+                anyActive = true;
+            }
+            ++it;
+        }
+
+        if (!anyActive)
+            stopTimer();
+    }
+
+    std::unordered_map<const juce::Component*, State> states;
+    double lastTickMs { 0.0 };
+};
+
+} // namespace
 
 juce::Colour OpenWavLookAndFeel::bgDark =
     juce::Colour::fromRGB(18, 18, 18);
@@ -155,6 +259,9 @@ void OpenWavLookAndFeel::drawButtonBackground(
     juce::Graphics &g, juce::Button &button,
     const juce::Colour &backgroundColour, bool shouldDrawButtonAsHighlighted,
     bool shouldDrawButtonAsDown) {
+  const auto& anim = ControlAnimator::get().sample(
+      button, shouldDrawButtonAsHighlighted, shouldDrawButtonAsDown, button.getToggleState());
+
   auto bounds = button.getLocalBounds().toFloat().reduced(0.5f);
   auto cornerRadius = 5.0f;
 
@@ -165,40 +272,36 @@ void OpenWavLookAndFeel::drawButtonBackground(
   bool hasExplicitBg = (backgroundColour != juce::Colour(0xff444444) &&
                         !backgroundColour.isTransparent() && backgroundColour != bgDark);
 
-  // Fill determination
-  juce::Colour fillColour = (isIconOnly && !hasExplicitBg) ? juce::Colours::transparentBlack : bgCard;
+  int edges = button.getConnectedEdgeFlags();
+  // Subtle tactile press inset on standalone buttons
+  if (edges == 0 && anim.down > 0.001f)
+      bounds = bounds.reduced(anim.down * 0.6f).translated(0.0f, anim.down * 0.5f);
 
-  if (hasExplicitBg) {
-    fillColour = backgroundColour;
-  }
+  // Fill determination with smooth hover / press / toggle interpolation
+  const juce::Colour baseFill = hasExplicitBg
+                                    ? backgroundColour
+                                    : (isIconOnly ? juce::Colours::transparentBlack : bgCard);
+  const auto text = button.getButtonText().toLowerCase();
+  const bool isTagBtn = (button.getComponentID() == "tagButton");
+  const bool isMute = text.contains("mute") || text.contains("panic");
 
-  auto text = button.getButtonText().toLowerCase();
-  if (text.contains("mute")) {
-      if (button.getToggleState()) {
-          fillColour = shouldDrawButtonAsHighlighted ? favoriteRed.withAlpha(0.36f) : favoriteRed.withAlpha(0.25f);
-      } else if (shouldDrawButtonAsHighlighted) {
-          fillColour = bgHover.brighter(0.22f);
-      } else {
-          fillColour = isIconOnly ? juce::Colours::transparentBlack : bgCard;
-      }
-  } else if (button.getToggleState()) {
-    fillColour = shouldDrawButtonAsHighlighted ? accentCyan.withAlpha(0.28f) : accentCyan.withAlpha(0.18f);
-  } else if (shouldDrawButtonAsDown) {
-    fillColour = accentBlue.withAlpha(0.38f);
-  } else if (shouldDrawButtonAsHighlighted) {
-    fillColour = bgHover.brighter(0.22f);
-  }
+  const juce::Colour idleFill = isTagBtn ? juce::Colours::transparentBlack : baseFill;
+  const juce::Colour hoverFill = text.contains("panic") ? favoriteRed.withAlpha(0.22f) : bgHover.brighter(0.22f);
+  const juce::Colour downFill = accentBlue.withAlpha(0.38f);
+  const juce::Colour toggleBase = isMute ? favoriteRed.withAlpha(0.25f) : accentCyan.withAlpha(0.18f);
+  const juce::Colour toggleHover = isMute ? favoriteRed.withAlpha(0.36f) : accentCyan.withAlpha(0.28f);
 
-  if (button.getComponentID() == "tagButton") {
+  juce::Colour offFill = idleFill.interpolatedWith(hoverFill, anim.hover);
+  offFill = offFill.interpolatedWith(downFill, anim.down);
+  const juce::Colour onFill = toggleBase.interpolatedWith(toggleHover, anim.hover);
+  juce::Colour fillColour = offFill.interpolatedWith(onFill, anim.toggle);
+
+  if (isTagBtn) {
       cornerRadius = 4.0f;
-      if (!button.getToggleState() && !shouldDrawButtonAsHighlighted && !shouldDrawButtonAsDown) {
-          fillColour = juce::Colours::transparentBlack;
-      }
   } else if (isIconOnly) {
       cornerRadius = 6.0f;
   }
 
-  int edges = button.getConnectedEdgeFlags();
   bool curveTL = !(edges & (juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnTop));
   bool curveTR = !(edges & (juce::Button::ConnectedOnRight | juce::Button::ConnectedOnTop));
   bool curveBL = !(edges & (juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnBottom));
@@ -215,15 +318,16 @@ void OpenWavLookAndFeel::drawButtonBackground(
   if (edges != 0)
       return;
 
-  bool isMuteBtn = (text == "mute" || text == "unmute");
-  juce::Colour border = isMuteBtn ? (button.getToggleState() ? favoriteRed : borderColour)
-                                  : (button.getToggleState() ? accentCyan.withAlpha(0.8f) : borderColour);
-  if (button.getComponentID() == "tagButton" && !button.getToggleState()) {
-      border = shouldDrawButtonAsHighlighted ? borderColour.withAlpha(0.6f) : juce::Colours::transparentBlack;
-  } else if (isIconOnly && !button.getToggleState() && !hasExplicitBg) {
-      border = shouldDrawButtonAsHighlighted ? borderColour.withAlpha(0.8f) : juce::Colours::transparentBlack;
-  }
-  float stroke = button.getToggleState() ? 1.25f : 1.0f;
+  const bool isMuteBtn = (text == "mute" || text == "unmute");
+  const juce::Colour offIdleBorder = (isTagBtn || (isIconOnly && !hasExplicitBg))
+                                         ? juce::Colours::transparentBlack
+                                         : borderColour;
+  const juce::Colour offHoverBorder = isTagBtn ? borderColour.withAlpha(0.6f)
+                                               : ((isIconOnly && !hasExplicitBg) ? borderColour.withAlpha(0.8f) : borderColour.brighter(0.2f));
+  const juce::Colour onBorder = isMuteBtn ? favoriteRed : accentCyan.withAlpha(0.8f);
+  const juce::Colour border = offIdleBorder.interpolatedWith(offHoverBorder, anim.hover)
+                                           .interpolatedWith(onBorder, anim.toggle);
+  const float stroke = 1.0f + 0.25f * anim.toggle;
   g.setColour(border);
   g.strokePath(bgPath, juce::PathStrokeType(stroke));
 }
@@ -273,6 +377,7 @@ void OpenWavLookAndFeel::drawButtonText(juce::Graphics &g,
       { "+ Add Folder", "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z\"/><line x1=\"12\" y1=\"10\" x2=\"12\" y2=\"16\"/><line x1=\"9\" y1=\"13\" x2=\"15\" y2=\"13\"/></svg>", false, "Add Folder" },
       { "Add Folder",   "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z\"/><line x1=\"12\" y1=\"10\" x2=\"12\" y2=\"16\"/><line x1=\"9\" y1=\"13\" x2=\"15\" y2=\"13\"/></svg>", false, "Add Folder" },
       { "Rescan",       "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67\"/></svg>" },
+      { "Panic",        "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><polygon points=\"7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2\"/><line x1=\"12\" y1=\"8\" x2=\"12\" y2=\"12\"/><line x1=\"12\" y1=\"16\" x2=\"12.01\" y2=\"16\"/></svg>" },
       { "Settings",     "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z\"/></svg>" },
       { "List",         "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><line x1=\"8\" y1=\"6\" x2=\"21\" y2=\"6\"/><line x1=\"8\" y1=\"12\" x2=\"21\" y2=\"12\"/><line x1=\"8\" y1=\"18\" x2=\"21\" y2=\"18\"/><line x1=\"3\" y1=\"6\" x2=\"3.01\" y2=\"6\"/><line x1=\"3\" y1=\"12\" x2=\"3.01\" y2=\"12\"/><line x1=\"3\" y1=\"18\" x2=\"3.01\" y2=\"18\"/></svg>" },
       { "Folders",      "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z\"/></svg>" },
@@ -939,15 +1044,22 @@ void OpenWavLookAndFeel::drawTickBox(juce::Graphics& g, juce::Component& /*compo
 }
 
 void OpenWavLookAndFeel::drawToggleButton(juce::Graphics& g, juce::ToggleButton& button,
-                                          bool shouldDrawButtonAsHighlighted, bool /*shouldDrawButtonAsDown*/)
+                                          bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown)
 {
+    const auto& anim = ControlAnimator::get().sample(
+        button, shouldDrawButtonAsHighlighted, shouldDrawButtonAsDown, button.getToggleState());
+
     auto bounds = button.getLocalBounds().toFloat().reduced(0.5f, 1.5f);
+    if (anim.down > 0.001f)
+        bounds = bounds.reduced(anim.down * 0.5f).translated(0.0f, anim.down * 0.4f);
+
     bool ticked = button.getToggleState();
     bool enabled = button.isEnabled();
 
-    juce::Colour pillBg = ticked ? accentCyan.withAlpha(0.16f)
-                                 : (shouldDrawButtonAsHighlighted ? bgHover : bgCard);
-    juce::Colour pillBorder = ticked ? accentCyan.withAlpha(0.75f) : borderColour;
+    juce::Colour pillBg = bgCard.interpolatedWith(bgHover, anim.hover)
+                                .interpolatedWith(accentCyan.withAlpha(0.16f), anim.toggle);
+    juce::Colour pillBorder = borderColour.interpolatedWith(borderColour.brighter(0.2f), anim.hover)
+                                          .interpolatedWith(accentCyan.withAlpha(0.75f), anim.toggle);
 
     if (!enabled)
     {
@@ -960,14 +1072,14 @@ void OpenWavLookAndFeel::drawToggleButton(juce::Graphics& g, juce::ToggleButton&
     g.setColour(pillBorder);
     g.drawRoundedRectangle(bounds, 5.0f, 1.0f);
 
-    float dotR = 3.2f;
+    float dotR = 3.0f + 0.45f * anim.toggle;
     float dotX = bounds.getX() + 10.0f;
     float dotY = bounds.getCentreY();
-    g.setColour(ticked ? accentCyan : textSecondary.withAlpha(0.5f));
+    g.setColour(textSecondary.withAlpha(0.5f).interpolatedWith(accentCyan, anim.toggle));
     g.fillEllipse(dotX - dotR, dotY - dotR, dotR * 2.0f, dotR * 2.0f);
 
     auto textArea = bounds.withTrimmedLeft(18.0f).reduced(2.0f, 0.0f);
-    g.setColour((ticked ? accentCyan : textPrimary).withAlpha(enabled ? 1.0f : 0.4f));
+    g.setColour(textPrimary.interpolatedWith(accentCyan, anim.toggle).withAlpha(enabled ? 1.0f : 0.4f));
     g.setFont(juce::Font(juce::FontOptions(11.5f).withStyle(ticked ? "Bold" : "Regular")));
     g.drawFittedText(button.getButtonText(), textArea.toNearestInt(), juce::Justification::centredLeft, 1);
 }
@@ -1101,10 +1213,12 @@ void OpenWavLookAndFeel::drawButtonGroup(juce::Graphics& g, const std::vector<ju
 }
 
 void OpenWavLookAndFeel::drawEmptyState(juce::Graphics& g, juce::Rectangle<int> bounds,
-                                        const juce::String& title, const juce::String& subtitle)
+                                        const juce::String& title, const juce::String& subtitle,
+                                        const juce::String& hint,
+                                        int extraBottomPadding)
 {
     int cardW = std::min(420, std::max(240, bounds.getWidth() - 40));
-    int cardH = 148;
+    int cardH = 148 + (hint.isNotEmpty() ? 26 : 0) + std::max(0, extraBottomPadding);
     auto card = bounds.withSizeKeepingCentre(cardW, cardH).toFloat();
 
     g.setColour(bgCard);
@@ -1131,8 +1245,17 @@ void OpenWavLookAndFeel::drawEmptyState(juce::Graphics& g, juce::Rectangle<int> 
 
     g.setColour(textSecondary);
     g.setFont(getBodyFont(12.0f, false));
-    g.drawFittedText(subtitle, card.withTrimmedTop(86.0f).reduced(20.0f, 8.0f).toNearestInt(),
-                     juce::Justification::centredTop, 2);
+    auto subtitleArea = card.withTrimmedTop(86.0f).removeFromTop(hint.isNotEmpty() ? 42.0f : 48.0f).reduced(20.0f, 4.0f);
+    g.drawFittedText(subtitle, subtitleArea.toNearestInt(),
+                     juce::Justification::centredTop, 3);
+
+    if (hint.isNotEmpty())
+    {
+        g.setColour(accentCyan.withAlpha(0.85f));
+        g.setFont(getCaptionFont(11.0f, false));
+        g.drawFittedText(hint, card.withTrimmedTop(134.0f).removeFromTop(28.0f).reduced(20.0f, 0.0f).toNearestInt(),
+                         juce::Justification::centred, 2);
+    }
 }
 
 void OpenWavLookAndFeel::drawDropOverlay(juce::Graphics& g, juce::Rectangle<int> bounds,

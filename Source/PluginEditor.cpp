@@ -117,6 +117,7 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
       { "VIEW",   "Cue Sheet",            "Spreadsheet of all used samples & regions", "", [this] { headerBar.setViewMode(ViewMode::CueSheet); } },
       { "ACTION", "Add Sample Folder...", "Scan a new folder into library",      "",  [this] { addFolderRequested(); } },
       { "ACTION", "Rescan Library",       "Refresh all scanned sample folders",  "",  [this] { rescanRequested(); } },
+      { "ACTION", "Panic (All Notes Off)","Kill all voices, FX tails & stuck MIDI", "", [this] { panicRequested(); } },
       { "ACTION", "Play / Pause",         "Toggle transport playback",           "Space", [this] { waveformTransport.togglePlay(); } },
       { "ACTION", "Toggle Loop",          "Enable or disable sample looping",    "L", [this] { waveformTransport.toggleLoop(); } },
       { "ACTION", "Auto-Slice Sample",    "Open slice configuration",            "",  [this] { waveformTransport.triggerSlice(); } },
@@ -1284,6 +1285,11 @@ void OpenWavAudioProcessorEditor::rescanRequested() {
   } else {
     addFolderRequested();
   }
+}
+
+void OpenWavAudioProcessorEditor::panicRequested() {
+  audioProcessor.panicAll();
+  ToastOverlay::show("Panic: all sounds & MIDI cleared");
 }
 
 void OpenWavAudioProcessorEditor::settingsRequested() {

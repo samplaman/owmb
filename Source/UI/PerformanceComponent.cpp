@@ -1843,35 +1843,11 @@ void PerformanceComponent::RackBayComponent::resized()
 
 void PerformanceComponent::drawEmptyRackPlaceholder(juce::Graphics& g, const juce::Rectangle<int>& area)
 {
-    auto center = area.toFloat();
-    float boxW = juce::jmin(520.0f, center.getWidth());
-    float boxH = 200.0f;
-    auto box = juce::Rectangle<float>(center.getCentreX() - boxW * 0.5f,
-                                      center.getCentreY() - boxH * 0.5f,
-                                      boxW, boxH);
-
-    // Dashed outline
-    g.setColour(juce::Colour(45, 50, 60));
-    float dashPattern[] = { 6.0f, 4.0f };
-    g.drawDashedLine(juce::Line<float>(box.getTopLeft(), box.getTopRight()), dashPattern, 2, 1.5f);
-    g.drawDashedLine(juce::Line<float>(box.getTopRight(), box.getBottomRight()), dashPattern, 2, 1.5f);
-    g.drawDashedLine(juce::Line<float>(box.getBottomRight(), box.getBottomLeft()), dashPattern, 2, 1.5f);
-    g.drawDashedLine(juce::Line<float>(box.getBottomLeft(), box.getTopLeft()), dashPattern, 2, 1.5f);
-
-    // Text instructions
-    g.setColour(juce::Colours::white);
-    g.setFont(juce::Font(juce::FontOptions(16.0f).withStyle("Bold")));
-    g.drawText("Effects Rack is Empty", box.removeFromTop(70), juce::Justification::centred);
-
-    g.setColour(OpenWavLookAndFeel::textSecondary);
-    g.setFont(juce::Font(juce::FontOptions(13.0f)));
-    g.drawText("Click '+ Add Effect' above or select a Rack Preset to insert studio DSP modules.",
-               box.removeFromTop(40), juce::Justification::centred);
-
-    g.setColour(OpenWavLookAndFeel::accentCyan.withAlpha(0.8f));
-    g.setFont(juce::Font(juce::FontOptions(12.0f).withStyle("Italic")));
-    g.drawText("Supports up to 16 real-time modules with zero latency.",
-               box.removeFromTop(30), juce::Justification::centred);
+    OpenWavLookAndFeel::drawEmptyState(
+        g, area,
+        "Effects Rack is Empty",
+        "Click '+ Add Effect' above or select a Rack Preset to insert studio DSP modules.",
+        "Supports up to 16 real-time modules with zero latency.");
 }
 
 } // namespace openwav

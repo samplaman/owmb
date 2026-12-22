@@ -1,3 +1,7 @@
+#if defined(OWMB_HAS_SIGNALSMITH_STRETCH)
+#include "signalsmith-stretch/signalsmith-stretch.h"
+#endif
+
 #include "PerformanceRackDSP.h"
 #if defined(OWMB_HAS_DAISYSP)
  #include "daisysp.h"
@@ -1285,24 +1289,59 @@ void RackParametricEQ::process(juce::AudioBuffer<float>& buffer)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-//  9. Pitch Shifter & Harmonizer Implementation
+//  9. Pitch Shifter & Harmonizer Implementation (Signalsmith Stretch real-time engine)
 // ─────────────────────────────────────────────────────────────────────────────
+struct RackPitchShifter::StretchImpl
+{
+#if defined(OWMB_HAS_SIGNALSMITH_STRETCH)
+    signalsmith::stretch::SignalsmithStretch<float> stretch;
+    int preparedChannels { 0 };
+    double preparedRate { 0.0 };
+    float lastSemitones { -999.0f };
+    float lastTonality { -999.0f };
+
+    void prepare(int numChannels, double sampleRate)
+    {
+        preparedChannels = std::max(1, std::min(2, numChannels));
+        preparedRate = sampleRate > 0.0 ? sampleRate : 44100.0;
+        stretch.presetCheaper(preparedChannels, static_cast<float>(preparedRate), true);
+        stretch.reset();
+        lastSemitones = -999.0f;
+        lastTonality = -999.0f;
+    }
+
+    void reset()
+    {
+        if (preparedChannels > 0)
+            stretch.reset();
+    }
+#endif
+};
+
 RackPitchShifter::RackPitchShifter()
+    : stretchImpl(std::make_unique<StretchImpl>())
 {
     loadPreset(0);
 }
 
+RackPitchShifter::~RackPitchShifter() = default;
+
 void RackPitchShifter::prepare(double sampleRate, int maxBlockSize)
 {
     currentSampleRate = sampleRate;
-    grainSizeSamples = static_cast<float>(sampleRate * 0.045); // 45ms grain
+    grainSizeSamples = static_cast<float>(sampleRate * 0.045); // fallback grain
     int maxDelay = static_cast<int>(sampleRate * 0.25);
     delayBufferL.assign(maxDelay, 0.0f);
     delayBufferR.assign(maxDelay, 0.0f);
     writePos = 0;
     readHead1 = 0.0;
     readHead2 = grainSizeSamples * 0.5;
-    dryCopy.setSize(2, maxBlockSize);
+    dryCopy.setSize(2, std::max(64, maxBlockSize));
+    wetBuf.setSize(2, std::max(64, maxBlockSize));
+
+#if defined(OWMB_HAS_SIGNALSMITH_STRETCH)
+    stretchImpl->prepare(2, sampleRate);
+#endif
 }
 
 void RackPitchShifter::reset()
@@ -1312,22 +1351,27 @@ void RackPitchShifter::reset()
     writePos = 0;
     readHead1 = 0.0;
     readHead2 = grainSizeSamples * 0.5;
+#if defined(OWMB_HAS_SIGNALSMITH_STRETCH)
+    stretchImpl->reset();
+#endif
 }
 
 std::vector<EffectParamInfo> RackPitchShifter::getParameterInfos() const
 {
     return {
-        { "pitch", "Pitch Shift", -12.0f, 12.0f, 0.0f, "st", true },
+        { "pitch", "Pitch Shift", -24.0f, 24.0f, 0.0f, "st", true },
         { "fine", "Fine Tune", -50.0f, 50.0f, 0.0f, "ct" },
-        { "mix", "Mix", 0.0f, 1.0f, 0.5f, "%" }
+        { "mix", "Mix", 0.0f, 1.0f, 0.5f, "%" },
+        { "tonality", "Tonality", 0.0f, 1.0f, 0.5f, "%" }
     };
 }
 
 void RackPitchShifter::setParameter(const juce::String& paramId, float value)
 {
-    if (paramId == "pitch") semitones.store(juce::jlimit(-12.0f, 12.0f, value), std::memory_order_relaxed);
+    if (paramId == "pitch") semitones.store(juce::jlimit(-24.0f, 24.0f, value), std::memory_order_relaxed);
     else if (paramId == "fine") fineTuneCents.store(juce::jlimit(-50.0f, 50.0f, value), std::memory_order_relaxed);
     else if (paramId == "mix") mix.store(juce::jlimit(0.0f, 1.0f, value), std::memory_order_relaxed);
+    else if (paramId == "tonality") tonality.store(juce::jlimit(0.0f, 1.0f, value), std::memory_order_relaxed);
 }
 
 float RackPitchShifter::getParameter(const juce::String& paramId) const
@@ -1335,12 +1379,13 @@ float RackPitchShifter::getParameter(const juce::String& paramId) const
     if (paramId == "pitch") return semitones.load(std::memory_order_relaxed);
     if (paramId == "fine") return fineTuneCents.load(std::memory_order_relaxed);
     if (paramId == "mix") return mix.load(std::memory_order_relaxed);
+    if (paramId == "tonality") return tonality.load(std::memory_order_relaxed);
     return 0.0f;
 }
 
 juce::StringArray RackPitchShifter::getPresetNames() const
 {
-    return { "Sub Octave (-12st)", "Upper Octave (+12st)", "Fifth Up (+7st)", "Detuned Doubler (+9ct)", "Fifth Down (-5st)" };
+    return { "Sub Octave (-12st)", "Upper Octave (+12st)", "Fifth Up (+7st)", "Detuned Doubler (+9ct)", "Fifth Down (-5st)", "Full Shimmer (+24st)" };
 }
 
 void RackPitchShifter::loadPreset(int presetIndex)
@@ -1348,19 +1393,22 @@ void RackPitchShifter::loadPreset(int presetIndex)
     switch (presetIndex)
     {
         case 0: // Sub Octave
-            setParameter("pitch", -12.0f); setParameter("fine", 0.0f); setParameter("mix", 0.5f);
+            setParameter("pitch", -12.0f); setParameter("fine", 0.0f); setParameter("mix", 0.5f); setParameter("tonality", 0.5f);
             break;
         case 1: // Upper Octave
-            setParameter("pitch", 12.0f); setParameter("fine", 0.0f); setParameter("mix", 0.45f);
+            setParameter("pitch", 12.0f); setParameter("fine", 0.0f); setParameter("mix", 0.45f); setParameter("tonality", 0.55f);
             break;
         case 2: // Fifth Up
-            setParameter("pitch", 7.0f); setParameter("fine", 0.0f); setParameter("mix", 0.40f);
+            setParameter("pitch", 7.0f); setParameter("fine", 0.0f); setParameter("mix", 0.40f); setParameter("tonality", 0.6f);
             break;
         case 3: // Detuned Doubler
-            setParameter("pitch", 0.0f); setParameter("fine", 9.0f); setParameter("mix", 0.5f);
+            setParameter("pitch", 0.0f); setParameter("fine", 9.0f); setParameter("mix", 0.5f); setParameter("tonality", 0.5f);
             break;
         case 4: // Fifth Down
-            setParameter("pitch", -5.0f); setParameter("fine", 0.0f); setParameter("mix", 0.40f);
+            setParameter("pitch", -5.0f); setParameter("fine", 0.0f); setParameter("mix", 0.40f); setParameter("tonality", 0.55f);
+            break;
+        case 5: // Full Shimmer (+24st)
+            setParameter("pitch", 24.0f); setParameter("fine", 4.0f); setParameter("mix", 0.35f); setParameter("tonality", 0.65f);
             break;
         default: break;
     }
@@ -1368,21 +1416,61 @@ void RackPitchShifter::loadPreset(int presetIndex)
 
 void RackPitchShifter::process(juce::AudioBuffer<float>& buffer)
 {
-    if (isBypassed.load(std::memory_order_relaxed) || buffer.getNumSamples() == 0 || delayBufferL.empty())
+    if (isBypassed.load(std::memory_order_relaxed) || buffer.getNumSamples() == 0)
         return;
 
-    int numChannels = buffer.getNumChannels();
+    int numChannels = std::min(2, buffer.getNumChannels());
     int numSamples = buffer.getNumSamples();
     float curMix = mix.load(std::memory_order_relaxed);
+    float semis = semitones.load(std::memory_order_relaxed);
+    float fine = fineTuneCents.load(std::memory_order_relaxed);
+
+    if (std::abs(semis) < 0.01f && std::abs(fine) < 0.01f)
+        return;
 
     dryCopy.setSize(numChannels, numSamples, false, false, true);
     for (int ch = 0; ch < numChannels; ++ch)
         dryCopy.copyFrom(ch, 0, buffer, ch, 0, numSamples);
 
-    float semis = semitones.load(std::memory_order_relaxed);
-    float fine = fineTuneCents.load(std::memory_order_relaxed);
+#if defined(OWMB_HAS_SIGNALSMITH_STRETCH)
+    if (stretchImpl != nullptr)
+    {
+        if (stretchImpl->preparedChannels != numChannels)
+            stretchImpl->prepare(numChannels, currentSampleRate > 0.0 ? currentSampleRate : 44100.0);
 
-    if (std::abs(semis) < 0.01f && std::abs(fine) < 0.01f)
+        const float totalSemi = semis + fine * 0.01f;
+        const float curTonality = tonality.load(std::memory_order_relaxed);
+        if (std::abs(totalSemi - stretchImpl->lastSemitones) > 0.001f
+            || std::abs(curTonality - stretchImpl->lastTonality) > 0.005f)
+        {
+            const float limitHz = 2000.0f + curTonality * 10000.0f;
+            const float tonalityNorm = limitHz / static_cast<float>(std::max(8000.0, stretchImpl->preparedRate));
+            stretchImpl->stretch.setTransposeSemitones(totalSemi, tonalityNorm);
+            stretchImpl->lastSemitones = totalSemi;
+            stretchImpl->lastTonality = curTonality;
+        }
+
+        wetBuf.setSize(numChannels, numSamples, false, false, true);
+        const float* inPtrs[2] = { dryCopy.getReadPointer(0),
+                                   numChannels > 1 ? dryCopy.getReadPointer(1) : dryCopy.getReadPointer(0) };
+        float* outPtrs[2] = { wetBuf.getWritePointer(0),
+                              numChannels > 1 ? wetBuf.getWritePointer(1) : wetBuf.getWritePointer(0) };
+
+        stretchImpl->stretch.process(inPtrs, numSamples, outPtrs, numSamples);
+
+        for (int ch = 0; ch < numChannels; ++ch)
+        {
+            const float* d = dryCopy.getReadPointer(ch);
+            const float* w = wetBuf.getReadPointer(ch);
+            float* dst = buffer.getWritePointer(ch);
+            for (int i = 0; i < numSamples; ++i)
+                dst[i] = d[i] * (1.0f - curMix) + w[i] * curMix;
+        }
+        return;
+    }
+#endif
+
+    if (delayBufferL.empty())
         return;
 
     float pitchRatio = std::pow(2.0f, (semis + fine / 100.0f) / 12.0f);

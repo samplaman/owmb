@@ -47,6 +47,14 @@ HeaderBarComponent::HeaderBarComponent(TagDatabaseManager& db, LibraryScanner& s
     };
     addAndMakeVisible(addFolderButton);
 
+    // Panic Button (Kill all sounds, voices & stuck MIDI)
+    panicButton.setComponentID("iconOnlyBtn");
+    panicButton.setTooltip("Panic: Kill all sounds, voices & stuck MIDI");
+    panicButton.onClick = [this] {
+        listeners.call([](HeaderBarListener& l) { l.panicRequested(); });
+    };
+    addAndMakeVisible(panicButton);
+
     // Rescan Button
     rescanButton.setComponentID("iconOnlyBtn");
     rescanButton.setTooltip("Rescan Library Folders");
@@ -124,7 +132,7 @@ HeaderBarComponent::HeaderBarComponent(TagDatabaseManager& db, LibraryScanner& s
 
     btnListView.setToggleState(true, juce::dontSendNotification);
 
-    OpenWavLookAndFeel::groupButtons({ &addFolderButton, &rescanButton, &settingsButton });
+    OpenWavLookAndFeel::groupButtons({ &panicButton, &addFolderButton, &rescanButton, &settingsButton });
     OpenWavLookAndFeel::groupButtons({ &btnListView, &btnFoldersView, &btnCloudView, &btnLibrariesView, &btnCommunityView });
     OpenWavLookAndFeel::groupButtons({ &btnRecordView, &btnAnalysisView, &btnEditView, &btnSampleMapView });
 }
@@ -162,14 +170,16 @@ void HeaderBarComponent::resized()
     int innerBtnH = 28;
     int gap = 4;
 
-    // 1. Far Right Actions: Settings, Rescan, Add Folder (28px buttons -> 32px outer group pill)
-    auto utilArea = area.removeFromRight(3 * 32 + 2 * gap + 6).withHeight(barHeight);
+    // 1. Far Right Actions: Settings, Rescan, Add Folder, Panic (28px buttons -> 32px outer group pill)
+    auto utilArea = area.removeFromRight(4 * 32 + 3 * gap + 6).withHeight(barHeight);
     auto utilInner = utilArea.reduced(3, 2);
     settingsButton.setBounds(utilInner.removeFromRight(32).withHeight(innerBtnH));
     utilInner.removeFromRight(gap);
     rescanButton.setBounds(utilInner.removeFromRight(32).withHeight(innerBtnH));
     utilInner.removeFromRight(gap);
     addFolderButton.setBounds(utilInner.removeFromRight(32).withHeight(innerBtnH));
+    utilInner.removeFromRight(gap);
+    panicButton.setBounds(utilInner.removeFromRight(32).withHeight(innerBtnH));
 
     area.removeFromRight(12);
 

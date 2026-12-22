@@ -1,4 +1,6 @@
 #include "WaveformTransportComponent.h"
+#include "../Database/TagDatabaseManager.h"
+#include "ToastOverlay.h"
 #include "OpenWavLookAndFeel.h"
 #include "SliceConfigComponent.h"
 #include "LorisResynthesisDialog.h"
@@ -528,6 +530,73 @@ WaveformTransportComponent::WaveformTransportComponent(AudioEngine& engine)
     };
     addAndMakeVisible(bpmControl);
 
+    // Live BPM-Sync Loop Stretch (powered by Signalsmith Stretch)
+    bpmSyncStretchButton.setComponentID("textOnlyMenuBtn");
+    bpmSyncStretchButton.setClickingTogglesState(true);
+    bpmSyncStretchButton.setTooltip("Stretch loaded loop to target BPM while preserving pitch (Signalsmith Stretch)");
+    bpmSyncStretchButton.onClick = [this] {
+        const bool wantSync = bpmSyncStretchButton.getToggleState();
+        if (!wantSync)
+        {
+            bpmSyncStretchActive = false;
+            if (audioEngine.hasOriginalSnapshot())
+                audioEngine.restoreOriginal();
+            ToastOverlay::show("BPM Sync OFF (restored original)");
+            return;
+        }
+
+        const auto file = audioEngine.getCurrentFile();
+        if (!file.existsAsFile())
+        {
+            bpmSyncStretchButton.setToggleState(false, juce::dontSendNotification);
+            ToastOverlay::show("Load a loop sample first", true);
+            return;
+        }
+
+        double targetBpm = audioEngine.getEffectiveBpm();
+        double sourceBpm = TagDatabaseManager::extractBpmFromFilename(file.getFileNameWithoutExtension());
+        if (sourceBpm <= 20.0 || sourceBpm > 300.0)
+        {
+            // Estimate BPM from total length assuming power-of-2 bar count near targetBpm
+            const double dur = audioEngine.getTotalLengthSeconds();
+            if (dur > 0.25)
+            {
+                const double estBeats = std::round(dur * targetBpm / 60.0);
+                double bars = std::max(1.0, std::pow(2.0, std::round(std::log2(std::max(1.0, estBeats / 4.0)))));
+                sourceBpm = (bars * 4.0 * 60.0) / dur;
+            }
+        }
+
+        if (sourceBpm <= 20.0 || sourceBpm > 300.0)
+        {
+            bpmSyncStretchButton.setToggleState(false, juce::dontSendNotification);
+            ToastOverlay::show("Could not detect source BPM", true);
+            return;
+        }
+
+        // Preserve pitch while matching target tempo: stretchRatio = sourceBpm / targetBpm
+        const double ratio = juce::jlimit(0.25, 4.0, sourceBpm / std::max(20.0, targetBpm));
+        audioEngine.snapshotOriginalForEditing();
+        if (audioEngine.timeStretchAndPitchShift(ratio, 0.0f))
+        {
+            bpmSyncStretchActive = true;
+            if (!audioEngine.isLooping())
+            {
+                audioEngine.setLooping(true);
+                loopButton.setToggleState(true, juce::dontSendNotification);
+            }
+            ToastOverlay::show("Synced " + juce::String(sourceBpm, 1) + " -> " + juce::String(targetBpm, 1) + " BPM");
+            audioEngine.setPositionRatio(0.0);
+            audioEngine.play();
+        }
+        else
+        {
+            bpmSyncStretchButton.setToggleState(false, juce::dontSendNotification);
+            ToastOverlay::show("BPM stretch failed", true);
+        }
+    };
+    addAndMakeVisible(bpmSyncStretchButton);
+
     // Volume Slider
     volumeSlider.setSliderStyle(juce::Slider::LinearHorizontal);
     volumeSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
@@ -842,7 +911,10 @@ void WaveformTransportComponent::resized()
     topRow.removeFromLeft(5);
 
     bpmControl.setBounds(topRow.removeFromLeft(118).withHeight(28));
-    topRow.removeFromLeft(12);
+    topRow.removeFromLeft(5);
+
+    bpmSyncStretchButton.setBounds(topRow.removeFromLeft(74).withHeight(28));
+    topRow.removeFromLeft(10);
 
     volumeSlider.setBounds(topRow.removeFromRight(100).withHeight(28));
     topRow.removeFromRight(10);

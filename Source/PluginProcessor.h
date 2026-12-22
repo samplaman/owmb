@@ -118,6 +118,9 @@ public:
     void setMidiOutputDevice(const juce::String& deviceId);
     juce::String getMidiOutputDeviceId() const { return midiOutputDeviceId; }
 
+    // Kill all active audio voices, preview/transport playback, FX tails, and stuck MIDI notes
+    void panicAll();
+
 private:
     struct TinySf2RackPool;
     std::unique_ptr<TinySf2RackPool> tsfRackPool;

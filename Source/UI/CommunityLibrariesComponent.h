@@ -93,6 +93,10 @@ public:
     void selectLibrary(const juce::String& slug);
     void filterByTag(const juce::String& tag);
     void addInstalledLibraryToLocalScanner(const juce::String& slug);
+    void clearAllFilters();
+    void scanAllInstalledLibraries();
+    void showMoreMenu();
+    void updateStatusSummary();
 
     static juce::File getCommunityLibrariesRootDir();
     static juce::File getCommunityCacheDir();
@@ -135,6 +139,7 @@ private:
     juce::TextButton refreshButton { "Refresh" };
     juce::TextButton openFolderButton { "Folder" };
     juce::TextButton submitPackButton { "Submit Pack" };
+    juce::TextButton moreMenuButton { "More" };
 
     // Filter Bar Controls
     juce::TextEditor searchEditor;
@@ -143,6 +148,9 @@ private:
     juce::ComboBox formatFilterBox;
     juce::ComboBox sortBox;
     juce::ToggleButton installedOnlyToggle { "Installed" };
+    juce::TextButton viewModeButton { "List View" };
+    juce::TextButton clearFiltersButton { "Clear Filters" };
+    bool compactListMode { false };
 
     // Main Card Grid & Right Inspector
     juce::Viewport cardsViewport;

@@ -10,6 +10,7 @@
 #include "../Models/MpcXpmFormat.h"
 #include "../Models/BitwigMultisampleFormat.h"
 #include "../Models/SoundboxFormat.h"
+#include "../Models/HiseSampleMapFormat.h"
 #include "AutoSamplerDialog.h"
 #include "ToastOverlay.h"
 #include <algorithm>
@@ -1544,7 +1545,7 @@ bool SampleMapComponent::isInterestedInFileDrag(const juce::StringArray& files)
             file.hasFileExtension("samplemap") || file.hasFileExtension("owmap") ||
             file.hasFileExtension("dspreset") || file.hasFileExtension("dslibrary") ||
             file.hasFileExtension("sfz") || file.hasFileExtension("sf2") ||
-            file.hasFileExtension("sbpack") || file.hasFileExtension("sbp") ||
+            file.hasFileExtension("sbpack") || file.hasFileExtension("sbp") || file.hasFileExtension("sbset") ||
             file.hasFileExtension("exs") || file.hasFileExtension("adv") ||
             file.hasFileExtension("adg") || file.hasFileExtension("xpm") ||
             file.hasFileExtension("multisample") || file.hasFileExtension("zip"))
@@ -2482,6 +2483,8 @@ void SampleMapComponent::showSaveMapMenu()
     m.addItem(7, "Export Ableton Sampler Preset (.adv + Samples/)...", !zones.empty());
     m.addItem(8, "Export Akai MPC Keygroup (.xpm + WAVs)...", !zones.empty());
     m.addItem(9, "Export Bitwig / Studio One Multisample (.multisample)...", !zones.empty());
+    m.addItem(10, "Export Soundbox Pack (.sbpack, unencrypted)...", !zones.empty());
+    m.addItem(11, "Export HISE SampleMap (.xml + Samples/)...", !zones.empty());
 
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&saveMapButton),
         [this](int res) {
@@ -2494,6 +2497,8 @@ void SampleMapComponent::showSaveMapMenu()
             else if (res == 7) exportAbletonAdvPreset();
             else if (res == 8) exportMpcXpmPreset();
             else if (res == 9) exportBitwigMultisamplePreset();
+            else if (res == 10) exportSoundboxPack();
+            else if (res == 11) exportHiseSampleMap();
         });
 }
 
@@ -2511,6 +2516,8 @@ void SampleMapComponent::showExportBundleMenu()
     m.addItem(7, "Export Ableton Sampler Preset (.adv + Samples/)...", !zones.empty());
     m.addItem(8, "Export Akai MPC Keygroup (.xpm + WAVs)...", !zones.empty());
     m.addItem(9, "Export Bitwig / Studio One Multisample (.multisample)...", !zones.empty());
+    m.addItem(10, "Export Soundbox Pack (.sbpack, unencrypted)...", !zones.empty());
+    m.addItem(11, "Export HISE SampleMap (.xml + Samples/)...", !zones.empty());
 
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&exportZipButton),
         [this](int res) {
@@ -2523,6 +2530,69 @@ void SampleMapComponent::showExportBundleMenu()
             else if (res == 7) exportAbletonAdvPreset();
             else if (res == 8) exportMpcXpmPreset();
             else if (res == 9) exportBitwigMultisamplePreset();
+            else if (res == 10) exportSoundboxPack();
+            else if (res == 11) exportHiseSampleMap();
+        });
+}
+
+void SampleMapComponent::exportHiseSampleMap()
+{
+    if (zones.empty())
+    {
+        ToastOverlay::show("Add samples to the map before exporting", true);
+        return;
+    }
+
+    auto chooser = std::make_shared<juce::FileChooser>(
+        "Export HISE SampleMap (.xml + Samples/)",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OWMB_SampleMap.xml"),
+        "*.xml");
+
+    juce::Component::SafePointer<SampleMapComponent> safeThis(this);
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+        [safeThis, chooser](const juce::FileChooser& fc) {
+            if (safeThis == nullptr) return;
+            juce::File target = fc.getResult();
+            if (target == juce::File()) return;
+            if (!target.hasFileExtension(".xml"))
+                target = target.withFileExtension(".xml");
+
+            juce::String error;
+            if (HiseSampleMapFormat::exportPresetWithSamples(safeThis->getState(), target, &safeThis->audioEngine, error))
+                ToastOverlay::show("Exported HISE SampleMap: " + target.getFileName());
+            else
+                ToastOverlay::show("HISE export failed: " + error, true);
+        });
+}
+
+void SampleMapComponent::exportSoundboxPack()
+{
+    if (zones.empty())
+    {
+        ToastOverlay::show("Add samples to the map before exporting", true);
+        return;
+    }
+
+    auto chooser = std::make_shared<juce::FileChooser>(
+        "Export Unencrypted Soundbox Pack (.sbpack)",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OWMB_Instrument.sbpack"),
+        "*.sbpack");
+
+    auto safeThis = juce::Component::SafePointer<SampleMapComponent>(this);
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                         | juce::FileBrowserComponent::warnAboutOverwriting,
+        [safeThis, chooser](const juce::FileChooser& fc) {
+            if (safeThis == nullptr) return;
+            auto target = fc.getResult();
+            if (target == juce::File()) return;
+            if (!target.hasFileExtension(".sbpack"))
+                target = target.withFileExtension(".sbpack");
+
+            juce::String error;
+            if (SoundboxFormat::exportToPack(safeThis->getState(), target, error))
+                ToastOverlay::show("Exported Soundbox pack: " + target.getFileName());
+            else
+                ToastOverlay::show("Soundbox export failed: " + error, true);
         });
 }
 
@@ -3130,7 +3200,7 @@ void SampleMapComponent::loadSampleMapFromFile()
     auto chooser = std::make_shared<juce::FileChooser>(
         "Load Sample Map / Instrument Preset",
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
-        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.xml;*.zip");
+        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.sbset;*.xml;*.zip");
 
     juce::Component::SafePointer<SampleMapComponent> safeThis(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -3408,7 +3478,7 @@ void SampleMapComponent::downloadAndImportInstrument(const juce::String& rawInpu
             }
 
             juce::Array<juce::File> instrumentFiles;
-            searchRoot.findChildFiles(instrumentFiles, juce::File::findFiles, true, "*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml");
+            searchRoot.findChildFiles(instrumentFiles, juce::File::findFiles, true, "*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.sbset;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml");
 
             // Filter out non-instrument XMLs like pom.xml if .sfz/.owmap/.samplemap exist
             juce::Array<juce::File> preferred;
@@ -3526,7 +3596,7 @@ void SampleMapComponent::downloadAndImportInstrument(const juce::String& rawInpu
                     zip.uncompressEntry(i, extractDir, true);
 
                 juce::Array<juce::File> instrumentFiles;
-                extractDir.findChildFiles(instrumentFiles, juce::File::findFiles, true, "*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml");
+                extractDir.findChildFiles(instrumentFiles, juce::File::findFiles, true, "*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.sbset;*.dspreset;*.dslibrary;*.owmap;*.samplemap;*.xml");
                 juce::Array<juce::File> preferred;
                 for (const auto& f : instrumentFiles)
                 {
@@ -3642,7 +3712,7 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
         return BitwigMultisampleFormat::parseFile(file, outState, outError);
     }
 
-    if (file.hasFileExtension("sbpack;sbp"))
+    if (file.hasFileExtension("sbpack;sbp;sbset"))
     {
         return SoundboxFormat::parseFile(file, outState, outError);
     }
@@ -3721,7 +3791,7 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
         // 2. Check .owmap / .samplemap / .sfz / .exs / .sf2 / .adv / .xpm / .multisample / .sbpack / .sbp / valid SampleMap XML
         juce::Array<juce::File> candidateFiles;
         importBaseDir.findChildFiles(candidateFiles, juce::File::findFiles, true,
-                                     "*.owmap;*.samplemap;*.sfz;*.exs;*.sf2;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.xml");
+                                     "*.owmap;*.samplemap;*.sfz;*.exs;*.sf2;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.sbset;*.xml");
         juce::Array<juce::File> sfzPresets;
         juce::Array<juce::File> exsPresets;
         juce::Array<juce::File> otherPresets;
@@ -3736,7 +3806,9 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
                 sfzPresets.add(cf);
             else if (cf.hasFileExtension("exs"))
                 exsPresets.add(cf);
-            else if (cf.hasFileExtension("sf2;adv;adg;xpm;multisample;sbpack;sbp"))
+            else if (cf.hasFileExtension("sf2;adv;adg;xpm;multisample;sbpack;sbp;sbset"))
+                otherPresets.add(cf);
+            else if (cf.hasFileExtension("xml") && HiseSampleMapFormat::isHiseSampleMapFile(cf))
                 otherPresets.add(cf);
 
             if (cf.hasFileExtension("owmap") || cf.hasFileExtension("samplemap") || cf.getFileName().equalsIgnoreCase("SampleMap.xml"))
@@ -3803,7 +3875,7 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
             attachBundled(sfzPresets);
         else if (chosenFile.hasFileExtension("exs"))
             attachBundled(exsPresets);
-        else if (chosenFile.hasFileExtension("sf2;adv;adg;xpm;multisample;sbpack;sbp"))
+        else if (chosenFile.hasFileExtension("sf2;adv;adg;xpm;multisample;sbpack;sbp;sbset"))
             attachBundled(otherPresets);
         return true;
     }
@@ -3812,6 +3884,8 @@ bool SampleMapComponent::parseSampleMapFromFile(const juce::File& file, SampleMa
     {
         if (DecentSamplerFormat::isDecentSamplerXml(*probeXml))
             return DecentSamplerFormat::parseFile(file, outState, outError);
+        if (HiseSampleMapFormat::isHiseSampleMapXml(*probeXml))
+            return HiseSampleMapFormat::parseFile(file, outState, outError);
     }
 
     outState = SampleMapState::loadFromFile(file);
@@ -4127,7 +4201,7 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
     // 2. OWMB .owmap / .samplemap / .sfz / .exs / .sf2 / .adv / .xpm / .multisample / .sbpack / .sbp / SampleMap XML
     juce::Array<juce::File> candidateFiles;
     dir.findChildFiles(candidateFiles, juce::File::findFiles, true,
-                       "*.owmap;*.samplemap;*.sfz;*.exs;*.sf2;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.xml");
+                       "*.owmap;*.samplemap;*.sfz;*.exs;*.sf2;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.sbset;*.xml");
 
     juce::Array<juce::File> sfzPresets;
     juce::Array<juce::File> exsPresets;
@@ -4143,7 +4217,7 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
             sfzPresets.add(cf);
         else if (cf.hasFileExtension("exs"))
             exsPresets.add(cf);
-        else if (cf.hasFileExtension("sf2;adv;adg;xpm;multisample;sbpack;sbp"))
+        else if (cf.hasFileExtension("sf2;adv;adg;xpm;multisample;sbpack;sbp;sbset"))
             otherPresets.add(cf);
 
         if (cf.hasFileExtension("owmap") || cf.hasFileExtension("samplemap") || cf.getFileName().equalsIgnoreCase("SampleMap.xml"))
@@ -4204,7 +4278,7 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
                 attachBundled(sfzPresets);
             else if (chosenFile.hasFileExtension("exs"))
                 attachBundled(exsPresets);
-            else if (chosenFile.hasFileExtension("sf2;adv;adg;xpm;multisample;sbpack;sbp"))
+            else if (chosenFile.hasFileExtension("sf2;adv;adg;xpm;multisample;sbpack;sbp;sbset"))
                 attachBundled(otherPresets);
             outSummary = chosenFile.getFileName() + " (" + juce::String(outState.zones.size()) + " zones)";
             return true;
@@ -4439,7 +4513,7 @@ bool SampleMapComponent::loadSampleMapFile(const juce::File& file)
     juce::String parseErr;
     if (!parseSampleMapFromFile(file, parsedState, parseErr))
     {
-        if (file.hasFileExtension("sfz;sf2;exs;adv;adg;xpm;multisample;sbpack;sbp;dspreset;dslibrary"))
+        if (file.hasFileExtension("sfz;sf2;exs;adv;adg;xpm;multisample;sbpack;sbp;sbset;dspreset;dslibrary"))
         {
             juce::AlertWindow::showMessageBoxAsync(
                 juce::AlertWindow::WarningIcon,

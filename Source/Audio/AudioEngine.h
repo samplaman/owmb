@@ -440,6 +440,7 @@ public:
     bool autoTrimSilence();
     bool invertPhaseSelection(double startRatio, double endRatio);
     bool changeSampleSpeed(double speedMultiplier);
+    bool timeStretchAndPitchShift(double stretchRatio, float semitones);
     bool applyFadesToBuffer(double fadeInMs, int fadeInType, double fadeOutMs, int fadeOutType);
     void rebuildWaveformPeaks();
 

@@ -43,11 +43,11 @@ public:
         currentMessage = msg;
         isErrorState = error;
         alpha = 0.0f;
-        holdTicks = 72; // ~2.4s at 30 Hz
+        holdTicks = 144; // ~2.4s at 60 Hz
         fadingOut = false;
         setVisible(true);
         toFront(false);
-        startTimerHz(30);
+        startTimerHz(60);
         repaint();
     }
 
@@ -63,9 +63,12 @@ public:
 
         float pillW = juce::jlimit(160.0f, 420.0f, textW + 44.0f);
         float pillH = 34.0f;
+        // Subtle ease-out vertical slide (10px rise on enter, gentle drop on exit)
+        const float inv = 1.0f - alpha;
+        const float slideY = (inv * inv) * 10.0f;
         auto pill = juce::Rectangle<float>(
             static_cast<float>(getWidth()) - pillW - 18.0f,
-            static_cast<float>(getHeight()) - pillH - 18.0f,
+            static_cast<float>(getHeight()) - pillH - 18.0f + slideY,
             pillW, pillH);
 
         g.setColour(juce::Colours::black.withAlpha(0.35f * alpha));
@@ -99,7 +102,7 @@ private:
     {
         if (!fadingOut)
         {
-            alpha = std::min(1.0f, alpha + 0.22f);
+            alpha = std::min(1.0f, alpha + 0.12f);
             if (alpha >= 1.0f)
             {
                 if (--holdTicks <= 0)
@@ -108,7 +111,7 @@ private:
         }
         else
         {
-            alpha = std::max(0.0f, alpha - 0.10f);
+            alpha = std::max(0.0f, alpha - 0.07f);
             if (alpha <= 0.0f)
             {
                 stopTimer();

@@ -1,6 +1,16 @@
+#if defined(OWMB_HAS_SIGNALSMITH_DSP)
+#include "signalsmith-dsp/spectral.h"
+#endif
+#if defined(OWMB_HAS_SIGNALSMITH_STRETCH)
+#include "signalsmith-stretch/signalsmith-stretch.h"
+#endif
+
 #include "AudioEngine.h"
 #include <juce_dsp/juce_dsp.h>
 #include <algorithm>
+#include <cmath>
+#include <complex>
+#include <vector>
 
 namespace openwav
 {
@@ -3860,6 +3870,126 @@ bool AudioEngine::silenceSpectralRegion(double startRatio, double endRatio, floa
     return adjustSpectralRegionGain(startRatio, endRatio, minFreqHz, maxFreqHz, -120.0f);
 }
 
+#if defined(OWMB_HAS_SIGNALSMITH_DSP)
+namespace
+{
+// Zero-phase overlap-add STFT frequency-band processor using Signalsmith DSP.
+// insideGain scales bins inside [minFreqHz, maxFreqHz]; outsideGain scales bins outside.
+void applySignalsmithStftBandMask(juce::AudioBuffer<float>& buffer,
+                                  int startSample,
+                                  int numSamples,
+                                  double sampleRate,
+                                  float minFreqHz,
+                                  float maxFreqHz,
+                                  float insideGain,
+                                  float outsideGain)
+{
+    if (numSamples < 64 || sampleRate <= 0.0)
+        return;
+
+    constexpr int fftSize = 2048;
+    constexpr int hopSize = fftSize / 4; // 75% overlap for smooth COLA reconstruction
+    constexpr int numBins = fftSize / 2;
+
+    signalsmith::spectral::WindowedFFT<float> stft;
+    // Periodic Hann window (exact constant overlap-add with 4x overlap)
+    stft.setSize(fftSize, [](double x) {
+        return 0.5f - 0.5f * std::cos(static_cast<float>(2.0 * M_PI * x));
+    }, 0.5f);
+
+    // Precompute smooth bin gain curve with 4-bin cosine feathering at band edges
+    const float loHz = std::max(10.0f, std::min(minFreqHz, maxFreqHz));
+    const float hiHz = std::min(static_cast<float>(sampleRate * 0.495), std::max(minFreqHz, maxFreqHz));
+    constexpr float featherBins = 4.0f;
+    const float loBin = loHz * static_cast<float>(fftSize) / static_cast<float>(sampleRate) - 0.5f;
+    const float hiBin = hiHz * static_cast<float>(fftSize) / static_cast<float>(sampleRate) - 0.5f;
+
+    std::vector<float> binGain(static_cast<size_t>(numBins), outsideGain);
+    for (int b = 0; b < numBins; ++b)
+    {
+        const float bf = static_cast<float>(b);
+        float insideWeight = 0.0f;
+        if (bf >= loBin && bf <= hiBin)
+        {
+            insideWeight = 1.0f;
+        }
+        else if (bf > loBin - featherBins && bf < loBin)
+        {
+            const float t = (bf - (loBin - featherBins)) / featherBins;
+            insideWeight = 0.5f - 0.5f * std::cos(static_cast<float>(M_PI) * t);
+        }
+        else if (bf > hiBin && bf < hiBin + featherBins)
+        {
+            const float t = 1.0f - (bf - hiBin) / featherBins;
+            insideWeight = 0.5f - 0.5f * std::cos(static_cast<float>(M_PI) * t);
+        }
+        binGain[static_cast<size_t>(b)] = outsideGain + (insideGain - outsideGain) * insideWeight;
+    }
+
+    const int pad = fftSize;
+    const int workLen = numSamples + pad * 2;
+    std::vector<float> inWork(static_cast<size_t>(workLen), 0.0f);
+    std::vector<float> outWork(static_cast<size_t>(workLen), 0.0f);
+    std::vector<float> winSum(static_cast<size_t>(workLen), 0.0f);
+    std::vector<float> frameIn(static_cast<size_t>(fftSize), 0.0f);
+    std::vector<float> frameOut(static_cast<size_t>(fftSize), 0.0f);
+    std::vector<std::complex<float>> spectrum(static_cast<size_t>(numBins));
+    const auto& win = stft.window();
+
+    const int xfadeLen = std::min(numSamples / 4, static_cast<int>(sampleRate * 0.004));
+    const int numChannels = buffer.getNumChannels();
+
+    for (int ch = 0; ch < numChannels; ++ch)
+    {
+        std::fill(inWork.begin(), inWork.end(), 0.0f);
+        std::fill(outWork.begin(), outWork.end(), 0.0f);
+        std::fill(winSum.begin(), winSum.end(), 0.0f);
+
+        float* dst = buffer.getWritePointer(ch, startSample);
+        std::copy(dst, dst + numSamples, inWork.begin() + pad);
+
+        for (int pos = 0; pos + fftSize <= workLen; pos += hopSize)
+        {
+            std::copy(inWork.begin() + pos, inWork.begin() + pos + fftSize, frameIn.begin());
+            stft.fft<true, false>(frameIn, spectrum);
+
+            for (int b = 0; b < numBins; ++b)
+                spectrum[static_cast<size_t>(b)] *= binGain[static_cast<size_t>(b)];
+
+            stft.ifft<true, true>(spectrum, frameOut);
+
+            for (int i = 0; i < fftSize; ++i)
+            {
+                const size_t idx = static_cast<size_t>(pos + i);
+                outWork[idx] += frameOut[static_cast<size_t>(i)];
+                const float w = win[static_cast<size_t>(i)];
+                winSum[idx] += w * w;
+            }
+        }
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const size_t idx = static_cast<size_t>(pad + i);
+            const float norm = (winSum[idx] > 1e-6f) ? (1.0f / winSum[idx]) : 1.0f;
+            float processed = outWork[idx] * norm;
+
+            if (xfadeLen > 0)
+            {
+                float mix = 1.0f;
+                if (i < xfadeLen)
+                    mix = static_cast<float>(i) / static_cast<float>(xfadeLen);
+                else if (i >= numSamples - xfadeLen)
+                    mix = static_cast<float>(numSamples - 1 - i) / static_cast<float>(xfadeLen);
+                processed = dst[i] * (1.0f - mix) + processed * mix;
+            }
+
+            dst[i] = processed;
+        }
+    }
+}
+} // anonymous namespace
+#endif
+
 bool AudioEngine::adjustSpectralRegionGain(double startRatio, double endRatio, float minFreqHz, float maxFreqHz, float gaindB)
 {
     const juce::ScopedLock sl(uiDataLock);
@@ -3880,6 +4010,12 @@ bool AudioEngine::adjustSpectralRegionGain(double startRatio, double endRatio, f
 
     double fileSr = currentFileSampleRateAtomic.load(std::memory_order_relaxed);
     if (fileSr <= 0.0) fileSr = 44100.0;
+
+#if defined(OWMB_HAS_SIGNALSMITH_DSP)
+    const float insideGain = (gaindB <= -90.0f) ? 0.0f : juce::Decibels::decibelsToGain(gaindB);
+    applySignalsmithStftBandMask(loadedVoice->buffer, startSample, numSamples, fileSr,
+                                 minFreqHz, maxFreqHz, insideGain, 1.0f);
+#else
     float centerFreq = std::sqrt(std::max(20.0f, minFreqHz) * std::min(static_cast<float>(fileSr * 0.49), maxFreqHz));
     float bandwidth = std::max(20.0f, maxFreqHz - minFreqHz);
     float q = std::max(0.1f, centerFreq / bandwidth);
@@ -3889,13 +4025,9 @@ bool AudioEngine::adjustSpectralRegionGain(double startRatio, double endRatio, f
     {
         juce::dsp::IIR::Coefficients<float>::Ptr coeffs;
         if (gaindB <= -90.0f)
-        {
             coeffs = juce::dsp::IIR::Coefficients<float>::makeNotch(fileSr, centerFreq, q);
-        }
         else
-        {
             coeffs = juce::dsp::IIR::Coefficients<float>::makePeakFilter(fileSr, centerFreq, q, juce::Decibels::decibelsToGain(gaindB));
-        }
 
         juce::dsp::IIR::Filter<float> filter;
         filter.coefficients = coeffs;
@@ -3903,10 +4035,9 @@ bool AudioEngine::adjustSpectralRegionGain(double startRatio, double endRatio, f
 
         float* channelData = loadedVoice->buffer.getWritePointer(ch, startSample);
         for (int i = 0; i < numSamples; ++i)
-        {
             channelData[i] = filter.processSample(channelData[i]);
-        }
     }
+#endif
 
     rebuildWaveformPeaks();
     replaceEditedSampleInMemory();
@@ -3933,6 +4064,11 @@ bool AudioEngine::isolateSpectralRegion(double startRatio, double endRatio, floa
 
     double fileSr = currentFileSampleRateAtomic.load(std::memory_order_relaxed);
     if (fileSr <= 0.0) fileSr = 44100.0;
+
+#if defined(OWMB_HAS_SIGNALSMITH_DSP)
+    applySignalsmithStftBandMask(loadedVoice->buffer, startSample, numSamples, fileSr,
+                                 minFreqHz, maxFreqHz, 1.0f, 0.0f);
+#else
     float centerFreq = std::sqrt(std::max(20.0f, minFreqHz) * std::min(static_cast<float>(fileSr * 0.49), maxFreqHz));
     float bandwidth = std::max(20.0f, maxFreqHz - minFreqHz);
     float q = std::max(0.1f, centerFreq / bandwidth);
@@ -3947,10 +4083,9 @@ bool AudioEngine::isolateSpectralRegion(double startRatio, double endRatio, floa
 
         float* channelData = loadedVoice->buffer.getWritePointer(ch, startSample);
         for (int i = 0; i < numSamples; ++i)
-        {
             channelData[i] = filter.processSample(channelData[i]);
-        }
     }
+#endif
 
     rebuildWaveformPeaks();
     replaceEditedSampleInMemory();
@@ -4109,11 +4244,15 @@ bool AudioEngine::denoiseSpectralRegion(double startRatio, double endRatio, floa
 
     double fileSr = currentFileSampleRateAtomic.load(std::memory_order_relaxed);
     if (fileSr <= 0.0) fileSr = 44100.0;
+    float attenGain = juce::Decibels::decibelsToGain(-std::abs(reductionDb));
+
+#if defined(OWMB_HAS_SIGNALSMITH_DSP)
+    applySignalsmithStftBandMask(loadedVoice->buffer, startSample, numSamples, fileSr,
+                                 minFreqHz, maxFreqHz, attenGain, 1.0f);
+#else
     float centerFreq = std::sqrt(std::max(20.0f, minFreqHz) * std::min(static_cast<float>(fileSr * 0.49), maxFreqHz));
     float bandwidth = std::max(20.0f, maxFreqHz - minFreqHz);
     float q = std::max(0.2f, centerFreq / bandwidth);
-
-    float attenGain = juce::Decibels::decibelsToGain(-std::abs(reductionDb));
 
     int numChannels = loadedVoice->buffer.getNumChannels();
     for (int ch = 0; ch < numChannels; ++ch)
@@ -4127,14 +4266,74 @@ bool AudioEngine::denoiseSpectralRegion(double startRatio, double endRatio, floa
         for (int i = 0; i < numSamples; ++i)
         {
             float bandVal = bpFilter.processSample(channelData[i]);
-            // Suppress noise in this band
             channelData[i] = (channelData[i] - bandVal) + bandVal * attenGain;
         }
     }
+#endif
 
     rebuildWaveformPeaks();
     replaceEditedSampleInMemory();
     return true;
+}
+
+bool AudioEngine::timeStretchAndPitchShift(double stretchRatio, float semitones)
+{
+#if defined(OWMB_HAS_SIGNALSMITH_STRETCH)
+    const juce::ScopedLock sl(uiDataLock);
+    if (loadedVoice == nullptr || loadedVoice->buffer.getNumSamples() < 64)
+        return false;
+
+    const double clampedStretch = juce::jlimit(0.25, 4.0, stretchRatio);
+    const float clampedSemi = juce::jlimit(-24.0f, 24.0f, semitones);
+
+    const int numChannels = loadedVoice->buffer.getNumChannels();
+    const int inSamples = loadedVoice->buffer.getNumSamples();
+    const int outSamples = std::max(64, static_cast<int>(std::llround(static_cast<double>(inSamples) * clampedStretch)));
+
+    double fileSr = currentFileSampleRateAtomic.load(std::memory_order_relaxed);
+    if (fileSr <= 0.0) fileSr = 44100.0;
+
+    signalsmith::stretch::SignalsmithStretch<float> stretch;
+    stretch.presetDefault(numChannels, static_cast<float>(fileSr));
+    stretch.setTransposeSemitones(clampedSemi);
+
+    const int inLat = stretch.inputLatency();
+    const int outLat = stretch.outputLatency();
+    const int paddedInLen = inSamples + inLat + outLat;
+    const int paddedOutLen = outSamples + outLat;
+
+    juce::AudioBuffer<float> paddedIn(numChannels, paddedInLen);
+    paddedIn.clear();
+    for (int ch = 0; ch < numChannels; ++ch)
+        paddedIn.copyFrom(ch, inLat, loadedVoice->buffer, ch, 0, inSamples);
+
+    juce::AudioBuffer<float> paddedOut(numChannels, paddedOutLen);
+    paddedOut.clear();
+
+    std::vector<const float*> inPtrs(static_cast<size_t>(numChannels));
+    std::vector<float*> outPtrs(static_cast<size_t>(numChannels));
+    for (int ch = 0; ch < numChannels; ++ch)
+    {
+        inPtrs[static_cast<size_t>(ch)] = paddedIn.getReadPointer(ch);
+        outPtrs[static_cast<size_t>(ch)] = paddedOut.getWritePointer(ch);
+    }
+
+    stretch.process(inPtrs, paddedInLen, outPtrs, paddedOutLen);
+
+    juce::AudioBuffer<float> finalBuf(numChannels, outSamples);
+    for (int ch = 0; ch < numChannels; ++ch)
+        finalBuf.copyFrom(ch, 0, paddedOut, ch, outLat, outSamples);
+
+    loadedVoice->buffer = std::move(finalBuf);
+    sampleStartRatioAtomic.store(0.0, std::memory_order_relaxed);
+    sampleEndRatioAtomic.store(1.0, std::memory_order_relaxed);
+    rebuildWaveformPeaks();
+    replaceEditedSampleInMemory();
+    return true;
+#else
+    juce::ignoreUnused(stretchRatio, semitones);
+    return false;
+#endif
 }
 
 bool AudioEngine::widenSpectralRegion(double startRatio, double endRatio, float minFreqHz, float maxFreqHz, float widthFactor)

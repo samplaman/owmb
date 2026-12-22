@@ -61,6 +61,7 @@ public:
     void addFolderRequested() override;
     void rescanRequested() override;
     void settingsRequested() override;
+    void panicRequested() override;
     void viewModeChanged(ViewMode mode) override;
     void searchBarUpPressed() override;
     void searchBarDownPressed() override;

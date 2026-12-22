@@ -172,6 +172,8 @@ public:
     void exportAbletonAdvPreset();
     void exportMpcXpmPreset();
     void exportBitwigMultisamplePreset();
+    void exportSoundboxPack();
+    void exportHiseSampleMap();
     void loadSampleMapFromFile();
     void loadSampleMapFromUrlDialog();
     void downloadAndImportInstrument(const juce::String& urlOrRepo);

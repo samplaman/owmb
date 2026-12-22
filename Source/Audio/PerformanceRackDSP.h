@@ -402,6 +402,7 @@ class RackPitchShifter : public RackEffectBase
 {
 public:
     RackPitchShifter();
+    ~RackPitchShifter() override;
     void prepare(double sampleRate, int maxBlockSize) override;
     void reset() override;
     void process(juce::AudioBuffer<float>& buffer) override;
@@ -421,12 +422,17 @@ private:
     std::atomic<float> semitones { 0.0f };
     std::atomic<float> fineTuneCents { 0.0f };
     std::atomic<float> mix { 0.5f };
+    std::atomic<float> tonality { 0.5f };
+
+    struct StretchImpl;
+    std::unique_ptr<StretchImpl> stretchImpl;
 
     std::vector<float> delayBufferL, delayBufferR;
     size_t writePos { 0 };
     double readHead1 { 0.0 }, readHead2 { 0.0 };
     float grainSizeSamples { 2048.0f };
     juce::AudioBuffer<float> dryCopy;
+    juce::AudioBuffer<float> wetBuf;
 };
 
 // ─────────────────────────────────────────────────────────────────────────────

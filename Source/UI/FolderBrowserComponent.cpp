@@ -414,24 +414,11 @@ void FolderBrowserComponent::paint(juce::Graphics& g)
     if (rootFolders.empty())
     {
         auto emptyArea = getLocalBounds().withTrimmedTop(TopToolbarHeight + ColumnHeaderHeight);
-        auto card = emptyArea.withSizeKeepingCentre(std::min(440, emptyArea.getWidth() - 40), 150).toFloat();
-
-        g.setColour(OpenWavLookAndFeel::bgCard);
-        g.fillRoundedRectangle(card, 8.0f);
-        g.setColour(OpenWavLookAndFeel::borderColour);
-        g.drawRoundedRectangle(card, 8.0f, 1.0f);
-
-        g.setColour(OpenWavLookAndFeel::textPrimary);
-        g.setFont(juce::Font(juce::FontOptions(15.0f).withStyle("Bold")));
-        g.drawText("No Scanned Folders Yet",
-                   card.removeFromTop(48.0f).withTrimmedTop(14.0f).toNearestInt(),
-                   juce::Justification::centred, true);
-
-        g.setColour(OpenWavLookAndFeel::textSecondary);
-        g.setFont(juce::Font(juce::FontOptions(12.5f)));
-        g.drawText("Add a sample folder to browse your scanned folders and subfolders here.",
-                   card.removeFromTop(34.0f).reduced(20.0f, 0.0f).toNearestInt(),
-                   juce::Justification::centred, true);
+        OpenWavLookAndFeel::drawEmptyState(
+            g, emptyArea,
+            "No Scanned Folders Yet",
+            "Add a sample folder to browse your scanned folders and subfolders here.",
+            {}, 36);
     }
 }
 
@@ -469,8 +456,8 @@ void FolderBrowserComponent::resized()
     {
         listBox.setVisible(false);
         emptyStateAddButton.setVisible(true);
-        auto card = area.withSizeKeepingCentre(std::min(440, area.getWidth() - 40), 150);
-        emptyStateAddButton.setBounds(card.getCentreX() - 18, card.getBottom() - 46, 36, 30);
+        auto card = area.withSizeKeepingCentre(std::min(420, std::max(240, area.getWidth() - 40)), 148 + 36);
+        emptyStateAddButton.setBounds(card.getCentreX() - 18, card.getBottom() - 44, 36, 30);
     }
     else
     {

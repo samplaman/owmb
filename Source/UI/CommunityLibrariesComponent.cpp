@@ -540,16 +540,17 @@ public:
         }
     }
 
+    void setCompactListMode(bool compact) { isCompactList = compact; }
+
     void layoutForWidth(int availableWidth)
     {
         const int pad = 14;
-        const int gap = 12;
-        const int cardH = 282;
+        const int gap = 10;
         const int w = std::max(280, availableWidth);
         const int usableW = std::max(220, w - pad * 2);
 
-        int cols = std::max(1, (usableW + gap) / (260 + gap));
-        cols = std::min(cols, 4);
+        const int cols = isCompactList ? 1 : std::min(4, std::max(1, (usableW + gap) / (260 + gap)));
+        const int cardH = isCompactList ? 156 : 282;
         const int cardW = (usableW - gap * (cols - 1)) / cols;
 
         for (size_t i = 0; i < cards.size(); ++i)
@@ -569,6 +570,7 @@ public:
 private:
     CommunityLibrariesComponent& owner;
     std::vector<std::unique_ptr<LibraryCardComponent>> cards;
+    bool isCompactList { false };
 };
 
 // =============================================================================
@@ -1029,6 +1031,7 @@ CommunityLibrariesComponent::CommunityLibrariesComponent(TagDatabaseManager& db,
     sortBox.addItem("Most Liked", 3);
     sortBox.addItem("Title (A-Z)", 4);
     sortBox.addItem("Smallest First", 5);
+    sortBox.addItem("Largest First", 6);
     sortBox.setSelectedId(1, juce::dontSendNotification);
     sortBox.setTooltip("Sort community libraries");
     sortBox.onChange = [this] { applyFiltersAndSort(); };
@@ -1037,6 +1040,30 @@ CommunityLibrariesComponent::CommunityLibrariesComponent(TagDatabaseManager& db,
     installedOnlyToggle.setTooltip("Show only libraries already downloaded locally");
     installedOnlyToggle.onClick = [this] { applyFiltersAndSort(); };
     addAndMakeVisible(installedOnlyToggle);
+
+    viewModeButton.setComponentID("textOnlyMenuBtn");
+    viewModeButton.setTooltip("Switch between Grid and Compact List layout");
+    viewModeButton.onClick = [this] {
+        compactListMode = !compactListMode;
+        viewModeButton.setButtonText(compactListMode ? "Grid View" : "List View");
+        if (cardsContainer != nullptr)
+        {
+            cardsContainer->setCompactListMode(compactListMode);
+            cardsContainer->layoutForWidth(std::max(260, cardsViewport.getMaximumVisibleWidth()));
+        }
+        repaint();
+    };
+    addAndMakeVisible(viewModeButton);
+
+    clearFiltersButton.setComponentID("textOnlyMenuBtn");
+    clearFiltersButton.setTooltip("Reset search, category, format, and Installed filter");
+    clearFiltersButton.onClick = [this] { clearAllFilters(); };
+    addChildComponent(clearFiltersButton);
+
+    moreMenuButton.setComponentID("textOnlyMenuBtn");
+    moreMenuButton.setTooltip("More community library actions");
+    moreMenuButton.onClick = [this] { showMoreMenu(); };
+    addAndMakeVisible(moreMenuButton);
 
     // Viewport & Card Grid
     cardsContainer = std::make_unique<CardGridContainer>(*this);
@@ -1166,6 +1193,8 @@ void CommunityLibrariesComponent::resized()
 
     // Row 1: Title, owmbaudio.com link, status, right actions
     auto row1 = topBar.removeFromTop(30);
+    moreMenuButton.setBounds(row1.removeFromRight(62).reduced(0, 1));
+    row1.removeFromRight(6);
     submitPackButton.setBounds(row1.removeFromRight(102).reduced(0, 1));
     row1.removeFromRight(6);
     openFolderButton.setBounds(row1.removeFromRight(72).reduced(0, 1));
@@ -1180,13 +1209,26 @@ void CommunityLibrariesComponent::resized()
 
     topBar.removeFromTop(8);
 
-    // Row 2: Search + Filters + Sort
+    // Row 2: Search + Filters + View Mode + Sort
     auto row2 = topBar.removeFromTop(30);
+    viewModeButton.setBounds(row2.removeFromRight(76));
+    row2.removeFromRight(6);
     sortBox.setBounds(row2.removeFromRight(132));
     row2.removeFromRight(8);
 
-    installedOnlyToggle.setBounds(row2.removeFromRight(86));
-    row2.removeFromRight(8);
+    installedOnlyToggle.setBounds(row2.removeFromRight(82));
+    row2.removeFromRight(6);
+
+    const bool hasActiveFilter = searchEditor.getText().trim().isNotEmpty()
+                              || categoryFilterBox.getSelectedId() > 1
+                              || formatFilterBox.getSelectedId() > 1
+                              || installedOnlyToggle.getToggleState();
+    clearFiltersButton.setVisible(hasActiveFilter);
+    if (hasActiveFilter && row2.getWidth() > 440)
+    {
+        clearFiltersButton.setBounds(row2.removeFromRight(90));
+        row2.removeFromRight(6);
+    }
 
     if (row2.getWidth() > 360)
     {
@@ -1645,6 +1687,10 @@ void CommunityLibrariesComponent::applyFiltersAndSort()
             const int64_t sb = b->fileSize > 0 ? b->fileSize : std::numeric_limits<int64_t>::max();
             if (sa != sb) return sa < sb;
         }
+        else if (sortId == 6) // Largest First
+        {
+            if (a->fileSize != b->fileSize) return a->fileSize > b->fileSize;
+        }
         else // Newest First (ISO date descending)
         {
             if (a->createdAt != b->createdAt) return a->createdAt > b->createdAt;
@@ -1658,7 +1704,116 @@ void CommunityLibrariesComponent::applyFiltersAndSort()
         displayedSlugs.push_back(item->slug);
 
     rebuildCards();
+    updateStatusSummary();
+    resized();
     repaint();
+}
+
+void CommunityLibrariesComponent::updateStatusSummary()
+{
+    if (isFetchingCatalog.load() && allLibraries.empty())
+    {
+        statusPillLabel.setText("Connecting...", juce::dontSendNotification);
+        return;
+    }
+
+    int installedCount = 0;
+    int64_t localBytes = 0;
+    for (const auto& item : allLibraries)
+    {
+        if (item.isInstalled)
+        {
+            ++installedCount;
+            localBytes += item.fileSize;
+        }
+    }
+
+    juce::String summary;
+    if (showingCachedCatalog)
+        summary << "Offline cache | ";
+
+    summary << juce::String(static_cast<int>(displayedSlugs.size()))
+            << " / "
+            << juce::String(static_cast<int>(allLibraries.size()))
+            << " packs | "
+            << juce::String(installedCount)
+            << " installed";
+
+    if (localBytes > 0)
+        summary << " (" << formatBytes(localBytes) << ")";
+
+    statusPillLabel.setText(summary, juce::dontSendNotification);
+}
+
+void CommunityLibrariesComponent::clearAllFilters()
+{
+    searchEditor.clear();
+    clearSearchButton.setVisible(false);
+    categoryFilterBox.setSelectedId(1, juce::dontSendNotification);
+    formatFilterBox.setSelectedId(1, juce::dontSendNotification);
+    installedOnlyToggle.setToggleState(false, juce::dontSendNotification);
+    applyFiltersAndSort();
+}
+
+void CommunityLibrariesComponent::scanAllInstalledLibraries()
+{
+    int count = 0;
+    for (const auto& item : allLibraries)
+    {
+        if (item.isInstalled && item.localDir.isDirectory())
+        {
+            dbManager.addScanFolder(item.localDir.getFullPathName());
+            if (onLibraryFolderAdded)
+                onLibraryFolderAdded(item.localDir);
+            ++count;
+        }
+    }
+
+    if (count > 0)
+    {
+        libraryScanner.startScan(dbManager.getScanFolders());
+        ToastOverlay::show("Scanning " + juce::String(count) + " installed community " + (count == 1 ? "pack" : "packs"));
+    }
+    else
+    {
+        ToastOverlay::show("No installed community packs found yet", true);
+    }
+}
+
+void CommunityLibrariesComponent::showMoreMenu()
+{
+    const bool hasFilter = searchEditor.getText().trim().isNotEmpty()
+                        || categoryFilterBox.getSelectedId() > 1
+                        || formatFilterBox.getSelectedId() > 1
+                        || installedOnlyToggle.getToggleState();
+
+    juce::PopupMenu menu;
+    menu.addItem(1, "Refresh Catalog");
+    menu.addItem(2, "Scan All Installed into Library");
+    menu.addItem(3, "Clear Active Filters", hasFilter);
+    menu.addSeparator();
+    menu.addItem(4, "Open Community Folder");
+    menu.addItem(5, "Submit Pack on owmbaudio.com...");
+
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&moreMenuButton),
+        [this](int result)
+        {
+            switch (result)
+            {
+                case 1: fetchCatalog(true); break;
+                case 2: scanAllInstalledLibraries(); break;
+                case 3: clearAllFilters(); break;
+                case 4:
+                {
+                    auto root = getCommunityLibrariesRootDir();
+                    root.createDirectory();
+                    root.revealToUser();
+                    break;
+                }
+                case 5: juce::URL(kCommunityUploadUrl).launchInDefaultBrowser(); break;
+                default: break;
+            }
+        });
 }
 
 void CommunityLibrariesComponent::rebuildCards()

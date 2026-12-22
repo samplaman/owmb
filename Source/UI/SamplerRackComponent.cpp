@@ -1159,7 +1159,7 @@ bool SamplerRackComponent::createSlotFromFile(const juce::File& file)
     if (!file.existsAsFile() || static_cast<int>(rackState.slots.size()) >= AudioEngine::MaxSamplerRackSlots)
         return false;
 
-    if (file.hasFileExtension("owmap;samplemap;xml;dspreset;dslibrary;sfz;sf2;exs;adv;adg;xpm;multisample;sbpack;sbp;zip"))
+    if (file.hasFileExtension("owmap;samplemap;xml;dspreset;dslibrary;sfz;sf2;exs;adv;adg;xpm;multisample;sbpack;sbp;sbset;zip"))
     {
         SampleMapState parsed;
         juce::String err;
@@ -1239,7 +1239,7 @@ void SamplerRackComponent::promptLoadMultipleMapFiles()
     auto chooser = std::make_shared<juce::FileChooser>(
         "Load Instruments into Sampler Rack",
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
-        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.xml;*.zip;*.wav;*.flac;*.aiff;*.mp3");
+        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.sbset;*.xml;*.zip;*.wav;*.flac;*.aiff;*.mp3");
 
     juce::Component::SafePointer<SamplerRackComponent> safeThis(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode
@@ -1260,7 +1260,7 @@ void SamplerRackComponent::loadMapFileIntoSlot(int index)
     auto chooser = std::make_shared<juce::FileChooser>(
         "Load Instrument Preset into Slot #" + juce::String(index + 1),
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
-        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.xml;*.zip;*.wav;*.flac;*.aiff;*.mp3");
+        "*.owmap;*.samplemap;*.dspreset;*.dslibrary;*.sfz;*.sf2;*.exs;*.adv;*.adg;*.xpm;*.multisample;*.sbpack;*.sbp;*.sbset;*.xml;*.zip;*.wav;*.flac;*.aiff;*.mp3");
 
     juce::Component::SafePointer<SamplerRackComponent> safeThis(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -1271,7 +1271,7 @@ void SamplerRackComponent::loadMapFileIntoSlot(int index)
             return;
 
         auto& sl = safeThis->rackState.slots[static_cast<size_t>(index)];
-        if (file.hasFileExtension("owmap;samplemap;dspreset;dslibrary;sfz;sf2;exs;adv;adg;xpm;multisample;sbpack;sbp;xml;zip"))
+        if (file.hasFileExtension("owmap;samplemap;dspreset;dslibrary;sfz;sf2;exs;adv;adg;xpm;multisample;sbpack;sbp;sbset;xml;zip"))
         {
             SampleMapState parsed;
             juce::String err;
@@ -1583,7 +1583,7 @@ bool SamplerRackComponent::isInterestedInFileDrag(const juce::StringArray& files
     for (const auto& f : files)
     {
         juce::File file(f);
-        if (file.hasFileExtension("owmap;samplemap;dspreset;dslibrary;sfz;sf2;exs;adv;adg;xpm;multisample;sbpack;sbp;xml;zip;wav;mp3;flac;aif;aiff;aifc;ogg;m4a;caf;aac"))
+        if (file.hasFileExtension("owmap;samplemap;dspreset;dslibrary;sfz;sf2;exs;adv;adg;xpm;multisample;sbpack;sbp;sbset;xml;zip;wav;mp3;flac;aif;aiff;aifc;ogg;m4a;caf;aac"))
             return true;
     }
     return false;
@@ -1713,34 +1713,11 @@ void SamplerRackComponent::RackBayComponent::resized()
 
 void SamplerRackComponent::drawEmptyRackPlaceholder(juce::Graphics& g, const juce::Rectangle<int>& area)
 {
-    auto center = area.toFloat();
-    const float boxW = juce::jmin(560.0f, center.getWidth());
-    const float boxH = 205.0f;
-    auto box = juce::Rectangle<float>(center.getCentreX() - boxW * 0.5f,
-                                      center.getCentreY() - boxH * 0.5f,
-                                      boxW, boxH);
-
-    g.setColour(juce::Colour(45, 50, 60));
-    float dashPattern[] = { 6.0f, 4.0f };
-    g.drawDashedLine(juce::Line<float>(box.getTopLeft(), box.getTopRight()), dashPattern, 2, 1.5f);
-    g.drawDashedLine(juce::Line<float>(box.getTopRight(), box.getBottomRight()), dashPattern, 2, 1.5f);
-    g.drawDashedLine(juce::Line<float>(box.getBottomRight(), box.getBottomLeft()), dashPattern, 2, 1.5f);
-    g.drawDashedLine(juce::Line<float>(box.getBottomLeft(), box.getTopLeft()), dashPattern, 2, 1.5f);
-
-    g.setColour(juce::Colours::white);
-    g.setFont(OpenWavLookAndFeel::getTitleFont(16.0f));
-    g.drawText("Sampler Rack is Empty", box.removeFromTop(66), juce::Justification::centred);
-
-    g.setColour(OpenWavLookAndFeel::textSecondary);
-    g.setFont(OpenWavLookAndFeel::getBodyFont(12.5f, false));
-    g.drawFittedText("Click '+ Add Sampler', drop .owmap / .sfz / .sf2 / .exs / .adv / .xpm / .multisample / .zip instruments here, or click 'Fold to Rack' inside the Sample Map Editor.",
-                     box.removeFromTop(46).reduced(24.0f, 0.0f).toNearestInt(),
-                     juce::Justification::centred, 2);
-
-    g.setColour(OpenWavLookAndFeel::accentCyan.withAlpha(0.85f));
-    g.setFont(OpenWavLookAndFeel::getBodyFont(12.0f, false));
-    g.drawText("Each loaded instrument can be folded into the rack and routed by MIDI Channel (1-16) to its own DAW stereo output (Out 1-16).",
-               box.removeFromTop(34), juce::Justification::centred);
+    OpenWavLookAndFeel::drawEmptyState(
+        g, area,
+        "Sampler Rack is Empty",
+        "Click '+ Add Sampler', drop .owmap / .sfz / .sf2 / .exs / .sbpack / .xml / .zip instruments here, or click 'Fold to Rack'.",
+        "Route each instrument by MIDI Channel (1-16) to its own stereo output (Out 1-16).");
 }
 
 } // namespace openwav

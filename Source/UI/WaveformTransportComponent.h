@@ -167,6 +167,8 @@ private:
     juce::TextButton lorisResynthButton { "Resynth" };
     juce::TextButton syncButton { "SYNC" };
     BpmControlComponent bpmControl;
+    juce::TextButton bpmSyncStretchButton { "BPM Sync" };
+    bool bpmSyncStretchActive { false };
 
     std::vector<double> sliceRatios;
 

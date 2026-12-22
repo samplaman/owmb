@@ -108,7 +108,9 @@ public:
     static void groupButtons(const std::vector<juce::Button*>& buttons, bool vertical = false);
     static void drawButtonGroup(juce::Graphics& g, const std::vector<juce::Component*>& buttons);
     static void drawEmptyState(juce::Graphics& g, juce::Rectangle<int> bounds,
-                               const juce::String& title, const juce::String& subtitle);
+                               const juce::String& title, const juce::String& subtitle,
+                               const juce::String& hint = {},
+                               int extraBottomPadding = 0);
     static void drawDropOverlay(juce::Graphics& g, juce::Rectangle<int> bounds,
                                 const juce::String& label);
     juce::Typeface::Ptr getTypefaceForFont(const juce::Font& font) override;

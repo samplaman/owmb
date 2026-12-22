@@ -820,6 +820,16 @@ void OpenWavAudioProcessor::clearAllHeldMidiState()
     allNotesOffSfizz();
 }
 
+void OpenWavAudioProcessor::panicAll()
+{
+    clearAllHeldMidiState();
+    audioEngine.stopAllVoices();
+    audioEngine.getKeyboardState().allNotesOff(0);
+    audioEngine.setPitchBend(0.0f);
+    pitchWheelSfizzAll(8192);
+    audioEngine.getPerformanceRack().reset();
+}
+
 MultiOutMixerState OpenWavAudioProcessor::getMixerState() const
 {
     const juce::ScopedLock sl(stateLock);

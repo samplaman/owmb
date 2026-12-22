@@ -107,6 +107,15 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(signalsmith_dsp)
 
+# Signalsmith Stretch header-only C++ library (MIT)
+FetchContent_Declare(
+    signalsmith_stretch
+    GIT_REPOSITORY https://github.com/Signalsmith-Audio/signalsmith-stretch.git
+    GIT_TAG        main
+    GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(signalsmith_stretch)
+
 # sfizz full SFZ 1.0/2.0/ARIA engine (BSD-2-Clause)
 set(SFIZZ_SHARED     OFF CACHE BOOL "Build sfizz as static library" FORCE)
 set(SFIZZ_STATIC_DEPENDENCIES ON CACHE BOOL "Static link sfizz dependencies" FORCE)
@@ -212,6 +221,8 @@ target_sources(OpenWav PRIVATE
     Source/Models/BitwigMultisampleFormat.cpp
     Source/Models/SoundboxFormat.h
     Source/Models/SoundboxFormat.cpp
+    Source/Models/HiseSampleMapFormat.h
+    Source/Models/HiseSampleMapFormat.cpp
     Source/Database/TagDatabaseManager.h
     Source/Database/TagDatabaseManager.cpp
     Source/Scanner/LibraryScanner.h
@@ -351,6 +362,17 @@ if (signalsmith_dsp_SOURCE_DIR)
          FILES_MATCHING PATTERN "*.h")
     target_include_directories(OpenWav PRIVATE "${OWMB_SIGNALSMITH_INCLUDE_ROOT}")
     target_compile_definitions(OpenWav PRIVATE OWMB_HAS_SIGNALSMITH_DSP=1)
+endif()
+if (signalsmith_stretch_SOURCE_DIR)
+    set(OWMB_SIGNALSMITH_INCLUDE_ROOT "${CMAKE_CURRENT_BINARY_DIR}/owmb_deps")
+    file(COPY "${signalsmith_stretch_SOURCE_DIR}/"
+         DESTINATION "${OWMB_SIGNALSMITH_INCLUDE_ROOT}/signalsmith-stretch"
+         FILES_MATCHING PATTERN "*.h")
+    target_include_directories(OpenWav PRIVATE "${OWMB_SIGNALSMITH_INCLUDE_ROOT}")
+    if (TARGET signalsmith-stretch)
+        target_link_libraries(OpenWav PRIVATE signalsmith-stretch)
+    endif()
+    target_compile_definitions(OpenWav PRIVATE OWMB_HAS_SIGNALSMITH_STRETCH=1)
 endif()
 if (TARGET sfizz::sfizz)
     target_link_libraries(OpenWav PRIVATE sfizz::sfizz)

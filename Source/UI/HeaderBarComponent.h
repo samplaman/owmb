@@ -38,6 +38,7 @@ public:
     virtual void addFolderRequested() = 0;
     virtual void rescanRequested() = 0;
     virtual void settingsRequested() = 0;
+    virtual void panicRequested() {}
     virtual void viewModeChanged(ViewMode mode) = 0;
     virtual void searchBarUpPressed() {}
     virtual void searchBarDownPressed() {}
@@ -87,6 +88,7 @@ private:
     juce::Label titleLabel { {}, "OWMB" };
     juce::TextEditor searchEditor;
     juce::TextButton clearSearchButton { "X" };
+    juce::TextButton panicButton { "Panic" };
     juce::TextButton addFolderButton { "+ Add Folder" };
     juce::TextButton rescanButton { "Rescan" };
     juce::TextButton settingsButton { "Settings" };

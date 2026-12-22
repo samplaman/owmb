@@ -4647,10 +4647,34 @@ void EditComponent::showMoreDspMenu()
     menu.addItem(6, "2x Speed (Octave Up)", hasAudioToEdit());
     menu.addItem(7, "0.5x Speed (Octave Down)", hasAudioToEdit());
     menu.addItem(8, "Deverb / Transient Clean", hasAudioToEdit());
+#if defined(OWMB_HAS_SIGNALSMITH_STRETCH)
+    menu.addSeparator();
+    menu.addItem(10, "Pitch Shift +2 st (Keep Length)", hasAudioToEdit());
+    menu.addItem(11, "Pitch Shift -2 st (Keep Length)", hasAudioToEdit());
+    menu.addItem(12, "Pitch Shift +7 st (5th)", hasAudioToEdit());
+    menu.addItem(13, "Pitch Shift +12 st (Octave Up)", hasAudioToEdit());
+    menu.addItem(14, "Pitch Shift -12 st (Octave Down)", hasAudioToEdit());
+    menu.addSeparator();
+    menu.addItem(15, "Time Stretch 0.75x (Faster, Keep Pitch)", hasAudioToEdit());
+    menu.addItem(16, "Time Stretch 1.25x (Slower, Keep Pitch)", hasAudioToEdit());
+    menu.addItem(17, "Time Stretch 2.0x (Half Speed, Keep Pitch)", hasAudioToEdit());
+#endif
 
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&moreDspButton),
         [this](int result)
         {
+            auto applyStretch = [this](double stretch, float semi) {
+                pushUndoState();
+                if (audioEngine.timeStretchAndPitchShift(stretch, semi))
+                {
+                    totalDurationSecs = audioEngine.getTotalLengthSeconds();
+                    spectrogramGenerated = false;
+                    if (isSpectralView) generateSpectrogram();
+                    updateSelectionStats();
+                    repaint();
+                    restartPlaybackFromStart();
+                }
+            };
             switch (result)
             {
                 case 1: hpFilterButton.triggerClick(); break;
@@ -4661,6 +4685,14 @@ void EditComponent::showMoreDspMenu()
                 case 6: speed2xButton.triggerClick(); break;
                 case 7: speedHalfButton.triggerClick(); break;
                 case 8: deverbButton.triggerClick(); break;
+                case 10: applyStretch(1.0, 2.0f); break;
+                case 11: applyStretch(1.0, -2.0f); break;
+                case 12: applyStretch(1.0, 7.0f); break;
+                case 13: applyStretch(1.0, 12.0f); break;
+                case 14: applyStretch(1.0, -12.0f); break;
+                case 15: applyStretch(0.75, 0.0f); break;
+                case 16: applyStretch(1.25, 0.0f); break;
+                case 17: applyStretch(2.0, 0.0f); break;
                 default: break;
             }
         });
