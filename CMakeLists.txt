@@ -270,6 +270,8 @@ target_sources(OpenWav PRIVATE
     Source/UI/AboutDialog.cpp
     Source/UI/ConvertDialog.h
     Source/UI/ConvertDialog.cpp
+    Source/UI/MergeSamplesDialog.h
+    Source/UI/MergeSamplesDialog.cpp
     Source/UI/SimilarityGraphPopup.h
     Source/UI/SimilarityGraphPopup.cpp
     Source/UI/AnalysisComponent.h

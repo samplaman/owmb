@@ -6617,6 +6617,148 @@ void SampleMapComponent::syncFromRackSlotState(const SampleMapState& state)
     instrumentView.syncSamplerKnobDisplays(globalAttackMs, globalDecayMs, globalSustainLevel, globalReleaseMs);
 }
 
+void SampleMapComponent::generateLorisRoundRobinGroups(int additionalTakes, bool onlyZonesWithoutRR, float maxDetuneCents)
+{
+    if (zones.empty())
+    {
+        ToastOverlay::show("Add samples to the map before generating Round-Robin groups", true);
+        return;
+    }
+
+    // Group zones by (keyLow, keyHigh, velLow, velHigh, isReleaseTrigger) so we process
+    // once per unique sample cell and never exponentially multiply existing RR takes.
+    struct CellKey
+    {
+        int keyLow, keyHigh, velLow, velHigh;
+        bool isRel;
+        bool operator<(const CellKey& o) const
+        {
+            return std::tie(keyLow, keyHigh, velLow, velHigh, isRel)
+                 < std::tie(o.keyLow, o.keyHigh, o.velLow, o.velHigh, o.isRel);
+        }
+    };
+
+    struct CellInfo
+    {
+        int count { 0 };
+        int maxRr { 1 };
+        int baseZoneIdx { -1 };
+    };
+
+    std::map<CellKey, CellInfo> cells;
+    for (int i = 0; i < static_cast<int>(zones.size()); ++i)
+    {
+        const auto& z = zones[static_cast<size_t>(i)];
+        if (z.filePath.isEmpty() || !juce::File(z.filePath).existsAsFile())
+            continue;
+
+        CellKey key { z.keyLow, z.keyHigh, z.velLow, z.velHigh, z.isReleaseTrigger };
+        auto& info = cells[key];
+        info.count++;
+        info.maxRr = std::max(info.maxRr, std::max(1, z.roundRobinIndex));
+        if (info.baseZoneIdx < 0 || z.roundRobinIndex == 1)
+            info.baseZoneIdx = i;
+    }
+
+    struct WorkItem
+    {
+        RoundRobinSourceZone src;
+        int startRr { 2 };
+    };
+    std::vector<WorkItem> work;
+    for (const auto& kv : cells)
+    {
+        const auto& info = kv.second;
+        if (info.baseZoneIdx < 0)
+            continue;
+        if (onlyZonesWithoutRR && info.count > 1)
+            continue;
+
+        const auto& z = zones[static_cast<size_t>(info.baseZoneIdx)];
+        RoundRobinSourceZone src;
+        src.sourceFile = juce::File(z.filePath);
+        src.sampleName = z.sampleName;
+        src.rootNote = z.rootNote;
+        src.keyLow = z.keyLow;
+        src.keyHigh = z.keyHigh;
+        src.velLow = z.velLow;
+        src.velHigh = z.velHigh;
+        src.existingRoundRobinIndex = std::max(1, z.roundRobinIndex);
+        src.isReleaseTrigger = z.isReleaseTrigger;
+        src.isLooping = z.isLooping;
+        src.loopMarkersSet = z.loopMarkersSet;
+        src.loopInRatio = z.loopInRatio;
+        src.loopOutRatio = z.loopOutRatio;
+        src.loopCrossfadeMs = z.loopCrossfadeMs;
+
+        work.push_back({ std::move(src), std::max(2, info.maxRr + 1) });
+    }
+
+    if (work.empty())
+    {
+        ToastOverlay::show(onlyZonesWithoutRR
+                               ? "All zones already have Round-Robin groups"
+                               : "No valid audio zones found to process",
+                           true);
+        return;
+    }
+
+    const int numSources = static_cast<int>(work.size());
+    const int numTakes = std::clamp(additionalTakes, 1, 6);
+    ToastOverlay::show("Loris: generating " + juce::String(numTakes)
+                       + " RR take(s) for " + juce::String(numSources) + " sample(s)...");
+
+    juce::File outDir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                            .getChildFile("OpenWav")
+                            .getChildFile("LorisBanks")
+                            .getChildFile("RR_" + juce::String(juce::Time::currentTimeMillis()));
+    outDir.createDirectory();
+
+    juce::Component::SafePointer<SampleMapComponent> safeThis(this);
+    std::thread([safeThis, work = std::move(work), numTakes, outDir, maxDetuneCents]() mutable {
+        std::vector<ResynthesizedZone> allGenerated;
+        int failedCount = 0;
+        juce::String lastError;
+
+        for (const auto& item : work)
+        {
+            std::vector<ResynthesizedZone> zoneTakes;
+            juce::String err;
+            if (LorisResynthesizer::generateRoundRobinTakesForZone(
+                    item.src, numTakes, item.startRr, outDir, zoneTakes, err, maxDetuneCents))
+            {
+                for (auto& g : zoneTakes)
+                    allGenerated.push_back(std::move(g));
+            }
+            else
+            {
+                ++failedCount;
+                lastError = err;
+            }
+        }
+
+        juce::MessageManager::callAsync([safeThis,
+                                         allGenerated = std::move(allGenerated),
+                                         failedCount,
+                                         lastError]() {
+            if (safeThis == nullptr)
+                return;
+            if (!allGenerated.empty())
+            {
+                safeThis->applyResynthesizedZones(allGenerated);
+                juce::String msg = "Loris added " + juce::String(allGenerated.size()) + " Round-Robin zone(s)";
+                if (failedCount > 0)
+                    msg += " (" + juce::String(failedCount) + " skipped)";
+                ToastOverlay::show(msg);
+            }
+            else
+            {
+                ToastOverlay::show("Loris RR generation failed: " + lastError, true);
+            }
+        });
+    }).detach();
+}
+
 void SampleMapComponent::openLorisResynthesisDialog()
 {
     juce::File sourceFile;
@@ -6764,7 +6906,7 @@ void SampleMapComponent::applyResynthesizedZones(const std::vector<Resynthesized
             z.roundRobinIndex = std::max(1, gz.roundRobinIndex);
             z.isReleaseTrigger = gz.isReleaseTrigger;
             z.outputBus = instrumentOutputBus;
-            z.fineTuneCents = 0.0f;
+            z.fineTuneCents = juce::jlimit(-100.0f, 100.0f, gz.fineTuneCents);
             z.gainDb = gz.isReleaseTrigger ? -6.0f : 0.0f;
             z.attackMs = globalAttackMs;
             z.decayMs = globalDecayMs;
@@ -7003,8 +7145,26 @@ void SampleMapComponent::showSamplesMenu()
 {
     juce::PopupMenu menu;
     const bool hasSelection = (selectedZoneIndex >= 0 && selectedZoneIndex < static_cast<int>(zones.size()));
+    const bool hasZones = !zones.empty();
     menu.addItem(1, TRANS("Add Sample(s) to Map..."));
     menu.addItem(2, TRANS("Loris Resynthesis..."));
+
+    juce::PopupMenu rrSub;
+    rrSub.addItem(10, TRANS("+1 RR Take per Sample (All Zones)"), hasZones);
+    rrSub.addItem(11, TRANS("+2 RR Takes per Sample (All Zones)"), hasZones);
+    rrSub.addItem(12, TRANS("+3 RR Takes per Sample (All Zones)"), hasZones);
+    rrSub.addSeparator();
+    rrSub.addItem(13, TRANS("+1 RR Take (Only Zones Without RR)"), hasZones);
+    rrSub.addItem(14, TRANS("+2 RR Takes (Only Zones Without RR)"), hasZones);
+    rrSub.addSeparator();
+    rrSub.addSectionHeader(TRANS("Pitch Detune (± cents)"));
+    rrSub.addItem(20, TRANS("Off (0 cents)"), true, lorisRrDetuneCents < 0.5f);
+    rrSub.addItem(21, TRANS("Subtle (±2 cents)"), true, std::abs(lorisRrDetuneCents - 2.0f) < 0.5f);
+    rrSub.addItem(22, TRANS("Natural (±4 cents)"), true, std::abs(lorisRrDetuneCents - 4.0f) < 0.5f);
+    rrSub.addItem(23, TRANS("Organic (±8 cents)"), true, std::abs(lorisRrDetuneCents - 8.0f) < 0.5f);
+    rrSub.addItem(24, TRANS("Wide (±15 cents)"), true, std::abs(lorisRrDetuneCents - 15.0f) < 0.5f);
+    menu.addSubMenu(TRANS("Generate RR Groups (Loris, per sample)"), rrSub, hasZones);
+
     menu.addSeparator();
     menu.addItem(3, TRANS("Delete Selected Zone"), hasSelection);
 
@@ -7016,6 +7176,16 @@ void SampleMapComponent::showSamplesMenu()
                 case 1: addSampleButton.triggerClick(); break;
                 case 2: lorisResynthButton.triggerClick(); break;
                 case 3: deleteSelectedButton.triggerClick(); break;
+                case 10: generateLorisRoundRobinGroups(1, false, lorisRrDetuneCents); break;
+                case 11: generateLorisRoundRobinGroups(2, false, lorisRrDetuneCents); break;
+                case 12: generateLorisRoundRobinGroups(3, false, lorisRrDetuneCents); break;
+                case 13: generateLorisRoundRobinGroups(1, true, lorisRrDetuneCents); break;
+                case 14: generateLorisRoundRobinGroups(2, true, lorisRrDetuneCents); break;
+                case 20: lorisRrDetuneCents = 0.0f; break;
+                case 21: lorisRrDetuneCents = 2.0f; break;
+                case 22: lorisRrDetuneCents = 4.0f; break;
+                case 23: lorisRrDetuneCents = 8.0f; break;
+                case 24: lorisRrDetuneCents = 15.0f; break;
                 default: break;
             }
         });
@@ -7029,6 +7199,22 @@ void SampleMapComponent::showAutoMapMenu()
     menu.addItem(2, TRANS("Auto Map Chromatically"), hasZones);
     menu.addItem(3, TRANS("Auto Map Velocity Layers"), hasZones);
     menu.addItem(4, TRANS("Auto Map Round Robin Groups"), hasZones);
+    menu.addSeparator();
+    juce::PopupMenu rrSub;
+    rrSub.addItem(10, TRANS("+1 RR Take per Sample (All Zones)"), hasZones);
+    rrSub.addItem(11, TRANS("+2 RR Takes per Sample (All Zones)"), hasZones);
+    rrSub.addItem(12, TRANS("+3 RR Takes per Sample (All Zones)"), hasZones);
+    rrSub.addSeparator();
+    rrSub.addItem(13, TRANS("+1 RR Take (Only Zones Without RR)"), hasZones);
+    rrSub.addItem(14, TRANS("+2 RR Takes (Only Zones Without RR)"), hasZones);
+    rrSub.addSeparator();
+    rrSub.addSectionHeader(TRANS("Pitch Detune (± cents)"));
+    rrSub.addItem(20, TRANS("Off (0 cents)"), true, lorisRrDetuneCents < 0.5f);
+    rrSub.addItem(21, TRANS("Subtle (±2 cents)"), true, std::abs(lorisRrDetuneCents - 2.0f) < 0.5f);
+    rrSub.addItem(22, TRANS("Natural (±4 cents)"), true, std::abs(lorisRrDetuneCents - 4.0f) < 0.5f);
+    rrSub.addItem(23, TRANS("Organic (±8 cents)"), true, std::abs(lorisRrDetuneCents - 8.0f) < 0.5f);
+    rrSub.addItem(24, TRANS("Wide (±15 cents)"), true, std::abs(lorisRrDetuneCents - 15.0f) < 0.5f);
+    menu.addSubMenu(TRANS("Generate RR Groups (Loris, per sample)"), rrSub, hasZones);
 
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&autoMapMenuBtn),
         [this](int result)
@@ -7039,6 +7225,16 @@ void SampleMapComponent::showAutoMapMenu()
                 case 2: autoMapChromaticButton.triggerClick(); break;
                 case 3: autoMapVelButton.triggerClick(); break;
                 case 4: autoMapRRButton.triggerClick(); break;
+                case 10: generateLorisRoundRobinGroups(1, false, lorisRrDetuneCents); break;
+                case 11: generateLorisRoundRobinGroups(2, false, lorisRrDetuneCents); break;
+                case 12: generateLorisRoundRobinGroups(3, false, lorisRrDetuneCents); break;
+                case 13: generateLorisRoundRobinGroups(1, true, lorisRrDetuneCents); break;
+                case 14: generateLorisRoundRobinGroups(2, true, lorisRrDetuneCents); break;
+                case 20: lorisRrDetuneCents = 0.0f; break;
+                case 21: lorisRrDetuneCents = 2.0f; break;
+                case 22: lorisRrDetuneCents = 4.0f; break;
+                case 23: lorisRrDetuneCents = 8.0f; break;
+                case 24: lorisRrDetuneCents = 15.0f; break;
                 default: break;
             }
         });

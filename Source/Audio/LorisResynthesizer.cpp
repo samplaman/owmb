@@ -881,4 +881,226 @@ void LorisResynthesizer::runProcessing(
     }
 }
 
+bool LorisResynthesizer::generateRoundRobinTakesForZone(const RoundRobinSourceZone& src,
+                                                        int additionalTakes,
+                                                        int startingRrIndex,
+                                                        const juce::File& outputDirectory,
+                                                        std::vector<ResynthesizedZone>& outZones,
+                                                        juce::String& outError,
+                                                        float maxDetuneCents)
+{
+    try
+    {
+        if (!src.sourceFile.existsAsFile())
+        {
+            outError = "Source audio file not found: " + src.sourceFile.getFileName();
+            return false;
+        }
+        if (additionalTakes <= 0)
+        {
+            outError = "Number of Round-Robin takes must be at least 1.";
+            return false;
+        }
+
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(src.sourceFile));
+        if (!reader || reader->lengthInSamples <= 0)
+        {
+            outError = "Could not decode audio file: " + src.sourceFile.getFileName();
+            return false;
+        }
+
+        const double sr = (reader->sampleRate > 0.0) ? reader->sampleRate : 44100.0;
+        const int srcChannels = std::clamp(static_cast<int>(reader->numChannels), 1, 2);
+        const int numSamples = static_cast<int>(std::min<int64_t>(reader->lengthInSamples, 48000LL * 120LL));
+
+        juce::AudioBuffer<float> srcBuffer(srcChannels, numSamples);
+        srcBuffer.clear();
+        if (!reader->read(&srcBuffer, 0, numSamples, 0, true, srcChannels > 1))
+        {
+            outError = "Failed reading audio samples from: " + src.sourceFile.getFileName();
+            return false;
+        }
+
+        const int rootNote = std::clamp(src.rootNote, 0, 127);
+        const double fundamentalHz = 440.0 * std::pow(2.0, (rootNote - 69) / 12.0);
+        const double resolutionHz = std::clamp(fundamentalHz * 0.8, 25.0, 350.0);
+        const double windowWidthHz = resolutionHz * 2.0;
+        const double freqDriftHz = resolutionHz * 0.5;
+
+        // Analyze each channel once, then synthesize each RR variation from the partials
+        std::vector<Loris::PartialList> chPartials(static_cast<size_t>(srcChannels));
+        std::vector<SpectralFormantProfile> chProfiles(static_cast<size_t>(srcChannels));
+        for (int ch = 0; ch < srcChannels; ++ch)
+        {
+            std::vector<double> inAudio(static_cast<size_t>(numSamples));
+            const float* rd = srcBuffer.getReadPointer(ch);
+            for (int i = 0; i < numSamples; ++i)
+                inAudio[static_cast<size_t>(i)] = static_cast<double>(rd[i]);
+
+            Loris::Analyzer analyzer(resolutionHz, windowWidthHz);
+            analyzer.setFreqDrift(freqDriftHz);
+            chPartials[static_cast<size_t>(ch)] = analyzer.analyze(inAudio, sr);
+            chProfiles[static_cast<size_t>(ch)] = SpectralFormantProfile::buildFromPartials(chPartials[static_cast<size_t>(ch)]);
+        }
+
+        juce::File outDir = outputDirectory;
+        if (outDir == juce::File())
+        {
+            outDir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                         .getChildFile("OpenWav")
+                         .getChildFile("LorisBanks")
+                         .getChildFile("RR_" + juce::String(juce::Time::currentTimeMillis()));
+        }
+        outDir.createDirectory();
+
+        LorisResynthesisConfig cfg;
+        cfg.sampleRate = sr;
+        cfg.rootNote = rootNote;
+        cfg.preserveFormants = true;
+        cfg.preserveAttackTransient = true;
+        cfg.noisinessScale = 1.0f;
+        cfg.timeStretchRatio = 1.0f;
+        cfg.stereoSpread = 0.0f;
+        cfg.gainDb = 0.0f;
+
+        const int startRr = std::max(2, startingRrIndex);
+        const int totalRr = std::max(2, startRr + additionalTakes - 1);
+        const juce::String baseStem = juce::File::createLegalFileName(
+            src.sampleName.isNotEmpty()
+                ? juce::File(src.sampleName).getFileNameWithoutExtension()
+                : src.sourceFile.getFileNameWithoutExtension());
+
+        for (int take = 0; take < additionalTakes; ++take)
+        {
+            const int rrIdx = startRr + take;
+            std::vector<std::vector<double>> rendered(static_cast<size_t>(srcChannels));
+            size_t maxLen = 0;
+
+            for (int ch = 0; ch < srcChannels; ++ch)
+            {
+                auto sculpted = sculptNotePartials(
+                    chPartials[static_cast<size_t>(ch)],
+                    chProfiles[static_cast<size_t>(ch)],
+                    cfg, fundamentalHz, /*pitchRatio=*/1.0, /*semitones=*/0.0,
+                    /*velIdx=*/0, /*numVel=*/1,
+                    rrIdx, totalRr, ch, /*stereoFromMono=*/false);
+
+                std::vector<double> audio;
+                Loris::Synthesizer synth(sr, audio);
+                synth.synthesize(sculpted.begin(), sculpted.end());
+                maxLen = std::max(maxLen, audio.size());
+                rendered[static_cast<size_t>(ch)] = std::move(audio);
+            }
+
+            if (maxLen == 0)
+                continue;
+
+            juce::AudioBuffer<float> outBuf(srcChannels, static_cast<int>(maxLen));
+            outBuf.clear();
+            float peak = 0.0f;
+            for (int ch = 0; ch < srcChannels; ++ch)
+            {
+                float* wr = outBuf.getWritePointer(ch);
+                const auto& vec = rendered[static_cast<size_t>(ch)];
+                for (size_t s = 0; s < vec.size(); ++s)
+                {
+                    const float v = static_cast<float>(vec[s]);
+                    wr[s] = v;
+                    peak = std::max(peak, std::abs(v));
+                }
+            }
+            if (peak > 0.99f)
+                outBuf.applyGain(0.99f / peak);
+
+            const juce::String fileName = baseStem + "_LorisRR" + juce::String(rrIdx) + ".wav";
+            const juce::File noteFile = outDir.getChildFile(fileName);
+            noteFile.deleteFile();
+
+            juce::StringPairArray wavMeta;
+            wavMeta.set("MidiUnityNote", juce::String(rootNote));
+            if (src.isLooping && src.loopMarkersSet && maxLen > 32)
+            {
+                const int64_t ls = std::clamp<int64_t>(
+                    static_cast<int64_t>(std::llround(src.loopInRatio * static_cast<double>(maxLen))),
+                    0, static_cast<int64_t>(maxLen) - 2);
+                const int64_t le = std::clamp<int64_t>(
+                    static_cast<int64_t>(std::llround(src.loopOutRatio * static_cast<double>(maxLen))) - 1,
+                    ls + 1, static_cast<int64_t>(maxLen) - 1);
+                wavMeta.set("NumSampleLoops", "1");
+                wavMeta.set("Loop0Identifier", "0");
+                wavMeta.set("Loop0Type", "0");
+                wavMeta.set("Loop0Start", juce::String(ls));
+                wavMeta.set("Loop0End", juce::String(le));
+            }
+
+            std::unique_ptr<juce::FileOutputStream> outStream(noteFile.createOutputStream());
+            if (!outStream)
+                continue;
+
+            juce::WavAudioFormat wavFormat;
+            std::unique_ptr<juce::AudioFormatWriter> writer(
+                wavFormat.createWriterFor(outStream.get(), sr,
+                                          static_cast<unsigned int>(srcChannels),
+                                          24, wavMeta, 0));
+            if (!writer)
+                continue;
+
+            outStream.release();
+            writer->writeFromAudioSampleBuffer(outBuf, 0, outBuf.getNumSamples());
+            writer.reset();
+
+            ResynthesizedZone z;
+            z.audioFile = noteFile;
+            z.sampleName = fileName;
+            z.rootNote = rootNote;
+            z.keyLow = src.keyLow;
+            z.keyHigh = src.keyHigh;
+            z.velLow = src.velLow;
+            z.velHigh = src.velHigh;
+            z.roundRobinIndex = rrIdx;
+            z.isReleaseTrigger = src.isReleaseTrigger;
+            z.mapPlacementMode = 1; // Always append/layer — never replace existing map zones
+            z.sampleRate = sr;
+            z.numChannels = srcChannels;
+            z.numSamples = static_cast<int>(maxLen);
+            z.isLooping = src.isLooping;
+            z.loopMarkersSet = src.loopMarkersSet;
+            z.loopInRatio = src.loopInRatio;
+            z.loopOutRatio = src.loopOutRatio;
+            z.loopCrossfadeMs = src.loopCrossfadeMs;
+
+            if (maxDetuneCents > 0.01f)
+            {
+                const float limit = std::clamp(maxDetuneCents, 0.0f, 50.0f);
+                // Deterministic pseudo-random spread seeded per zone & RR index, alternating sign
+                uint32_t seed = static_cast<uint32_t>(baseStem.hashCode())
+                              ^ (static_cast<uint32_t>(rootNote) * 2654435761u)
+                              ^ (static_cast<uint32_t>(rrIdx) * 40503u);
+                seed ^= seed >> 13;
+                seed *= 0x5bd1e995u;
+                seed ^= seed >> 15;
+                const float mag = 0.35f + 0.65f * (static_cast<float>(seed & 0xFFFFu) / 65535.0f);
+                const float sign = ((take % 2) == 0) ? 1.0f : -1.0f;
+                z.fineTuneCents = std::round(sign * mag * limit * 10.0f) * 0.1f;
+            }
+
+            outZones.push_back(std::move(z));
+        }
+
+        if (outZones.empty())
+        {
+            outError = "Loris RR generation produced no output for: " + src.sourceFile.getFileName();
+            return false;
+        }
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        outError = e.what();
+        return false;
+    }
+}
+
 } // namespace openwav

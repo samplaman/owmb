@@ -214,6 +214,8 @@ public:
     void exportSampleMapToZip();
     void exportZonesAsMidiPattern();
     void openLorisResynthesisDialog();
+    void generateLorisRoundRobinGroups(int additionalTakes, bool onlyZonesWithoutRR, float maxDetuneCents = 0.0f);
+    float lorisRrDetuneCents { 4.0f };
     void openLorisResynthesisForSample(const juce::File& file);
     void applyResynthesizedZones(const std::vector<ResynthesizedZone>& generatedZones);
 

@@ -1,4 +1,5 @@
 #include "EditComponent.h"
+#include "MergeSamplesDialog.h"
 #include "OpenWavLookAndFeel.h"
 #include "ShortcutManager.h"
 #include "ToastOverlay.h"
@@ -4532,6 +4533,8 @@ void EditComponent::showProcessMenu()
     menu.addSeparator();
     menu.addItem(6, TRANS("Auto-Trim Silence"), hasAudio);
     menu.addItem(7, TRANS("Bake Fades into Audio"), hasAudio);
+    menu.addSeparator();
+    menu.addItem(8, TRANS("Merge / Sum Two Samples..."));
 
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&processMenuButton),
         [this](int result)
@@ -4545,6 +4548,20 @@ void EditComponent::showProcessMenu()
                 case 5: gainCutButton.triggerClick(); break;
                 case 6: autoTrimButton.triggerClick(); break;
                 case 7: bakeFadesButton.triggerClick(); break;
+                case 8:
+                {
+                    juce::Component::SafePointer<EditComponent> safeThis(this);
+                    MergeSamplesDialog::showDialog(
+                        this,
+                        audioEngine,
+                        audioEngine.getCurrentFile(),
+                        {},
+                        [safeThis](const juce::File& mergedFile) {
+                            if (safeThis != nullptr && mergedFile.existsAsFile())
+                                safeThis->audioEngine.loadFile(mergedFile, false);
+                        });
+                    break;
+                }
                 default: break;
             }
         });

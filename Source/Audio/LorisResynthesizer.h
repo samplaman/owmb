@@ -38,6 +38,26 @@ struct ResynthesizedZone
     double loopInRatio { 0.0 };
     double loopOutRatio { 1.0 };
     double loopCrossfadeMs { 0.0 };
+    float fineTuneCents { 0.0f };
+};
+
+struct RoundRobinSourceZone
+{
+    juce::File sourceFile;
+    juce::String sampleName;
+    int rootNote { 60 };
+    int keyLow { 48 };
+    int keyHigh { 72 };
+    int velLow { 0 };
+    int velHigh { 127 };
+    int existingRoundRobinIndex { 1 };
+    bool isReleaseTrigger { false };
+    bool isLooping { false };
+    bool loopMarkersSet { false };
+    double loopInRatio { 0.0 };
+    double loopOutRatio { 1.0 };
+    double loopCrossfadeMs { 0.0 };
+    float fineTuneCents { 0.0f };
 };
 
 struct LorisResynthesisConfig
@@ -99,6 +119,19 @@ public:
                                         juce::AudioBuffer<float>& outBuffer,
                                         double& outSampleRate,
                                         juce::String& outError);
+
+    // Synthesize `additionalTakes` new organic partial-varied Round-Robin WAVs directly
+    // from one sample zone at its original pitch (no cross-note pitch shifting),
+    // preserving key/velocity ranges, loop points, and metadata.
+    // Assigns roundRobinIndex starting at `startingRrIndex` (e.g. maxExistingRR + 1).
+    // If maxDetuneCents > 0, assigns a subtle alternating/varied ±cents offset to each take's fineTuneCents.
+    static bool generateRoundRobinTakesForZone(const RoundRobinSourceZone& src,
+                                               int additionalTakes,
+                                               int startingRrIndex,
+                                               const juce::File& outputDirectory,
+                                               std::vector<ResynthesizedZone>& outZones,
+                                               juce::String& outError,
+                                               float maxDetuneCents = 0.0f);
 
     void cancel();
     bool isRunning() const { return processing.load(std::memory_order_relaxed); }
