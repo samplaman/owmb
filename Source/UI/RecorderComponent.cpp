@@ -159,6 +159,8 @@ public:
         refreshVisualState();
     }
 
+    bool needsPlayStateRefresh(bool currentlyPlaying) const { return wasPlaying != currentlyPlaying; }
+
     void refreshVisualState()
     {
         const bool isArmed = (owner.armedLaneIndex == laneIndex);
@@ -178,6 +180,12 @@ public:
         muteBtn.setColour(juce::TextButton::textColourOffId,
                           data.muted ? juce::Colours::white : OpenWavLookAndFeel::textSecondary);
 
+        const bool isLanePlaying = owner.audioEngine.isLanePreviewPlaying(laneIndex);
+        wasPlaying = isLanePlaying;
+        playBtn.setButtonText(isLanePlaying ? "Stop" : "Play");
+        playBtn.setColour(juce::TextButton::buttonColourId,
+                          isLanePlaying ? OpenWavLookAndFeel::accentCyan.withAlpha(0.32f)
+                                        : OpenWavLookAndFeel::bgCard);
         playBtn.setEnabled(hasAudio);
         mapBtn.setEnabled(hasAudio);
         editLaneBtn.setEnabled(hasAudio);
@@ -284,6 +292,15 @@ public:
             g.setFont(juce::Font(juce::FontOptions(8.5f).withStyle("Bold")));
             g.drawText("S", sx - 1.0f, waveArea.getY(), 13.0f, 13.0f, juce::Justification::centred, false);
             g.drawText("E", ex - 12.0f, waveArea.getY(), 13.0f, 13.0f, juce::Justification::centred, false);
+
+            // Independent per-lane playhead while this lane is playing
+            if (owner.audioEngine.isLanePreviewPlaying(laneIndex))
+            {
+                const double posR = owner.audioEngine.getLanePreviewPositionRatio(laneIndex);
+                const float px = waveArea.getX() + static_cast<float>(posR) * waveArea.getWidth();
+                g.setColour(juce::Colours::white.withAlpha(0.92f));
+                g.drawLine(px, waveArea.getY(), px, waveArea.getBottom(), 1.8f);
+            }
 
             // Duration badge + optional "Edited" badge
             const double durSec = static_cast<double>(data.buffer.getNumSamples()) / std::max(1.0, data.sampleRate);
@@ -440,6 +457,7 @@ private:
     juce::Label rrLbl { {}, "RR" };
     juce::ComboBox rrBox;
 
+    bool wasPlaying { false };
     juce::Rectangle<float> waveArea;
     int trimDrag { 0 }; // 0=none, 1=start, 2=end
 };
@@ -666,6 +684,7 @@ RecorderComponent::RecorderComponent(AudioEngine& engine, TagDatabaseManager& db
 RecorderComponent::~RecorderComponent()
 {
     stopTimer();
+    audioEngine.stopAllLanePreviews();
     audioEngine.setInputListeningEnabled(false);
     if (audioEngine.isRecording())
         audioEngine.stopRecording();
@@ -1222,6 +1241,14 @@ void RecorderComponent::timerCallback()
             repaint(columnHeaderBounds.toNearestInt().expanded(2));
     }
 
+    // Refresh lanes that are playing OR just finished playing so Play/Stop resets cleanly
+    for (int i = 0; i < laneRows.size(); ++i)
+    {
+        const bool playing = audioEngine.isLanePreviewPlaying(i);
+        if (playing || laneRows[i]->needsPlayStateRefresh(playing))
+            laneRows[i]->refreshVisualState();
+    }
+
     updateLiveTuner();
     repaint(meterBounds.toNearestInt().expanded(2));
 }
@@ -1363,6 +1390,7 @@ void RecorderComponent::deleteLane(int laneIndex)
     if (laneIndex < 0 || laneIndex >= static_cast<int>(lanes.size()))
         return;
 
+    audioEngine.stopAllLanePreviews();
     lanes.erase(lanes.begin() + laneIndex);
     if (lanes.empty())
     {
@@ -1458,35 +1486,23 @@ void RecorderComponent::playLane(int laneIndex)
 {
     if (laneIndex < 0 || laneIndex >= static_cast<int>(lanes.size()))
         return;
-    const auto& lane = *lanes[static_cast<size_t>(laneIndex)];
-    if (lane.buffer.getNumSamples() <= 0)
-        return;
 
-    const int total = lane.buffer.getNumSamples();
-    const int s0 = juce::jlimit(0, total - 1, static_cast<int>(lane.trimStartRatio * total));
-    const int s1 = juce::jlimit(s0 + 16, total, static_cast<int>(lane.trimEndRatio * total));
-    const int len = s1 - s0;
+    // Toggle this lane's own independent transport without touching other lanes or the main transport
+    if (audioEngine.isLanePreviewPlaying(laneIndex))
+    {
+        audioEngine.stopLanePreview(laneIndex);
+    }
+    else
+    {
+        const auto& lane = *lanes[static_cast<size_t>(laneIndex)];
+        if (lane.buffer.getNumSamples() <= 1)
+            return;
+        audioEngine.playLanePreview(laneIndex, lane.buffer, lane.sampleRate,
+                                    lane.trimStartRatio, lane.trimEndRatio);
+    }
 
-    juce::AudioBuffer<float> slice(lane.buffer.getNumChannels(), len);
-    for (int ch = 0; ch < lane.buffer.getNumChannels(); ++ch)
-        slice.copyFrom(ch, 0, lane.buffer, ch, s0, len);
-
-    if (lastPreviewTempFile.existsAsFile())
-        lastPreviewTempFile.deleteFile();
-    lastPreviewTempFile = juce::File::getSpecialLocation(juce::File::tempDirectory)
-                              .getChildFile("owmb_lane_preview_" + juce::String(++previewTempCounter) + ".wav");
-
-    std::unique_ptr<juce::FileOutputStream> fos(lastPreviewTempFile.createOutputStream());
-    if (!fos) return;
-    juce::WavAudioFormat wavFormat;
-    std::unique_ptr<juce::AudioFormatWriter> writer(
-        wavFormat.createWriterFor(fos.get(), lane.sampleRate, static_cast<unsigned int>(slice.getNumChannels()), 24, {}, 0));
-    if (!writer) return;
-    fos.release();
-    writer->writeFromAudioSampleBuffer(slice, 0, slice.getNumSamples());
-    writer.reset();
-
-    audioEngine.loadFile(lastPreviewTempFile, true);
+    if (laneIndex < laneRows.size())
+        laneRows[laneIndex]->refreshVisualState();
 }
 
 void RecorderComponent::detectLanePitch(int laneIndex)
@@ -1793,28 +1809,21 @@ void RecorderComponent::duplicateLane(int laneIndex)
 void RecorderComponent::syncEditedLanesFromEngine()
 {
     const juce::File currentFile = audioEngine.getCurrentFile();
+    if (!currentFile.existsAsFile())
+        return;
+
     int targetLaneIdx = -1;
-
-    // 1. Prefer lane whose exported file matches the currently loaded Editor file
-    if (currentFile.existsAsFile())
+    // ONLY sync if the engine's file strictly matches a lane that was explicitly sent to the Editor.
+    // Never fall back to an arbitrary lane when previewing samples from 3D Cloud, List, or Recall Pads.
+    for (size_t i = 0; i < lanes.size(); ++i)
     {
-        for (size_t i = 0; i < lanes.size(); ++i)
+        if (lanes[i]->hasBeenSentToEditor &&
+            lanes[i]->lastExportedFile.existsAsFile() &&
+            lanes[i]->lastExportedFile == currentFile)
         {
-            if (lanes[i]->lastExportedFile.existsAsFile() &&
-                lanes[i]->lastExportedFile == currentFile)
-            {
-                targetLaneIdx = static_cast<int>(i);
-                break;
-            }
+            targetLaneIdx = static_cast<int>(i);
+            break;
         }
-    }
-
-    // 2. Fallback to the last lane explicitly sent to the Editor if still matching
-    if (targetLaneIdx < 0 && lastSentToEditorLaneIndex >= 0 &&
-        lastSentToEditorLaneIndex < static_cast<int>(lanes.size()) &&
-        lanes[static_cast<size_t>(lastSentToEditorLaneIndex)]->hasBeenSentToEditor)
-    {
-        targetLaneIdx = lastSentToEditorLaneIndex;
     }
 
     if (targetLaneIdx < 0)
@@ -1896,6 +1905,7 @@ void RecorderComponent::notifyFileEditedInEditor(const juce::File& editedFile)
     lane.buffer = std::move(buf);
     lane.sampleRate = (reader->sampleRate > 0.0) ? reader->sampleRate : lane.sampleRate;
     lane.lastExportedFile = editedFile;
+    lane.hasBeenSentToEditor = false;
     lane.trimStartRatio = 0.0;
     lane.trimEndRatio = 1.0;
     lane.editedInEditor = true;

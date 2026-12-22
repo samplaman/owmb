@@ -65,8 +65,11 @@ public:
     void loadSliceForEditing(int sliceIndex, double startRatio, double endRatio);
     void saveChangesAndUpdateSlice();
     bool hasAudioToEdit() const;
-    void setEditorTargetFile(const juce::String& filePath);
+    void deleteSelectedRegion();
+    void setEditorTargetFile(const juce::String& filePath, bool fromRecorder = false);
+    void clearEditorTarget();
     juce::String getEditorTargetFile() const { return explicitlySentEditorFilePath; }
+    std::function<void(const juce::File&)> onSendBackToRecorder;
 
 private:
     int activeEditingSliceIndex { -1 };
@@ -127,7 +130,10 @@ private:
     void selectAllRegion();
     void deselectAllRegion();
     void cropToSelection();
-    void deleteSelectedRegion();
+    juce::File exportSelectionToRecallClip();
+    bool isEngineHoldingEditorTarget() const;
+    void refreshEditorCachedWaveform();
+    void rebuildEditorCachedPeaksFromBuffer();
     void resetSelection();
     void silenceSelectedRegion();
     void reverseSelectedRegion();
@@ -186,6 +192,27 @@ private:
     juce::TextButton spectralToolsMenuButton { "Spectral Tools" };
     juce::TextButton moreDspButton { "More DSP" };
     juce::TextButton deleteRegionButton { "Delete Selection" };
+    juce::TextButton sendBackToRecorderButton { "Send to Recorder" };
+    bool cameFromRecorder { false };
+
+    class DragSelectionHandle : public juce::Component,
+                                public juce::SettableTooltipClient
+    {
+    public:
+        explicit DragSelectionHandle(EditComponent& ownerRef);
+        void paint(juce::Graphics& g) override;
+        void mouseEnter(const juce::MouseEvent&) override;
+        void mouseExit(const juce::MouseEvent&) override;
+        void mouseDown(const juce::MouseEvent& e) override;
+        void mouseDrag(const juce::MouseEvent& e) override;
+        void mouseUp(const juce::MouseEvent& e) override;
+    private:
+        EditComponent& owner;
+        bool hovered { false };
+        juce::Point<float> dragStart;
+        bool dragStarted { false };
+    };
+    DragSelectionHandle dragSelectionHandle { *this };
     juce::TextButton previewLoopSeamButton { "Loop Seam" };
     juce::TextButton revertOriginalButton { "Revert" };
 
@@ -209,6 +236,12 @@ private:
     juce::Label sampleNameLabel;
     juce::String lastLoadedFilePath;
     juce::String explicitlySentEditorFilePath;
+    WaveformPeaks editorCachedPeaks;
+    juce::AudioBuffer<float> editorCachedBuffer;
+    double editorCachedSampleRate { 44100.0 };
+    double editorCachedStartRatio { 0.0 };
+    double editorCachedEndRatio { 1.0 };
+    bool editorLoopEnabled { false };
 
     // Fade controls
     juce::Slider fadeInSlider;

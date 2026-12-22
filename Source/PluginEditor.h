@@ -16,6 +16,7 @@
 #include "UI/LibrariesComponent.h"
 #include "UI/CommunityLibrariesComponent.h"
 #include "UI/WaveformTransportComponent.h"
+#include "UI/RecallPadsComponent.h"
 #include "UI/RecorderComponent.h"
 #include "UI/ScanProgressDialog.h"
 #include "UI/AboutDialog.h"
@@ -212,6 +213,7 @@ private:
     CommunityLibrariesComponent communityLibrariesComponent;
     RecorderComponent recorderComponent;
     WaveformTransportComponent waveformTransport;
+    RecallPadsComponent recallPads;
     MasterKeyboardBar masterKeyboardBar;
     ScanProgressDialog scanProgressDialog;
     AboutDialog aboutDialog;

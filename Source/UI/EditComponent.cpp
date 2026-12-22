@@ -30,30 +30,48 @@ EditComponent::EditComponent(AudioEngine& engine)
     // ── Transport buttons ──────────────────────────────
     playPauseButton.setTooltip("Play / Pause (Space)");
     playPauseButton.onClick = [this] {
-        if (audioEngine.isPlaying()) audioEngine.pause();
-        else                         audioEngine.play();
+        if (!hasAudioToEdit())
+            return;
+        if (audioEngine.isEditorPreviewPlaying())
+        {
+            audioEngine.stopEditorPreview();
+            playPauseButton.setButtonText("Play");
+        }
+        else
+        {
+            if (isEngineHoldingEditorTarget() && editorCachedBuffer.getNumSamples() == 0)
+                refreshEditorCachedWaveform();
+            if (editorCachedBuffer.getNumSamples() > 0)
+            {
+                const double p0 = (editorLoopEnabled && loopMarkersSet) ? loopInRatio : 0.0;
+                const double p1 = (editorLoopEnabled && loopMarkersSet) ? loopOutRatio : 1.0;
+                audioEngine.playEditorPreview(editorCachedBuffer, editorCachedSampleRate, p0, p1, editorLoopEnabled);
+                playPauseButton.setButtonText("Pause");
+            }
+        }
+        repaint();
     };
     addAndMakeVisible(playPauseButton);
 
-    stopButton.setTooltip("Stop Playback");
-    stopButton.onClick = [this] { audioEngine.stop(); };
+    stopButton.setTooltip("Stop Editor Playback");
+    stopButton.onClick = [this] {
+        audioEngine.stopEditorPreview();
+        playPauseButton.setButtonText("Play");
+        currentPositionSecs = (editorLoopEnabled && loopMarkersSet) ? (loopInRatio * totalDurationSecs) : 0.0;
+        repaint();
+    };
     addAndMakeVisible(stopButton);
 
-    loopToggleButton.setTooltip("Loop Playback (L)");
+    loopToggleButton.setTooltip("Loop Editor Playback (L)");
     loopToggleButton.setClickingTogglesState(true);
-    loopToggleButton.setToggleState(audioEngine.isLooping(), juce::dontSendNotification);
+    loopToggleButton.setToggleState(false, juce::dontSendNotification);
     loopToggleButton.onClick = [this] {
-        bool looping = loopToggleButton.getToggleState();
-        audioEngine.setLooping(looping);
-        if (looping && !loopMarkersSet)
-        {
-            loopInRatio = audioEngine.getSampleStartRatio();
-            loopOutRatio = audioEngine.getSampleEndRatio();
-            loopMarkersSet = true;
-        }
-        audioEngine.setLoopPoints(loopInRatio, loopOutRatio);
-        audioEngine.setLoopMarkersSet(loopMarkersSet);
-        audioEngine.setLoopCrossfadeMs(crossfadeMs);
+        editorLoopEnabled = loopToggleButton.getToggleState();
+        audioEngine.setEditorPreviewLooping(editorLoopEnabled);
+        if (editorLoopEnabled && loopMarkersSet)
+            audioEngine.setEditorPreviewRange(loopInRatio, loopOutRatio);
+        else
+            audioEngine.setEditorPreviewRange(0.0, 1.0);
         repaint();
     };
     addAndMakeVisible(loopToggleButton);
@@ -292,8 +310,8 @@ EditComponent::EditComponent(AudioEngine& engine)
     loopToSelectionButton.setComponentID("editIconBtn");
     loopToSelectionButton.setTooltip("Set Loop Points to Current Selection & Enable Loop");
     loopToSelectionButton.onClick = [this] {
-        double startR = audioEngine.getSampleStartRatio();
-        double endR = audioEngine.getSampleEndRatio();
+        double startR = isEngineHoldingEditorTarget() ? audioEngine.getSampleStartRatio() : editorCachedStartRatio;
+        double endR = isEngineHoldingEditorTarget() ? audioEngine.getSampleEndRatio() : editorCachedEndRatio;
         if (endR - startR < 0.002)
         {
             startR = 0.0;
@@ -302,9 +320,9 @@ EditComponent::EditComponent(AudioEngine& engine)
         loopInRatio = startR;
         loopOutRatio = endR;
         loopMarkersSet = true;
-        audioEngine.setLoopPoints(loopInRatio, loopOutRatio);
-        audioEngine.setLoopMarkersSet(true);
-        audioEngine.setLooping(true);
+        editorLoopEnabled = true;
+        audioEngine.setEditorPreviewRange(loopInRatio, loopOutRatio);
+        audioEngine.setEditorPreviewLooping(true);
         loopToggleButton.setToggleState(true, juce::dontSendNotification);
         repaint();
     };
@@ -315,8 +333,8 @@ EditComponent::EditComponent(AudioEngine& engine)
     snapLoopZeroButton.onClick = [this] {
         if (!loopMarkersSet)
         {
-            loopInRatio = audioEngine.getSampleStartRatio();
-            loopOutRatio = audioEngine.getSampleEndRatio();
+            loopInRatio = isEngineHoldingEditorTarget() ? audioEngine.getSampleStartRatio() : editorCachedStartRatio;
+            loopOutRatio = isEngineHoldingEditorTarget() ? audioEngine.getSampleEndRatio() : editorCachedEndRatio;
             loopMarkersSet = true;
         }
         double zIn = findNearestZeroCrossing(loopInRatio);
@@ -325,8 +343,8 @@ EditComponent::EditComponent(AudioEngine& engine)
         {
             loopInRatio = zIn;
             loopOutRatio = zOut;
-            audioEngine.setLoopPoints(loopInRatio, loopOutRatio);
-            audioEngine.setLoopMarkersSet(loopMarkersSet);
+            if (editorLoopEnabled)
+                audioEngine.setEditorPreviewRange(loopInRatio, loopOutRatio);
             repaint();
         }
     };
@@ -454,6 +472,48 @@ EditComponent::EditComponent(AudioEngine& engine)
     deleteRegionButton.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::favoriteRed.withAlpha(0.18f));
     deleteRegionButton.onClick = [this] { deleteSelectedRegion(); };
     addAndMakeVisible(deleteRegionButton);
+
+    dragSelectionHandle.setTooltip("Drag current time selection to Recall Pads, Sample Map, or DAW");
+    addAndMakeVisible(dragSelectionHandle);
+
+    sendBackToRecorderButton.setComponentID("textOnlyMenuBtn");
+    sendBackToRecorderButton.setTooltip("Save edits back to the Recorder lane, return to Recorder, and clear the Editor");
+    sendBackToRecorderButton.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::accentCyan.withAlpha(0.24f));
+    sendBackToRecorderButton.onClick = [this] {
+        if (!hasAudioToEdit() || explicitlySentEditorFilePath.isEmpty())
+            return;
+
+        // If engine holds the target, refresh cache so latest edits are persisted
+        if (isEngineHoldingEditorTarget())
+            refreshEditorCachedWaveform();
+
+        const juce::File outFile(explicitlySentEditorFilePath);
+        if (editorCachedBuffer.getNumSamples() > 0 && editorCachedSampleRate > 0.0)
+        {
+            juce::WavAudioFormat wavFormat;
+            outFile.deleteFile();
+            if (std::unique_ptr<juce::FileOutputStream> fos { outFile.createOutputStream() })
+            {
+                if (std::unique_ptr<juce::AudioFormatWriter> writer {
+                        wavFormat.createWriterFor(fos.get(), editorCachedSampleRate,
+                                                  static_cast<unsigned int>(editorCachedBuffer.getNumChannels()),
+                                                  24, {}, 0) })
+                {
+                    fos.release();
+                    writer->writeFromAudioSampleBuffer(editorCachedBuffer, 0, editorCachedBuffer.getNumSamples());
+                    writer.reset();
+                }
+            }
+            audioEngine.putSampleInCache(outFile.getFullPathName(), editorCachedSampleRate, editorCachedBuffer);
+        }
+
+        auto cb = onSendBackToRecorder;
+        clearEditorTarget();
+        ToastOverlay::show("Sent edits back to Recorder");
+        if (cb)
+            cb(outFile);
+    };
+    addChildComponent(sendBackToRecorderButton);
     setupMenuBtn(loopMenuButton, "Loop: Loop to Selection, Snap Loop 0-X, Preview Seam", [this] { showLoopMenu(); });
     setupMenuBtn(spectralShapeMenuButton, "Spectral Selection Shape", [this] { showSpectralShapeMenu(); });
     setupMenuBtn(spectralToolsMenuButton, "Spectral Processing Tools", [this] { showSpectralToolsMenu(); });
@@ -779,6 +839,8 @@ void EditComponent::updateControlVisibility()
     loopMenuButton.setVisible(showWaveformTools);
     moreDspButton.setVisible(showWaveformTools);
     deleteRegionButton.setVisible(showWaveformTools);
+    dragSelectionHandle.setVisible(showWaveformTools);
+    sendBackToRecorderButton.setVisible(hasSamplerSample && cameFromRecorder);
     spectralShapeMenuButton.setVisible(showSpectralTools);
     spectralToolsMenuButton.setVisible(showSpectralTools);
 
@@ -804,14 +866,14 @@ void EditComponent::updateControlVisibility()
     loopInTimeLabel.setVisible(hasSamplerSample);
     loopOutTimeLabel.setVisible(hasSamplerSample);
     sampleNameLabel.setVisible(hasSamplerSample);
-    fadeInSlider.setVisible(hasSamplerSample);
-    fadeOutSlider.setVisible(hasSamplerSample);
-    fadeInCurveBox.setVisible(hasSamplerSample);
-    fadeOutCurveBox.setVisible(hasSamplerSample);
-    fadeInLabel.setVisible(hasSamplerSample);
-    fadeOutLabel.setVisible(hasSamplerSample);
-    fadeInMsLabel.setVisible(hasSamplerSample);
-    fadeOutMsLabel.setVisible(hasSamplerSample);
+    fadeInSlider.setVisible(false);
+    fadeOutSlider.setVisible(false);
+    fadeInCurveBox.setVisible(false);
+    fadeOutCurveBox.setVisible(false);
+    fadeInLabel.setVisible(false);
+    fadeOutLabel.setVisible(false);
+    fadeInMsLabel.setVisible(false);
+    fadeOutMsLabel.setVisible(false);
     crossfadeSlider.setVisible(hasSamplerSample);
     crossfadeLabel.setVisible(hasSamplerSample);
     crossfadeMsLabel.setVisible(hasSamplerSample);
@@ -883,6 +945,13 @@ void EditComponent::resized()
         moreDspButton.setBounds(row2.removeFromLeft(88));
         row2.removeFromLeft(8);
         deleteRegionButton.setBounds(row2.removeFromLeft(116));
+        row2.removeFromLeft(6);
+        dragSelectionHandle.setBounds(row2.removeFromLeft(86));
+        if (sendBackToRecorderButton.isVisible())
+        {
+            row2.removeFromLeft(8);
+            sendBackToRecorderButton.setBounds(row2.removeFromLeft(126));
+        }
     }
     juce::ignoreUnused(iconBtnWidth, iconBtnGap);
 
@@ -949,33 +1018,9 @@ void EditComponent::resized()
         previewLoopSeamButton.setBounds(r.removeFromLeft(24));
     }
 
-    // Right panel: fade controls
+    // Right panel: loop crossfade control
     int sliderW = 110;
     int msW = 54;
-    int comboW = 95;
-
-    {
-        auto r = cpRight.removeFromTop(rowH);
-        cpRight.removeFromTop(rowGap);
-        fadeInLabel.setBounds(r.removeFromLeft(labelW));
-        r.removeFromLeft(4);
-        fadeInSlider.setBounds(r.removeFromLeft(sliderW));
-        r.removeFromLeft(4);
-        fadeInMsLabel.setBounds(r.removeFromLeft(msW));
-        r.removeFromLeft(4);
-        fadeInCurveBox.setBounds(r.removeFromLeft(comboW));
-    }
-    {
-        auto r = cpRight.removeFromTop(rowH);
-        cpRight.removeFromTop(rowGap);
-        fadeOutLabel.setBounds(r.removeFromLeft(labelW));
-        r.removeFromLeft(4);
-        fadeOutSlider.setBounds(r.removeFromLeft(sliderW));
-        r.removeFromLeft(4);
-        fadeOutMsLabel.setBounds(r.removeFromLeft(msW));
-        r.removeFromLeft(4);
-        fadeOutCurveBox.setBounds(r.removeFromLeft(comboW));
-    }
     {
         auto r = cpRight.removeFromTop(rowH);
         cpRight.removeFromTop(rowGap);
@@ -1057,10 +1102,156 @@ bool EditComponent::hasAudioToEdit() const
     return isSliceEditingActive || (explicitlySentEditorFilePath.isNotEmpty() && totalDurationSecs > 0.0);
 }
 
-void EditComponent::setEditorTargetFile(const juce::String& filePath)
+bool EditComponent::isEngineHoldingEditorTarget() const
+{
+    if (explicitlySentEditorFilePath.isEmpty())
+        return false;
+    if (!juce::File::isAbsolutePath(explicitlySentEditorFilePath))
+        return true;
+    return audioEngine.getCurrentFile().getFullPathName() == explicitlySentEditorFilePath;
+}
+
+void EditComponent::refreshEditorCachedWaveform()
+{
+    if (!isEngineHoldingEditorTarget())
+        return;
+    editorCachedPeaks = audioEngine.getWaveformPeaks();
+    double sr = 44100.0;
+    if (audioEngine.getAudioBufferCopy(editorCachedBuffer, sr) && editorCachedBuffer.getNumSamples() > 0)
+        editorCachedSampleRate = (sr > 0.0) ? sr : editorCachedSampleRate;
+    editorCachedStartRatio = juce::jlimit(0.0, 0.999, audioEngine.getSampleStartRatio());
+    editorCachedEndRatio = juce::jlimit(editorCachedStartRatio + 0.001, 1.0, audioEngine.getSampleEndRatio());
+}
+
+void EditComponent::rebuildEditorCachedPeaksFromBuffer()
+{
+    const int total = editorCachedBuffer.getNumSamples();
+    const int numCh = editorCachedBuffer.getNumChannels();
+    editorCachedPeaks = WaveformPeaks {};
+    if (total <= 0 || numCh <= 0)
+        return;
+
+    constexpr int kNumPoints = 2048;
+    const int pts = std::min(kNumPoints, total);
+    editorCachedPeaks.numChannels = std::min(2, numCh);
+    editorCachedPeaks.numPoints = pts;
+    editorCachedPeaks.minLeft.assign(static_cast<size_t>(pts), 0.0f);
+    editorCachedPeaks.maxLeft.assign(static_cast<size_t>(pts), 0.0f);
+    if (numCh >= 2)
+    {
+        editorCachedPeaks.minRight.assign(static_cast<size_t>(pts), 0.0f);
+        editorCachedPeaks.maxRight.assign(static_cast<size_t>(pts), 0.0f);
+    }
+
+    const double step = static_cast<double>(total) / static_cast<double>(pts);
+    for (int i = 0; i < pts; ++i)
+    {
+        const int s0 = juce::jlimit(0, total - 1, static_cast<int>(i * step));
+        const int s1 = juce::jlimit(s0 + 1, total, static_cast<int>((i + 1) * step));
+        const float* lPtr = editorCachedBuffer.getReadPointer(0);
+        float minL = lPtr[s0], maxL = lPtr[s0];
+        for (int s = s0 + 1; s < s1; ++s)
+        {
+            minL = std::min(minL, lPtr[s]);
+            maxL = std::max(maxL, lPtr[s]);
+        }
+        editorCachedPeaks.minLeft[static_cast<size_t>(i)] = minL;
+        editorCachedPeaks.maxLeft[static_cast<size_t>(i)] = maxL;
+
+        if (numCh >= 2)
+        {
+            const float* rPtr = editorCachedBuffer.getReadPointer(1);
+            float minR = rPtr[s0], maxR = rPtr[s0];
+            for (int s = s0 + 1; s < s1; ++s)
+            {
+                minR = std::min(minR, rPtr[s]);
+                maxR = std::max(maxR, rPtr[s]);
+            }
+            editorCachedPeaks.minRight[static_cast<size_t>(i)] = minR;
+            editorCachedPeaks.maxRight[static_cast<size_t>(i)] = maxR;
+        }
+    }
+}
+
+void EditComponent::setEditorTargetFile(const juce::String& filePath, bool fromRecorder)
 {
     explicitlySentEditorFilePath = filePath;
+    cameFromRecorder = fromRecorder;
+    editorCachedPeaks = WaveformPeaks {};
+    editorCachedBuffer.setSize(0, 0);
+    editorCachedStartRatio = 0.0;
+    editorCachedEndRatio = 1.0;
+
+    if (filePath.isNotEmpty() && juce::File::isAbsolutePath(filePath))
+    {
+        const juce::File f(filePath);
+        if (f.existsAsFile())
+        {
+            // Synchronously populate the Editor's own buffer/peaks so sending from Recorder,
+            // Recall Pads, or Library works immediately without waiting for async AudioEngine::loadFile().
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+            if (std::unique_ptr<juce::AudioFormatReader> reader { fm.createReaderFor(f) })
+            {
+                if (reader->lengthInSamples > 0)
+                {
+                    const int ch = juce::jlimit(1, 2, static_cast<int>(reader->numChannels));
+                    const int n = static_cast<int>(std::min<int64_t>(reader->lengthInSamples, 48000LL * 300LL));
+                    editorCachedBuffer.setSize(ch, n);
+                    editorCachedBuffer.clear();
+                    if (reader->read(&editorCachedBuffer, 0, n, 0, true, ch > 1))
+                    {
+                        editorCachedSampleRate = (reader->sampleRate > 0.0) ? reader->sampleRate : 44100.0;
+                        totalDurationSecs = static_cast<double>(n) / editorCachedSampleRate;
+                        rebuildEditorCachedPeaksFromBuffer();
+                        sampleNameLabel.setText(f.getFileName(), juce::dontSendNotification);
+                    }
+                    else
+                    {
+                        editorCachedBuffer.setSize(0, 0);
+                    }
+                }
+            }
+        }
+    }
+
     sampleLoaded(filePath);
+    if (isEngineHoldingEditorTarget())
+        refreshEditorCachedWaveform();
+    updateControlVisibility();
+    repaint();
+}
+
+void EditComponent::clearEditorTarget()
+{
+    audioEngine.stopEditorPreview();
+    playPauseButton.setButtonText("Play");
+    explicitlySentEditorFilePath.clear();
+    lastLoadedFilePath.clear();
+    cameFromRecorder = false;
+    editorCachedPeaks = WaveformPeaks {};
+    editorCachedBuffer.setSize(0, 0);
+    editorCachedStartRatio = 0.0;
+    editorCachedEndRatio = 1.0;
+    editorLoopEnabled = false;
+    loopToggleButton.setToggleState(false, juce::dontSendNotification);
+    loopInRatio = 0.0;
+    loopOutRatio = 1.0;
+    loopMarkersSet = false;
+    totalDurationSecs = 0.0;
+    currentPositionSecs = 0.0;
+    zoomLevel = 1.0;
+    scrollOffset = 0.0;
+    zoomSlider.setValue(1.0, juce::dontSendNotification);
+    hasSpectralBoxSelection = false;
+    lassoScreenPoints.clear();
+    spectrogramGenerated = false;
+    sampleNameLabel.setText("", juce::dontSendNotification);
+    undoStack.clear();
+    redoStack.clear();
+    updateUndoRedoButtons();
+    updateControlVisibility();
+    repaint();
 }
 
 // ─────────────────────────────────────────────────────────
@@ -1100,8 +1291,7 @@ void EditComponent::paint(juce::Graphics& g)
         paintSpectrogram(g, innerWf);
     else
         paintWaveform(g, innerWf);
-    paintFadeEnvelopes(g, innerWf);
-    paintFadeHandles(g, innerWf);
+    // Fade In / Out envelopes and handles removed from Editor view.
     paintMarkers(g, innerWf);
     paintPlayhead(g, innerWf);
     paintSelectionInfoOverlay(g, innerWf);
@@ -1113,8 +1303,8 @@ void EditComponent::paint(juce::Graphics& g)
     OpenWavLookAndFeel::drawPanelCard(g, cpBounds.toFloat(), 8.0f, false);
 
     // Update time label text
-    double startR = audioEngine.getSampleStartRatio();
-    double endR = audioEngine.getSampleEndRatio();
+    double startR = isEngineHoldingEditorTarget() ? audioEngine.getSampleStartRatio() : editorCachedStartRatio;
+    double endR = isEngineHoldingEditorTarget() ? audioEngine.getSampleEndRatio() : editorCachedEndRatio;
     double selLen = std::max(0.0, (endR - startR) * totalDurationSecs);
     double loopLen = std::max(0.0, (loopOutRatio - loopInRatio) * totalDurationSecs);
     startTimeLabel.setText(formatTime(startR * totalDurationSecs), juce::dontSendNotification);
@@ -1129,48 +1319,24 @@ void EditComponent::paintOverChildren(juce::Graphics& g)
         OpenWavLookAndFeel::drawDropOverlay(g, getLocalBounds(), "Drop audio file to open in Editor");
 }
 
-bool EditComponent::isInterestedInFileDrag(const juce::StringArray& files)
+bool EditComponent::isInterestedInFileDrag(const juce::StringArray&)
 {
-    for (const auto& f : files)
-    {
-        juce::File file(f);
-        if (file.hasFileExtension("wav") || file.hasFileExtension("mp3") ||
-            file.hasFileExtension("flac") || file.hasFileExtension("aiff") ||
-            file.hasFileExtension("aif") || file.hasFileExtension("aifc") ||
-            file.hasFileExtension("ogg") || file.hasFileExtension("m4a") ||
-            file.hasFileExtension("caf") || file.hasFileExtension("aac"))
-            return true;
-    }
     return false;
 }
 
 void EditComponent::fileDragEnter(const juce::StringArray&, int, int)
 {
-    isFileDragOver = true;
-    repaint();
+    isFileDragOver = false;
 }
 
 void EditComponent::fileDragExit(const juce::StringArray&)
 {
     isFileDragOver = false;
-    repaint();
 }
 
-void EditComponent::filesDropped(const juce::StringArray& files, int, int)
+void EditComponent::filesDropped(const juce::StringArray&, int, int)
 {
     isFileDragOver = false;
-    for (const auto& f : files)
-    {
-        juce::File file(f);
-        if (file.existsAsFile())
-        {
-            audioEngine.loadFile(file);
-            sampleLoaded(file.getFullPathName());
-            audioEngine.snapshotOriginalForEditing();
-            break;
-        }
-    }
-    repaint();
 }
 
 // ─────────────────────────────────────────────────────────
@@ -1185,8 +1351,8 @@ void EditComponent::paintWaveform(juce::Graphics& g, juce::Rectangle<float> boun
     double visibleStart = sliceStart + scrollOffset * (sliceEnd - sliceStart);
     double visibleEnd = sliceStart + (scrollOffset + 1.0 / zoomLevel) * (sliceEnd - sliceStart);
 
-    double startRatio = audioEngine.getSampleStartRatio();
-    double endRatio = audioEngine.getSampleEndRatio();
+    double startRatio = isEngineHoldingEditorTarget() ? audioEngine.getSampleStartRatio() : editorCachedStartRatio;
+    double endRatio = isEngineHoldingEditorTarget() ? audioEngine.getSampleEndRatio() : editorCachedEndRatio;
 
     float selStartX = ratioToX(startRatio, bounds);
     float selEndX = ratioToX(endRatio, bounds);
@@ -1217,7 +1383,9 @@ void EditComponent::paintWaveform(juce::Graphics& g, juce::Rectangle<float> boun
     g.saveState();
     g.reduceClipRegion(bounds.toNearestInt());
 
-    const auto peaks = audioEngine.getWaveformPeaks();
+    const auto peaks = (editorCachedPeaks.numPoints > 0 && !isEngineHoldingEditorTarget())
+                           ? editorCachedPeaks
+                           : audioEngine.getWaveformPeaks();
     const int numPeakPoints = peaks.numPoints;
     int numPixels = static_cast<int>(bounds.getWidth());
     bool isStereo = (peaks.numChannels >= 2);
@@ -1347,8 +1515,8 @@ void EditComponent::paintWaveform(juce::Graphics& g, juce::Rectangle<float> boun
 // ─────────────────────────────────────────────────────────
 juce::Rectangle<float> EditComponent::getSelectionDragPillBounds(juce::Rectangle<float> bounds) const
 {
-    double startR = audioEngine.getSampleStartRatio();
-    double endR = audioEngine.getSampleEndRatio();
+    double startR = isEngineHoldingEditorTarget() ? audioEngine.getSampleStartRatio() : editorCachedStartRatio;
+    double endR = isEngineHoldingEditorTarget() ? audioEngine.getSampleEndRatio() : editorCachedEndRatio;
     float selStartX = ratioToX(startR, bounds);
     float selEndX = ratioToX(endR, bounds);
     float selW = selEndX - selStartX;
@@ -1361,8 +1529,8 @@ juce::Rectangle<float> EditComponent::getSelectionDragPillBounds(juce::Rectangle
 
 void EditComponent::paintMarkers(juce::Graphics& g, juce::Rectangle<float> bounds) const
 {
-    double startR = audioEngine.getSampleStartRatio();
-    double endR = audioEngine.getSampleEndRatio();
+    double startR = isEngineHoldingEditorTarget() ? audioEngine.getSampleStartRatio() : editorCachedStartRatio;
+    double endR = isEngineHoldingEditorTarget() ? audioEngine.getSampleEndRatio() : editorCachedEndRatio;
 
     float selStartX = ratioToX(startR, bounds);
     float selEndX = ratioToX(endR, bounds);
@@ -1587,8 +1755,8 @@ void EditComponent::paintFadeEnvelopes(juce::Graphics& g, juce::Rectangle<float>
 {
     if (totalDurationSecs <= 0.0) return;
 
-    double startR = audioEngine.getSampleStartRatio();
-    double endR = audioEngine.getSampleEndRatio();
+    double startR = isEngineHoldingEditorTarget() ? audioEngine.getSampleStartRatio() : editorCachedStartRatio;
+    double endR = isEngineHoldingEditorTarget() ? audioEngine.getSampleEndRatio() : editorCachedEndRatio;
     double selDuration = (endR - startR) * totalDurationSecs;
     if (selDuration <= 0.0) return;
 
@@ -1801,8 +1969,8 @@ void EditComponent::paintFadeHandles(juce::Graphics& g, juce::Rectangle<float> b
 {
     if (totalDurationSecs <= 0.0) return;
 
-    double startR = audioEngine.getSampleStartRatio();
-    double endR = audioEngine.getSampleEndRatio();
+    double startR = isEngineHoldingEditorTarget() ? audioEngine.getSampleStartRatio() : editorCachedStartRatio;
+    double endR = isEngineHoldingEditorTarget() ? audioEngine.getSampleEndRatio() : editorCachedEndRatio;
 
     float fadeY = bounds.getY() + 20.0f;
 
@@ -2650,8 +2818,8 @@ void EditComponent::cropToSelection()
 {
     if (!hasAudioToEdit()) return;
 
-    double startR = audioEngine.getSampleStartRatio();
-    double endR = audioEngine.getSampleEndRatio();
+    double startR = isEngineHoldingEditorTarget() ? audioEngine.getSampleStartRatio() : editorCachedStartRatio;
+    double endR = isEngineHoldingEditorTarget() ? audioEngine.getSampleEndRatio() : editorCachedEndRatio;
     if (endR <= startR + 0.0001) return;
 
     pushUndoState();
@@ -2676,8 +2844,10 @@ void EditComponent::deleteSelectedRegion()
     if (!hasAudioToEdit())
         return;
 
-    const double startR = audioEngine.getSampleStartRatio();
-    const double endR = audioEngine.getSampleEndRatio();
+    const double startR = juce::jlimit(0.0, 0.9999,
+        isEngineHoldingEditorTarget() ? audioEngine.getSampleStartRatio() : editorCachedStartRatio);
+    const double endR = juce::jlimit(startR, 1.0,
+        isEngineHoldingEditorTarget() ? audioEngine.getSampleEndRatio() : editorCachedEndRatio);
     if (endR <= startR + 0.0001)
     {
         ToastOverlay::show("Select a time region to delete", true);
@@ -2685,17 +2855,71 @@ void EditComponent::deleteSelectedRegion()
     }
 
     const double removedSecs = std::max(0.0, (endR - startR) * totalDurationSecs);
-    pushUndoState();
-    if (audioEngine.deleteSelection(startR, endR))
+    bool deleted = false;
+
+    if (isEngineHoldingEditorTarget())
     {
+        pushUndoState();
+        deleted = audioEngine.deleteSelection(startR, endR);
+        if (deleted)
+        {
+            audioEngine.setSampleRange(0.0, 1.0);
+            refreshEditorCachedWaveform();
+            totalDurationSecs = (editorCachedBuffer.getNumSamples() > 0 && editorCachedSampleRate > 0.0)
+                                    ? static_cast<double>(editorCachedBuffer.getNumSamples()) / editorCachedSampleRate
+                                    : audioEngine.getTotalLengthSeconds();
+        }
+    }
+    else if (editorCachedBuffer.getNumSamples() > 0)
+    {
+        // Delete directly from the Editor's cached buffer without touching the main transport/Recall Pad
+        const int totalSamples = editorCachedBuffer.getNumSamples();
+        const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(std::llround(startR * totalSamples)));
+        const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(std::llround(endR * totalSamples)));
+        const int tailLen = totalSamples - endIdx;
+        const int newTotal = startIdx + tailLen;
+        if (newTotal >= 16)
+        {
+            const int numCh = editorCachedBuffer.getNumChannels();
+            juce::AudioBuffer<float> newBuf(numCh, newTotal);
+            for (int ch = 0; ch < numCh; ++ch)
+            {
+                if (startIdx > 0)
+                    newBuf.copyFrom(ch, 0, editorCachedBuffer, ch, 0, startIdx);
+                if (tailLen > 0)
+                    newBuf.copyFrom(ch, startIdx, editorCachedBuffer, ch, endIdx, tailLen);
+            }
+            editorCachedBuffer = std::move(newBuf);
+            totalDurationSecs = (editorCachedSampleRate > 0.0)
+                                    ? static_cast<double>(editorCachedBuffer.getNumSamples()) / editorCachedSampleRate
+                                    : 0.0;
+            rebuildEditorCachedPeaksFromBuffer();
+            if (explicitlySentEditorFilePath.isNotEmpty() && editorCachedSampleRate > 0.0)
+                audioEngine.putSampleInCache(explicitlySentEditorFilePath, editorCachedSampleRate, editorCachedBuffer);
+            deleted = true;
+        }
+    }
+
+    if (deleted)
+    {
+        if (editorCachedBuffer.getNumSamples() > 0 && editorCachedSampleRate > 0.0)
+            totalDurationSecs = static_cast<double>(editorCachedBuffer.getNumSamples()) / editorCachedSampleRate;
+        audioEngine.stopEditorPreview();
+        audioEngine.setEditorPreviewRange(0.0, 1.0);
+        audioEngine.setEditorPreviewPositionRatio(0.0);
+        playPauseButton.setButtonText("Play");
+        editorCachedStartRatio = 0.0;
+        editorCachedEndRatio = 1.0;
+        currentPositionSecs = 0.0;
         loopInRatio = 0.0;
         loopOutRatio = 1.0;
         loopMarkersSet = false;
-        totalDurationSecs = audioEngine.getTotalLengthSeconds();
         spectrogramGenerated = false;
         if (isSpectralView)
             generateSpectrogram();
-        scrollOffset = juce::jlimit(0.0, std::max(0.0, 1.0 - (1.0 / std::max(1.0, zoomLevel))), scrollOffset);
+        const double visibleFraction = 1.0 / std::max(1.0, zoomLevel);
+        scrollOffset = juce::jlimit(0.0, std::max(0.0, 1.0 - visibleFraction), scrollOffset);
+        hScrollBar.setCurrentRange(scrollOffset, visibleFraction, juce::dontSendNotification);
         updateSelectionStats();
         repaint();
         ToastOverlay::show("Deleted time selection (" + juce::String(removedSecs, 2) + "s)");
@@ -2704,6 +2928,174 @@ void EditComponent::deleteSelectedRegion()
     {
         ToastOverlay::show("Select a sub-region to delete (cannot delete entire file)", true);
     }
+}
+
+// ─────────────────────────────────────────────────────────
+//  Drag Time Selection -> Recall Pads / Sample Map / DAW
+// ─────────────────────────────────────────────────────────
+EditComponent::DragSelectionHandle::DragSelectionHandle(EditComponent& ownerRef)
+    : owner(ownerRef)
+{
+    setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+}
+
+void EditComponent::DragSelectionHandle::paint(juce::Graphics& g)
+{
+    auto b = getLocalBounds().toFloat().reduced(0.5f);
+    const bool enabled = owner.hasAudioToEdit();
+    g.setColour(enabled
+                    ? OpenWavLookAndFeel::accentCyan.withAlpha(hovered ? 0.28f : 0.16f)
+                    : OpenWavLookAndFeel::bgHeader.withAlpha(0.5f));
+    g.fillRoundedRectangle(b, 5.0f);
+    g.setColour(enabled
+                    ? OpenWavLookAndFeel::accentCyan.withAlpha(hovered ? 0.95f : 0.65f)
+                    : OpenWavLookAndFeel::borderColour);
+    g.drawRoundedRectangle(b, 5.0f, 1.0f);
+
+    g.setFont(OpenWavLookAndFeel::getBodyFont(11.0f, true));
+    g.setColour(enabled ? OpenWavLookAndFeel::textPrimary : OpenWavLookAndFeel::textSecondary.withAlpha(0.45f));
+    g.drawText("Drag Sel", b.toNearestInt(), juce::Justification::centred, false);
+}
+
+void EditComponent::DragSelectionHandle::mouseEnter(const juce::MouseEvent&)
+{
+    hovered = true;
+    repaint();
+}
+
+void EditComponent::DragSelectionHandle::mouseExit(const juce::MouseEvent&)
+{
+    hovered = false;
+    repaint();
+}
+
+void EditComponent::DragSelectionHandle::mouseDown(const juce::MouseEvent& e)
+{
+    dragStart = e.position;
+    dragStarted = false;
+}
+
+void EditComponent::DragSelectionHandle::mouseDrag(const juce::MouseEvent& e)
+{
+    if (dragStarted || !owner.hasAudioToEdit())
+        return;
+
+    if (e.position.getDistanceFrom(dragStart) >= 5.0f)
+    {
+        dragStarted = true;
+        const juce::File clip = owner.exportSelectionToRecallClip();
+        if (clip.existsAsFile())
+        {
+            juce::StringArray files;
+            files.add(clip.getFullPathName());
+            // Dispatch asynchronously on macOS so AppKit leaves mouse tracking cleanly
+            // (matches WaveformTransportComponent::exportAndDragSlice).
+            juce::MessageManager::callAsync([safeThis = juce::Component::SafePointer<EditComponent::DragSelectionHandle>(this), files] {
+                juce::DragAndDropContainer::performExternalDragDropOfFiles(files, false);
+                if (safeThis != nullptr)
+                {
+                    safeThis->dragStarted = false;
+                    safeThis->owner.dragTarget = EditComponent::DragTarget::None;
+                }
+            });
+        }
+        else
+        {
+            ToastOverlay::show("Could not export selection to drag", true);
+        }
+    }
+}
+
+void EditComponent::DragSelectionHandle::mouseUp(const juce::MouseEvent&)
+{
+    dragStarted = false;
+}
+
+juce::File EditComponent::exportSelectionToRecallClip()
+{
+    if (!hasAudioToEdit())
+        return {};
+
+    // Prefer the editor's cached buffer so auditioning another sample never corrupts the dragged clip
+    juce::AudioBuffer<float> srcBuf;
+    double sr = 44100.0;
+    if (isEngineHoldingEditorTarget())
+    {
+        if (!audioEngine.getAudioBufferCopy(srcBuf, sr) || srcBuf.getNumSamples() <= 0)
+            return {};
+    }
+    else if (editorCachedBuffer.getNumSamples() > 0)
+    {
+        srcBuf.makeCopyOf(editorCachedBuffer);
+        sr = (editorCachedSampleRate > 0.0) ? editorCachedSampleRate : 44100.0;
+    }
+    else
+    {
+        return {};
+    }
+
+    const int total = srcBuf.getNumSamples();
+    double startR = 0.0;
+    double endR = 1.0;
+
+    if (isEngineHoldingEditorTarget())
+    {
+        startR = juce::jlimit(0.0, 0.999, audioEngine.getSampleStartRatio());
+        endR = juce::jlimit(startR + 0.001, 1.0, audioEngine.getSampleEndRatio());
+        editorCachedStartRatio = startR;
+        editorCachedEndRatio = endR;
+    }
+    else
+    {
+        // Engine was used to audition another sample; use the editor's cached selection
+        startR = juce::jlimit(0.0, 0.999, editorCachedStartRatio);
+        endR = juce::jlimit(startR + 0.001, 1.0, editorCachedEndRatio);
+    }
+
+    // If no Start/End trim selection is active, fall back to the loop region if set
+    if (startR <= 0.001 && endR >= 0.999 && loopMarkersSet && (loopInRatio > 0.001 || loopOutRatio < 0.999))
+    {
+        startR = juce::jlimit(0.0, 0.999, loopInRatio);
+        endR = juce::jlimit(startR + 0.001, 1.0, loopOutRatio);
+    }
+
+    const int s0 = juce::jlimit(0, total - 1, static_cast<int>(startR * total));
+    const int s1 = juce::jlimit(s0 + 16, total, static_cast<int>(endR * total));
+    const int len = s1 - s0;
+    if (len <= 0)
+        return {};
+
+    juce::AudioBuffer<float> slice(srcBuf.getNumChannels(), len);
+    for (int ch = 0; ch < srcBuf.getNumChannels(); ++ch)
+        slice.copyFrom(ch, 0, srcBuf, ch, s0, len);
+
+    const juce::File clipDir = juce::File::getSpecialLocation(juce::File::userMusicDirectory)
+                                   .getChildFile("OWMB")
+                                   .getChildFile("RecallClips");
+    clipDir.createDirectory();
+
+    juce::String base = juce::File(explicitlySentEditorFilePath).getFileNameWithoutExtension();
+    if (base.isEmpty()) base = "EditorClip";
+    const int startMs = static_cast<int>(std::llround((static_cast<double>(s0) / sr) * 1000.0));
+    const int endMs = static_cast<int>(std::llround((static_cast<double>(s1) / sr) * 1000.0));
+    const int rand4 = 1000 + juce::Random::getSystemRandom().nextInt(9000);
+    const juce::File outFile = clipDir.getChildFile(
+        juce::File::createLegalFileName(base + "_" + juce::String(startMs) + "-" + juce::String(endMs)
+                                        + "ms_" + juce::String(rand4) + ".wav"));
+    outFile.deleteFile();
+
+    std::unique_ptr<juce::FileOutputStream> fos(outFile.createOutputStream());
+    if (!fos) return {};
+    juce::WavAudioFormat wavFormat;
+    std::unique_ptr<juce::AudioFormatWriter> writer(
+        wavFormat.createWriterFor(fos.get(), sr, static_cast<unsigned int>(slice.getNumChannels()), 24, {}, 0));
+    if (!writer) return {};
+    fos.release();
+    writer->writeFromAudioSampleBuffer(slice, 0, slice.getNumSamples());
+    writer.reset();
+
+    ToastOverlay::show("Dragging selection (" + juce::String(startMs) + "ms - " + juce::String(endMs) + "ms)");
+    return outFile;
 }
 
 void EditComponent::resetSelection()
@@ -2723,8 +3115,8 @@ void EditComponent::silenceSelectedRegion()
     if (!hasAudioToEdit()) return;
 
     pushUndoState();
-    double startR = audioEngine.getSampleStartRatio();
-    double endR = audioEngine.getSampleEndRatio();
+    double startR = isEngineHoldingEditorTarget() ? audioEngine.getSampleStartRatio() : editorCachedStartRatio;
+    double endR = isEngineHoldingEditorTarget() ? audioEngine.getSampleEndRatio() : editorCachedEndRatio;
     audioEngine.silenceSelection(startR, endR);
     updateSelectionStats();
     repaint();
@@ -2736,8 +3128,8 @@ void EditComponent::reverseSelectedRegion()
     if (!hasAudioToEdit()) return;
 
     pushUndoState();
-    double startR = audioEngine.getSampleStartRatio();
-    double endR = audioEngine.getSampleEndRatio();
+    double startR = isEngineHoldingEditorTarget() ? audioEngine.getSampleStartRatio() : editorCachedStartRatio;
+    double endR = isEngineHoldingEditorTarget() ? audioEngine.getSampleEndRatio() : editorCachedEndRatio;
     audioEngine.reverseSelection(startR, endR);
     updateSelectionStats();
     repaint();
@@ -2760,8 +3152,8 @@ void EditComponent::deverbSelectedRegion()
     if (!hasAudioToEdit()) return;
 
     pushUndoState();
-    double startR = audioEngine.getSampleStartRatio();
-    double endR = audioEngine.getSampleEndRatio();
+    double startR = isEngineHoldingEditorTarget() ? audioEngine.getSampleStartRatio() : editorCachedStartRatio;
+    double endR = isEngineHoldingEditorTarget() ? audioEngine.getSampleEndRatio() : editorCachedEndRatio;
     if (audioEngine.deverbSelection(startR, endR, 0.75f))
     {
         updateSelectionStats();
@@ -2792,9 +3184,17 @@ void EditComponent::playSelectionOnly()
 {
     if (!hasAudioToEdit()) return;
 
-    double startR = audioEngine.getSampleStartRatio();
-    audioEngine.setPositionRatio(startR);
-    audioEngine.play();
+    if (isEngineHoldingEditorTarget() && editorCachedBuffer.getNumSamples() == 0)
+        refreshEditorCachedWaveform();
+    if (editorCachedBuffer.getNumSamples() <= 0)
+        return;
+
+    const double s0 = isEngineHoldingEditorTarget() ? audioEngine.getSampleStartRatio() : editorCachedStartRatio;
+    const double s1 = isEngineHoldingEditorTarget() ? audioEngine.getSampleEndRatio() : editorCachedEndRatio;
+    audioEngine.playEditorPreview(editorCachedBuffer, editorCachedSampleRate, s0, s1, editorLoopEnabled);
+    playPauseButton.setButtonText("Pause");
+    currentPositionSecs = s0 * totalDurationSecs;
+    repaint();
 }
 
 // ─────────────────────────────────────────────────────────
@@ -2855,9 +3255,7 @@ bool EditComponent::keyPressed(const juce::KeyPress& key)
     }
     if (noMods && !shift && (key.getKeyCode() == juce::KeyPress::backspaceKey || key.getKeyCode() == juce::KeyPress::deleteKey))
     {
-        if (isSpectralView && hasSpectralBoxSelection)
-            removeSpectralSelection();
-        else if (hasAudioToEdit())
+        if (hasAudioToEdit())
             deleteSelectedRegion();
         return true;
     }
@@ -2868,7 +3266,7 @@ bool EditComponent::keyPressed(const juce::KeyPress& key)
             removeSpectralSelection();
             return true;
         }
-        else if (audioEngine.isCurrentSampleInSampler())
+        else if (hasAudioToEdit())
         {
             silenceSelectedRegion();
             return true;
@@ -3004,7 +3402,7 @@ void EditComponent::updateShapeButtonStates()
 // ─────────────────────────────────────────────────────────
 void EditComponent::mouseMove(const juce::MouseEvent& e)
 {
-    if (totalDurationSecs <= 0.0 || !audioEngine.isCurrentSampleInSampler())
+    if (totalDurationSecs <= 0.0 || !hasAudioToEdit())
     {
         setMouseCursor(juce::MouseCursor::NormalCursor);
         return;
@@ -3047,8 +3445,8 @@ void EditComponent::mouseMove(const juce::MouseEvent& e)
     }
 
     const float threshold = 10.0f;
-    double startR = audioEngine.getSampleStartRatio();
-    double endR = audioEngine.getSampleEndRatio();
+    double startR = isEngineHoldingEditorTarget() ? audioEngine.getSampleStartRatio() : editorCachedStartRatio;
+    double endR = isEngineHoldingEditorTarget() ? audioEngine.getSampleEndRatio() : editorCachedEndRatio;
 
     float startX = ratioToX(startR, wfBounds);
     float endX = ratioToX(endR, wfBounds);
@@ -3131,7 +3529,8 @@ void EditComponent::mouseExit(const juce::MouseEvent& /*e*/)
 // ─────────────────────────────────────────────────────────
 void EditComponent::mouseDown(const juce::MouseEvent& e)
 {
-    if (totalDurationSecs <= 0.0 || !audioEngine.isCurrentSampleInSampler()) return;
+    if (totalDurationSecs <= 0.0 || !hasAudioToEdit()) return;
+    grabKeyboardFocus();
 
     auto outerWf = getWaveformBounds();
     if (!outerWf.contains(e.position))
@@ -3205,8 +3604,8 @@ void EditComponent::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
-    double startR = audioEngine.getSampleStartRatio();
-    double endR = audioEngine.getSampleEndRatio();
+    double startR = isEngineHoldingEditorTarget() ? audioEngine.getSampleStartRatio() : editorCachedStartRatio;
+    double endR = isEngineHoldingEditorTarget() ? audioEngine.getSampleEndRatio() : editorCachedEndRatio;
 
     float startX = ratioToX(startR, wfBounds);
     float endX = ratioToX(endR, wfBounds);
@@ -3216,27 +3615,8 @@ void EditComponent::mouseDown(const juce::MouseEvent& e)
     if ((!dragPill.isEmpty() && dragPill.expanded(4.0f, 4.0f).contains(e.position))
         || (e.mods.isAltDown() && e.position.x >= startX + threshold && e.position.x <= endX - threshold))
     {
-        dragTarget = DragTarget::DragSelectionOut;
+        dragTarget = DragTarget::None;
         exportSelectionAndStartDrag();
-        return;
-    }
-
-    // Check fade handles FIRST (so they are never shadowed by the top ruler scrub zone)
-    float fadeY = wfBounds.getY() + 20.0f;
-    double fadeInRatio = (fadeInMs / 1000.0) / totalDurationSecs;
-    double fadeOutRatio = (fadeOutMs / 1000.0) / totalDurationSecs;
-
-    float fadeInX = ratioToX(startR + fadeInRatio, wfBounds);
-    float fadeOutX = ratioToX(endR - fadeOutRatio, wfBounds);
-
-    if (std::abs(e.position.x - fadeInX) <= threshold && std::abs(e.position.y - fadeY) <= 12.0f)
-    {
-        dragTarget = DragTarget::FadeInHandle;
-        return;
-    }
-    if (std::abs(e.position.x - fadeOutX) <= threshold && std::abs(e.position.y - fadeY) <= 12.0f)
-    {
-        dragTarget = DragTarget::FadeOutHandle;
         return;
     }
 
@@ -3313,8 +3693,8 @@ void EditComponent::mouseDown(const juce::MouseEvent& e)
         }
     }
 
-    // Left-click moves transport position ratio immediately
-    audioEngine.setPositionRatio(clickRatio);
+    // Left-click moves Editor preview playhead immediately (independent of main transport)
+    audioEngine.setEditorPreviewPositionRatio(clickRatio);
     currentPositionSecs = clickRatio * totalDurationSecs;
     dragTarget = DragTarget::SelectingRange;
     if (snapToZeroCrossing) clickRatio = findNearestZeroCrossing(clickRatio);
@@ -3443,8 +3823,8 @@ void EditComponent::mouseDrag(const juce::MouseEvent& e)
         return;
     }
 
-    double startR = audioEngine.getSampleStartRatio();
-    double endR = audioEngine.getSampleEndRatio();
+    double startR = isEngineHoldingEditorTarget() ? audioEngine.getSampleStartRatio() : editorCachedStartRatio;
+    double endR = isEngineHoldingEditorTarget() ? audioEngine.getSampleEndRatio() : editorCachedEndRatio;
 
     if (snapToZeroCrossing && dragTarget != DragTarget::FadeInHandle && dragTarget != DragTarget::FadeOutHandle
         && dragTarget != DragTarget::CrossfadeHandle && dragTarget != DragTarget::LoopRegion)
@@ -3455,27 +3835,33 @@ void EditComponent::mouseDrag(const juce::MouseEvent& e)
     switch (dragTarget)
     {
         case DragTarget::ScrubbingPlayhead:
-            audioEngine.setPositionRatio(currentRatio);
+            audioEngine.setEditorPreviewPositionRatio(currentRatio);
             currentPositionSecs = currentRatio * totalDurationSecs;
             break;
         case DragTarget::StartMarker:
-            audioEngine.setSampleRange(currentRatio, endR);
+            editorCachedStartRatio = juce::jlimit(0.0, endR - 0.001, currentRatio);
+            editorCachedEndRatio = endR;
+            if (isEngineHoldingEditorTarget())
+                audioEngine.setSampleRange(editorCachedStartRatio, editorCachedEndRatio);
             break;
         case DragTarget::EndMarker:
-            audioEngine.setSampleRange(startR, currentRatio);
+            editorCachedStartRatio = startR;
+            editorCachedEndRatio = juce::jlimit(startR + 0.001, 1.0, currentRatio);
+            if (isEngineHoldingEditorTarget())
+                audioEngine.setSampleRange(editorCachedStartRatio, editorCachedEndRatio);
             break;
         case DragTarget::LoopInMarker:
             loopInRatio = juce::jlimit(0.0, loopOutRatio - 0.001, currentRatio);
             loopMarkersSet = true;
-            audioEngine.setLoopPoints(loopInRatio, loopOutRatio);
-            audioEngine.setLoopMarkersSet(true);
+            if (editorLoopEnabled)
+                audioEngine.setEditorPreviewRange(loopInRatio, loopOutRatio);
             loopInTimeLabel.setText(formatTime(loopInRatio * totalDurationSecs), juce::dontSendNotification);
             break;
         case DragTarget::LoopOutMarker:
             loopOutRatio = juce::jlimit(loopInRatio + 0.001, 1.0, currentRatio);
             loopMarkersSet = true;
-            audioEngine.setLoopPoints(loopInRatio, loopOutRatio);
-            audioEngine.setLoopMarkersSet(true);
+            if (editorLoopEnabled)
+                audioEngine.setEditorPreviewRange(loopInRatio, loopOutRatio);
             loopOutTimeLabel.setText(formatTime(loopOutRatio * totalDurationSecs), juce::dontSendNotification);
             break;
         case DragTarget::LoopRegion:
@@ -3484,8 +3870,8 @@ void EditComponent::mouseDrag(const juce::MouseEvent& e)
             loopInRatio = newIn;
             loopOutRatio = newIn + dragLoopSpan;
             loopMarkersSet = true;
-            audioEngine.setLoopPoints(loopInRatio, loopOutRatio);
-            audioEngine.setLoopMarkersSet(true);
+            if (editorLoopEnabled)
+                audioEngine.setEditorPreviewRange(loopInRatio, loopOutRatio);
             loopInTimeLabel.setText(formatTime(loopInRatio * totalDurationSecs), juce::dontSendNotification);
             loopOutTimeLabel.setText(formatTime(loopOutRatio * totalDurationSecs), juce::dontSendNotification);
             break;
@@ -3515,7 +3901,10 @@ void EditComponent::mouseDrag(const juce::MouseEvent& e)
         {
             double newStart = std::min(dragStartRatio, currentRatio);
             double newEnd = std::max(dragStartRatio, currentRatio);
-            audioEngine.setSampleRange(newStart, newEnd);
+            editorCachedStartRatio = newStart;
+            editorCachedEndRatio = newEnd;
+            if (isEngineHoldingEditorTarget())
+                audioEngine.setSampleRange(newStart, newEnd);
             break;
         }
         default:
@@ -3528,31 +3917,24 @@ void EditComponent::mouseUp(const juce::MouseEvent& e)
 {
     if (dragTarget == DragTarget::SelectingRange)
     {
-        double startR = audioEngine.getSampleStartRatio();
-        double endR = audioEngine.getSampleEndRatio();
+        double startR = editorCachedStartRatio;
+        double endR = editorCachedEndRatio;
         if (endR - startR < 0.005)
         {
             // Too small — treat as a click-to-seek
-            audioEngine.setSampleRange(0.0, 1.0);
-            audioEngine.setPositionRatio(startR);
+            editorCachedStartRatio = 0.0;
+            editorCachedEndRatio = 1.0;
+            if (isEngineHoldingEditorTarget())
+                audioEngine.setSampleRange(0.0, 1.0);
+            audioEngine.setEditorPreviewPositionRatio(startR);
+            currentPositionSecs = startR * totalDurationSecs;
         }
-        else
-        {
-            audioEngine.setPositionRatio(startR);
-            // Set initial loop markers to the selection if not yet set
-            if (!loopMarkersSet)
-            {
-                loopInRatio = startR;
-                loopOutRatio = endR;
-                loopMarkersSet = true;
-                audioEngine.setLoopPoints(loopInRatio, loopOutRatio);
-                audioEngine.setLoopMarkersSet(true);
-            }
-        }
+        // Selections never set or modify loop points automatically;
+        // loop points only change when explicitly set via the Loop controls/menu.
     }
     else if (dragTarget == DragTarget::StartMarker)
     {
-        audioEngine.setPositionRatio(audioEngine.getSampleStartRatio());
+        // Marker drags adjust only the edit selection, never the transport playhead.
     }
     else if (dragTarget == DragTarget::FadeInHandle || dragTarget == DragTarget::FadeOutHandle)
     {
@@ -3609,73 +3991,21 @@ void EditComponent::mouseUp(const juce::MouseEvent& e)
 
 void EditComponent::exportSelectionAndStartDrag()
 {
-    juce::AudioBuffer<float> buf;
-    double sr = 44100.0;
-    if (!audioEngine.getAudioBufferCopy(buf, sr) || buf.getNumSamples() <= 0 || sr <= 0.0)
-        return;
-
-    int totalSamples = buf.getNumSamples();
-    int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(audioEngine.getSampleStartRatio() * totalSamples));
-    int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(audioEngine.getSampleEndRatio() * totalSamples));
-    int len = endIdx - startIdx;
-    if (len <= 0)
-        return;
-
-    juce::AudioBuffer<float> selBuf(buf.getNumChannels(), len);
-    for (int ch = 0; ch < buf.getNumChannels(); ++ch)
-        selBuf.copyFrom(ch, 0, buf, ch, startIdx, len);
-
-    // Bake current fades into dragged selection so it sounds identical in Sampler / DAW
-    int fadeInSamples = std::min(len, static_cast<int>((fadeInMs / 1000.0) * sr));
-    int fadeOutSamples = std::min(len, static_cast<int>((fadeOutMs / 1000.0) * sr));
-    if (fadeInSamples > 0)
+    dragTarget = DragTarget::None;
+    const juce::File clip = exportSelectionToRecallClip();
+    if (clip.existsAsFile())
     {
-        for (int ch = 0; ch < selBuf.getNumChannels(); ++ch)
-        {
-            float* data = selBuf.getWritePointer(ch);
-            for (int i = 0; i < fadeInSamples; ++i)
-                data[i] *= evaluateFadeCurve(static_cast<float>(i) / static_cast<float>(fadeInSamples), fadeInCurveType);
-        }
+        juce::StringArray filesToDrag;
+        filesToDrag.add(clip.getFullPathName());
+        juce::MessageManager::callAsync([safeThis = juce::Component::SafePointer<EditComponent>(this), filesToDrag] {
+            juce::DragAndDropContainer::performExternalDragDropOfFiles(filesToDrag, false);
+            if (safeThis != nullptr)
+                safeThis->dragTarget = DragTarget::None;
+        });
     }
-    if (fadeOutSamples > 0)
+    else
     {
-        for (int ch = 0; ch < selBuf.getNumChannels(); ++ch)
-        {
-            float* data = selBuf.getWritePointer(ch, len - fadeOutSamples);
-            for (int i = 0; i < fadeOutSamples; ++i)
-            {
-                float t = static_cast<float>(i) / static_cast<float>(fadeOutSamples);
-                data[i] *= evaluateFadeCurve(1.0f - t, fadeOutCurveType);
-            }
-        }
-    }
-
-    auto tempDir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("OpenWavSelections");
-    tempDir.createDirectory();
-
-    juce::String baseName = audioEngine.getCurrentFile().getFileNameWithoutExtension();
-    if (baseName.isEmpty()) baseName = "Selection";
-    juce::File outFile = tempDir.getChildFile(baseName + "_sel.wav");
-    if (outFile.existsAsFile())
-        outFile.deleteFile();
-
-    if (auto outStream = outFile.createOutputStream())
-    {
-        juce::WavAudioFormat wavFormat;
-        std::unique_ptr<juce::AudioFormatWriter> writer(
-            wavFormat.createWriterFor(outStream.get(), sr, static_cast<unsigned int>(selBuf.getNumChannels()), 24, {}, 0));
-        if (writer != nullptr)
-        {
-            outStream.release();
-            writer->writeFromAudioSampleBuffer(selBuf, 0, len);
-            writer.reset();
-
-            juce::StringArray filesToDrag;
-            filesToDrag.add(outFile.getFullPathName());
-            juce::MessageManager::callAsync([filesToDrag] {
-                juce::DragAndDropContainer::performExternalDragDropOfFiles(filesToDrag, false);
-            });
-        }
+        ToastOverlay::show("Could not export selection to drag", true);
     }
 }
 
@@ -3683,14 +4013,18 @@ void EditComponent::mouseDoubleClick(const juce::MouseEvent& /*e*/)
 {
     if (totalDurationSecs <= 0.0) return;
 
-    // Reset selection to full sample
-    audioEngine.setSampleRange(0.0, 1.0);
-    audioEngine.setPositionRatio(0.0);
+    // Reset Editor selection & loop state cleanly without touching the main transport
+    dragTarget = DragTarget::None;
+    editorCachedStartRatio = 0.0;
+    editorCachedEndRatio = 1.0;
+    if (isEngineHoldingEditorTarget())
+        audioEngine.setSampleRange(0.0, 1.0);
+    audioEngine.setEditorPreviewPositionRatio(0.0);
+    currentPositionSecs = 0.0;
     loopInRatio = 0.0;
     loopOutRatio = 1.0;
     loopMarkersSet = false;
-    audioEngine.setLoopPoints(0.0, 1.0);
-    audioEngine.setLoopMarkersSet(false);
+    audioEngine.setEditorPreviewRange(0.0, 1.0);
     repaint();
 }
 
@@ -3740,7 +4074,7 @@ void EditComponent::visibilityChanged()
         // Auto-load whatever sample is currently in the engine for editing
         if (audioEngine.getTotalLengthSeconds() > 0.0)
         {
-            if (!audioEngine.isCurrentSampleInSampler())
+            if (!hasAudioToEdit())
                 audioEngine.setLoadedInSampler(true);
 
             if (totalDurationSecs <= 0.0)
@@ -3814,20 +4148,9 @@ void EditComponent::saveChangesAndUpdateSlice()
     activeEditingSliceIndex = -1;
 }
 
-void EditComponent::playbackStateChanged(bool isPlaying)
+void EditComponent::playbackStateChanged(bool /*isPlaying*/)
 {
-    playPauseButton.setButtonText(isPlaying ? "Pause" : "Play");
-    if (hasAudioToEdit())
-    {
-        currentPositionSecs = audioEngine.getCurrentPositionSeconds();
-        totalDurationSecs = audioEngine.getTotalLengthSeconds();
-    }
-    else
-    {
-        totalDurationSecs = 0.0;
-    }
-    updateControlVisibility();
-    repaint();
+    // Completely independent from the main transport bar.
 }
 
 void EditComponent::sampleLoaded(const juce::String& filePath)
@@ -3865,7 +4188,7 @@ void EditComponent::sampleLoaded(const juce::String& filePath)
             : filePath;
         sampleNameLabel.setText(labelText, juce::dontSendNotification);
         totalDurationSecs = audioEngine.getTotalLengthSeconds();
-        currentPositionSecs = audioEngine.isPlaying() ? audioEngine.getCurrentPositionSeconds() : 0.0;
+        currentPositionSecs = 0.0;
 
         if (!isSameVirtual)
         {
@@ -4005,6 +4328,8 @@ void EditComponent::sampleLoaded(const juce::String& filePath)
         generateSpectrogram();
     }
     updateUndoRedoButtons();
+    if (isEngineHoldingEditorTarget())
+        refreshEditorCachedWaveform();
     updateSelectionStats();
     updateControlVisibility();
     repaint();
@@ -4014,7 +4339,7 @@ void EditComponent::timerCallback()
 {
     if (hasAudioToEdit())
     {
-        bool isPlaying = audioEngine.isPlaying();
+        bool isPlaying = audioEngine.isEditorPreviewPlaying();
         juce::String expectedPlayBtnText = isPlaying ? "Pause" : "Play";
         if (playPauseButton.getButtonText() != expectedPlayBtnText)
         {
@@ -4022,10 +4347,15 @@ void EditComponent::timerCallback()
             repaint();
         }
 
-        bool isLooping = audioEngine.isLooping();
-        if (loopToggleButton.getToggleState() != isLooping)
+        if (isPlaying && totalDurationSecs > 0.0)
         {
-            loopToggleButton.setToggleState(isLooping, juce::dontSendNotification);
+            currentPositionSecs = audioEngine.getEditorPreviewPositionRatio() * totalDurationSecs;
+            repaint();
+        }
+
+        if (loopToggleButton.getToggleState() != editorLoopEnabled)
+        {
+            loopToggleButton.setToggleState(editorLoopEnabled, juce::dontSendNotification);
             repaint();
         }
 
@@ -4036,22 +4366,15 @@ void EditComponent::timerCallback()
             repaint();
         }
 
-        double newPos = audioEngine.getCurrentPositionSeconds();
-        double newDur = audioEngine.getTotalLengthSeconds();
-        bool needsRepaint = isPlaying || std::abs(newPos - currentPositionSecs) > 0.0001;
-
-        currentPositionSecs = newPos;
-        totalDurationSecs = newDur;
-
-        if (needsRepaint)
-            repaint();
+        // Keep totalDurationSecs locked to the Editor's own cached buffer, never the main transport
+        if (editorCachedBuffer.getNumSamples() > 0 && editorCachedSampleRate > 0.0)
+            totalDurationSecs = static_cast<double>(editorCachedBuffer.getNumSamples()) / editorCachedSampleRate;
     }
 }
 
-void EditComponent::loopingStateChanged(bool enabled)
+void EditComponent::loopingStateChanged(bool /*enabled*/)
 {
-    loopToggleButton.setToggleState(enabled, juce::dontSendNotification);
-    repaint();
+    // Editor loop toggle is independent of the main transport bar.
 }
 
 // ─────────────────────────────────────────────────────────
@@ -4088,24 +4411,29 @@ void EditComponent::applyFadeToBuffer(juce::AudioBuffer<float>& buffer, double s
 
 void EditComponent::restartPlaybackFromStart()
 {
-    audioEngine.stop();
+    audioEngine.stopEditorPreview();
+    if (isEngineHoldingEditorTarget())
+        refreshEditorCachedWaveform();
     currentPositionSecs = 0.0;
-    audioEngine.setPositionRatio(0.0);
-    audioEngine.play();
+    if (editorCachedBuffer.getNumSamples() > 0)
+    {
+        audioEngine.playEditorPreview(editorCachedBuffer, editorCachedSampleRate, 0.0, 1.0, editorLoopEnabled);
+        playPauseButton.setButtonText("Pause");
+    }
     repaint();
 }
 
 void EditComponent::exportEdited()
 {
-    if (totalDurationSecs <= 0.0 || !audioEngine.isCurrentSampleInSampler()) return;
+    if (totalDurationSecs <= 0.0 || !hasAudioToEdit()) return;
 
     juce::AudioBuffer<float> fullBuffer;
     double sampleRate = 44100.0;
     if (!audioEngine.getAudioBufferCopy(fullBuffer, sampleRate))
         return;
 
-    double startR = audioEngine.getSampleStartRatio();
-    double endR = audioEngine.getSampleEndRatio();
+    double startR = isEngineHoldingEditorTarget() ? audioEngine.getSampleStartRatio() : editorCachedStartRatio;
+    double endR = isEngineHoldingEditorTarget() ? audioEngine.getSampleEndRatio() : editorCachedEndRatio;
     int totalSamples = fullBuffer.getNumSamples();
     int startSample = static_cast<int>(startR * totalSamples);
     int endSample = static_cast<int>(endR * totalSamples);
@@ -4214,6 +4542,7 @@ void EditComponent::setState(const EditComponentState& state)
             explicitlySentEditorFilePath = state.filePath;
             lastLoadedFilePath = state.filePath;
             sampleNameLabel.setText(f.getFileName(), juce::dontSendNotification);
+            refreshEditorCachedWaveform();
             totalDurationSecs = audioEngine.getTotalLengthSeconds();
             audioEngine.setSampleRange(state.sampleStartRatio, state.sampleEndRatio);
 
@@ -4386,6 +4715,11 @@ void EditComponent::updateSelectionStats()
         return;
     }
 
+    if (isEngineHoldingEditorTarget())
+        refreshEditorCachedWaveform();
+    else
+        return;
+
     juce::AudioBuffer<float> buf;
     double sr = 44100.0;
     if (!audioEngine.getAudioBufferCopy(buf, sr) || buf.getNumSamples() <= 0)
@@ -4503,7 +4837,8 @@ void EditComponent::previewLoopSeam()
 
     audioEngine.setLoopPoints(loopInRatio, loopOutRatio);
     audioEngine.setLoopMarkersSet(true);
-    audioEngine.setLooping(true);
+    editorLoopEnabled = true;
+    audioEngine.setEditorPreviewLooping(true);
     loopMarkersSet = true;
     loopToggleButton.setToggleState(true, juce::dontSendNotification);
 
@@ -4511,8 +4846,14 @@ void EditComponent::previewLoopSeam()
     const double span = std::max(0.002, loopOutRatio - loopInRatio);
     const double startRatio = juce::jlimit(loopInRatio, loopOutRatio - 0.001,
                                            loopOutRatio - std::min(preRollRatio, span * 0.5));
-    audioEngine.setPositionRatio(startRatio);
-    audioEngine.play();
+    if (isEngineHoldingEditorTarget() && editorCachedBuffer.getNumSamples() == 0)
+        refreshEditorCachedWaveform();
+    if (editorCachedBuffer.getNumSamples() > 0)
+    {
+        audioEngine.playEditorPreview(editorCachedBuffer, editorCachedSampleRate, startRatio, loopOutRatio, true);
+        playPauseButton.setButtonText("Pause");
+    }
+    currentPositionSecs = startRatio * totalDurationSecs;
     repaint();
 }
 
@@ -4631,8 +4972,6 @@ void EditComponent::showProcessMenu()
     menu.addItem(3, TRANS("Normalize Peak (0 dB)"), hasAudio);
     menu.addItem(10, TRANS("Normalize Loudness (-14 dB RMS)"), hasAudio);
     menu.addSeparator();
-    menu.addItem(11, TRANS("Fade In Selection"), hasAudio);
-    menu.addItem(12, TRANS("Fade Out Selection"), hasAudio);
     menu.addItem(13, TRANS("Noise Gate (-40 dB)"), hasAudio);
     menu.addSeparator();
     menu.addItem(4, TRANS("Gain +3 dB"), hasAudio);

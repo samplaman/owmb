@@ -264,6 +264,8 @@ target_sources(OpenWav PRIVATE
     Source/UI/CommunityLibrariesComponent.cpp
     Source/UI/WaveformTransportComponent.h
     Source/UI/WaveformTransportComponent.cpp
+    Source/UI/RecallPadsComponent.h
+    Source/UI/RecallPadsComponent.cpp
     Source/UI/RecorderComponent.h
     Source/UI/RecorderComponent.cpp
     Source/UI/ScanProgressDialog.h

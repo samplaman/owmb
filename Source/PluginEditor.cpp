@@ -59,6 +59,7 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
       performanceComponent(p.getAudioEngine()),
       multiOutMixerComponent(p, p.getAudioEngine()),
       cueSheetComponent(p.getAudioEngine()),
+      recallPads(p.getAudioEngine()),
       commandPalette(p.getDatabaseManager()) {
   juce::String savedColourHex =
       audioProcessor.getDatabaseManager().getPrimaryColourHex();
@@ -99,6 +100,22 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
   addChildComponent(cueSheetComponent);
   addChildComponent(masterKeyboardBar);
   addAndMakeVisible(waveformTransport);
+  addAndMakeVisible(recallPads);
+
+  recallPads.onSendToEditor = [this](const juce::File& file) {
+    MediaItem item;
+    item.filePath = file.getFullPathName();
+    item.fileName = file.getFileName();
+    item.fileExtension = file.getFileExtension();
+    editSampleRequested(item);
+  };
+  recallPads.onSendToSampleMap = [this](const juce::File& file) {
+    MediaItem item;
+    item.filePath = file.getFullPathName();
+    item.fileName = file.getFileName();
+    item.fileExtension = file.getFileExtension();
+    addToSampleMapRequested(item);
+  };
 
   tooltipWindow = std::make_unique<juce::TooltipWindow>(this, 280);
   commandPalette.setStaticCommands({
@@ -484,7 +501,10 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
   recorderComponent.onSendToEditor = [this](const MediaItem& item) {
     tagPanel.refreshTags();
     triggerFilterUpdate();
-    editSampleRequested(item);
+    audioProcessor.getAudioEngine().loadFile(juce::File(item.filePath), false, true);
+    audioProcessor.getAudioEngine().snapshotOriginalForEditing();
+    editComponent.setEditorTargetFile(item.filePath, true);
+    headerBar.setViewMode(ViewMode::Edit);
   };
 
   recorderComponent.onSendToSampleMap = [this](const MediaItem& item) {
@@ -573,6 +593,12 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
     MediaItem item = indexEditedFile(file);
     addToSampleMapRequested(item);
     ToastOverlay::show("Sent to Sample Map: " + file.getFileName());
+  };
+
+  editComponent.onSendBackToRecorder = [this, indexEditedFile](const juce::File& editedFile) {
+    indexEditedFile(editedFile);
+    recorderComponent.notifyFileEditedInEditor(editedFile);
+    headerBar.setViewMode(ViewMode::Record);
   };
 
   cueSheetComponent.onSyncSampleMapRequested = [this] {
@@ -1099,6 +1125,7 @@ void OpenWavAudioProcessorEditor::resized() {
     editComponent.setVisible(false);
     sampleMapComponent.setVisible(false);
     waveformTransport.setVisible(false);
+    recallPads.setVisible(false);
     masterKeyboardBar.setVisible(false);
     return;
   }
@@ -1110,13 +1137,15 @@ void OpenWavAudioProcessorEditor::resized() {
   const bool showMasterKeyboard =
       (mode == ViewMode::SamplerRack || mode == ViewMode::Performance || mode == ViewMode::Mixer);
   waveformTransport.setVisible(!showMasterKeyboard);
+  recallPads.setVisible(!showMasterKeyboard);
   masterKeyboardBar.setVisible(showMasterKeyboard);
 
   if (showMasterKeyboard) {
     int kbHeight = juce::jlimit(156, 200, static_cast<int>(area.getHeight() * 0.24f));
     masterKeyboardBar.setBounds(area.removeFromBottom(kbHeight));
   } else {
-    int transportH = juce::jlimit(200, 300, static_cast<int>(area.getHeight() * 0.28f));
+    recallPads.setBounds(area.removeFromBottom(80));
+    int transportH = juce::jlimit(180, 280, static_cast<int>(area.getHeight() * 0.26f));
     waveformTransport.setBounds(area.removeFromBottom(transportH));
   }
 
@@ -1764,6 +1793,9 @@ void OpenWavAudioProcessorEditor::filesDropped(const juce::StringArray &files,
 
 void OpenWavAudioProcessorEditor::viewModeChanged(ViewMode mode) {
   resized();
+  if (mode != ViewMode::Edit && editComponent.hasAudioToEdit()) {
+    editComponent.clearEditorTarget();
+  }
   if (mode == ViewMode::Cloud || mode == ViewMode::List || mode == ViewMode::Folders) {
     triggerFilterUpdate();
   }
@@ -2002,6 +2034,13 @@ bool OpenWavAudioProcessorEditor::keyPressed(const juce::KeyPress &key) {
   }
   if (sm.matches("view.performance", key)) {
     headerBar.setViewMode(ViewMode::Performance);
+    return true;
+  }
+
+  // Always route Delete / Backspace to ripple-delete selection when in Edit view
+  if (headerBar.getCurrentViewMode() == ViewMode::Edit
+      && (key.getKeyCode() == juce::KeyPress::backspaceKey || key.getKeyCode() == juce::KeyPress::deleteKey)) {
+    editComponent.deleteSelectedRegion();
     return true;
   }
 

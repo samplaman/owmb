@@ -96,15 +96,15 @@ public:
 
         primaryBtn.onClick = [this] {
             owner.selectLibrary(slug);
-            owner.downloadOrLoadLibrary(slug, false, false);
+            owner.downloadOrLoadLibrary(slug, true, false);
         };
         addAndMakeVisible(primaryBtn);
 
-        rackBtn.setButtonText("+ Rack");
-        rackBtn.setTooltip("Download (if needed) and add as a new Sampler Rack slot");
+        rackBtn.setButtonText("Sampler");
+        rackBtn.setTooltip("Download (if needed) and replace the currently active Sampler slot instead of adding a new Rack slot");
         rackBtn.onClick = [this] {
             owner.selectLibrary(slug);
-            owner.downloadOrLoadLibrary(slug, true, false);
+            owner.downloadOrLoadLibrary(slug, false, false);
         };
         addAndMakeVisible(rackBtn);
 
@@ -138,10 +138,10 @@ public:
         {
             if (item.isInstalled)
             {
-                primaryBtn.setButtonText("Load to Sampler");
-                primaryBtn.setTooltip("Load downloaded library straight into the Sampler");
-                primaryBtn.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::accentCyan.withAlpha(0.22f));
-                primaryBtn.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::accentCyan.brighter(0.2f));
+                primaryBtn.setButtonText("Load to Rack");
+                primaryBtn.setTooltip("Load downloaded library into a new Sampler Rack slot");
+                primaryBtn.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::accentCyan.withAlpha(0.28f));
+                primaryBtn.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::accentCyan.brighter(0.25f));
             }
             else if (item.isFailed)
             {
@@ -152,14 +152,14 @@ public:
             }
             else
             {
-                primaryBtn.setButtonText("Download & Load");
-                primaryBtn.setTooltip("Download library from owmbaudio.com and load straight into the Sampler");
-                primaryBtn.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::accentBlue.withAlpha(0.26f));
+                primaryBtn.setButtonText("Download & Rack");
+                primaryBtn.setTooltip("Download library from owmbaudio.com and load straight into a new Sampler Rack slot");
+                primaryBtn.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::accentBlue.withAlpha(0.30f));
                 primaryBtn.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::textPrimary);
             }
 
-            rackBtn.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::bgHeader);
-            rackBtn.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::textPrimary);
+            rackBtn.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::bgDark.withAlpha(0.6f));
+            rackBtn.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::textSecondary);
         }
 
         const bool hasPreview = item.previewUrl.isNotEmpty();
@@ -460,20 +460,20 @@ public:
         auto bounds = getLocalBounds().reduced(1);
 
         // Preview button pinned bottom-right of cover image
-        previewBtn.setBounds(bounds.getRight() - 62, bounds.getY() + 84, 54, 24);
+        previewBtn.setBounds(bounds.getRight() - 66, bounds.getY() + 82, 58, 25);
 
-        // Footer action buttons
-        auto footer = bounds.withTrimmedTop(bounds.getHeight() - 39).reduced(11, 4);
+        // Footer action buttons (roomier hierarchy: Load to Rack primary, Sampler secondary)
+        auto footer = bounds.withTrimmedTop(bounds.getHeight() - 42).reduced(11, 5);
         if (snapshot.isDownloading)
         {
             cancelBtn.setBounds(footer.removeFromRight(26).reduced(0, 1));
         }
         else if (!snapshot.isExtracting)
         {
-            auto rackArea = footer.removeFromRight(62);
+            auto samplerArea = footer.removeFromRight(66);
             footer.removeFromRight(6);
             primaryBtn.setBounds(footer);
-            rackBtn.setBounds(rackArea);
+            rackBtn.setBounds(samplerArea);
         }
     }
 
@@ -484,8 +484,8 @@ private:
     bool selected { false };
     bool hovered { false };
 
-    juce::TextButton primaryBtn { "Download & Load" };
-    juce::TextButton rackBtn { "+ Rack" };
+    juce::TextButton primaryBtn { "Download & Rack" };
+    juce::TextButton rackBtn { "Sampler" };
     juce::TextButton cancelBtn { "X" };
     juce::TextButton previewBtn { "Play" };
 };
@@ -595,14 +595,14 @@ public:
         addAndMakeVisible(descEditor);
 
         loadPrimaryBtn.onClick = [this] {
-            if (hasItem) owner.downloadOrLoadLibrary(currentItem.slug, false, false);
+            if (hasItem) owner.downloadOrLoadLibrary(currentItem.slug, true, false);
         };
         addAndMakeVisible(loadPrimaryBtn);
 
-        addRackBtn.setButtonText("+ Add to Sampler Rack");
-        addRackBtn.setTooltip("Download (if needed) and create a new Sampler Rack slot");
+        addRackBtn.setButtonText("Replace Current Sampler");
+        addRackBtn.setTooltip("Load into the currently active Sampler slot instead of adding a new Rack slot");
         addRackBtn.onClick = [this] {
-            if (hasItem) owner.downloadOrLoadLibrary(currentItem.slug, true, false);
+            if (hasItem) owner.downloadOrLoadLibrary(currentItem.slug, false, false);
         };
         addAndMakeVisible(addRackBtn);
 
@@ -692,17 +692,19 @@ public:
         else if (currentItem.isExtracting)
             loadPrimaryBtn.setButtonText("Extracting...");
         else if (currentItem.isInstalled)
-            loadPrimaryBtn.setButtonText("Load into Sampler");
+            loadPrimaryBtn.setButtonText("Load to Rack");
         else
-            loadPrimaryBtn.setButtonText("Download & Load to Sampler");
+            loadPrimaryBtn.setButtonText("Download & Load to Rack");
 
         loadPrimaryBtn.setColour(juce::TextButton::buttonColourId,
-                                 (currentItem.isInstalled ? OpenWavLookAndFeel::accentCyan : OpenWavLookAndFeel::accentBlue).withAlpha(0.28f));
+                                 (currentItem.isInstalled ? OpenWavLookAndFeel::accentCyan : OpenWavLookAndFeel::accentBlue).withAlpha(0.32f));
         loadPrimaryBtn.setColour(juce::TextButton::textColourOffId,
-                                 currentItem.isInstalled ? OpenWavLookAndFeel::accentCyan.brighter(0.2f) : OpenWavLookAndFeel::textPrimary);
+                                 currentItem.isInstalled ? OpenWavLookAndFeel::accentCyan.brighter(0.25f) : OpenWavLookAndFeel::textPrimary);
 
         addRackBtn.setVisible(true);
         addRackBtn.setEnabled(!busy);
+        addRackBtn.setColour(juce::TextButton::buttonColourId, OpenWavLookAndFeel::bgDark.withAlpha(0.65f));
+        addRackBtn.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::textSecondary);
 
         const bool hasPreview = currentItem.previewUrl.isNotEmpty();
         previewBtn.setVisible(hasPreview);
@@ -859,7 +861,7 @@ public:
         area.removeFromTop(8);
 
         // Compute exact height required for visible bottom action buttons so none clip
-        int bottomH = 32 + 6 + 28; // loadPrimaryBtn + gap + addRackBtn
+        int bottomH = 36 + 6 + 26; // loadPrimaryBtn (Rack) + gap + secondary Sampler btn
         if (previewBtn.isVisible())
             bottomH += 6 + 28;
         if (currentItem.isInstalled)
@@ -894,9 +896,9 @@ public:
             bottom.removeFromBottom(6);
         }
 
-        addRackBtn.setBounds(bottom.removeFromBottom(28));
+        addRackBtn.setBounds(bottom.removeFromBottom(26));
         bottom.removeFromBottom(6);
-        loadPrimaryBtn.setBounds(bottom.removeFromBottom(32));
+        loadPrimaryBtn.setBounds(bottom.removeFromBottom(36));
 
         // Tag pills above bottom actions
         if (!tagButtons.empty())
@@ -942,8 +944,8 @@ private:
     juce::TextEditor descEditor;
     std::vector<std::unique_ptr<juce::TextButton>> tagButtons;
 
-    juce::TextButton loadPrimaryBtn { "Download & Load to Sampler" };
-    juce::TextButton addRackBtn { "+ Add to Sampler Rack" };
+    juce::TextButton loadPrimaryBtn { "Download & Load to Rack" };
+    juce::TextButton addRackBtn { "Replace Current Sampler" };
     juce::TextButton previewBtn { "Preview Audio" };
     juce::TextButton scanToLibBtn { "Add to Local Library" };
     juce::TextButton revealBtn { "Open Folder" };
@@ -1189,7 +1191,7 @@ void CommunityLibrariesComponent::paint(juce::Graphics& g)
 void CommunityLibrariesComponent::resized()
 {
     auto area = getLocalBounds();
-    auto topBar = area.removeFromTop(86).reduced(14, 8);
+    auto topBar = area.removeFromTop(90).reduced(16, 10);
 
     // Row 1: Title, owmbaudio.com link, status, right actions
     auto row1 = topBar.removeFromTop(30);
@@ -1260,7 +1262,7 @@ void CommunityLibrariesComponent::resized()
     const bool showInspector = (area.getWidth() >= 760 && !allLibraries.empty());
     if (showInspector)
     {
-        int inspectorW = juce::jlimit(260, 320, area.getWidth() / 3);
+        int inspectorW = juce::jlimit(280, 340, area.getWidth() / 3);
         inspectorPanel->setVisible(true);
         inspectorPanel->setBounds(area.removeFromRight(inspectorW));
     }

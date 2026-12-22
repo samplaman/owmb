@@ -553,6 +553,25 @@ public:
     double getRecordingDurationSeconds() const;
     void getLiveInputLevels(float& leftLevel, float& rightLevel) const;
     bool getRecentInputSamplesForTuner(float* dest, int numSamples, double& sampleRate) const;
+
+    // Independent Editor Preview Transport (separate from main transport bar)
+    void playEditorPreview(const juce::AudioBuffer<float>& buffer, double sampleRate,
+                           double startRatio, double endRatio, bool loop);
+    void stopEditorPreview();
+    void setEditorPreviewLooping(bool loop);
+    void setEditorPreviewRange(double startRatio, double endRatio);
+    bool isEditorPreviewPlaying() const { return editorPreviewPlaying.load(std::memory_order_relaxed); }
+    double getEditorPreviewPositionRatio() const;
+    void setEditorPreviewPositionRatio(double ratio);
+
+    // Independent Per-Lane Recorder Transports (each lane has its own voice & playhead)
+    static constexpr int kMaxLaneVoices = 16;
+    void playLanePreview(int laneIndex, const juce::AudioBuffer<float>& buffer, double sampleRate,
+                         double startRatio, double endRatio);
+    void stopLanePreview(int laneIndex);
+    void stopAllLanePreviews();
+    bool isLanePreviewPlaying(int laneIndex) const;
+    double getLanePreviewPositionRatio(int laneIndex) const;
     bool getRecordedBufferCopy(juce::AudioBuffer<float>& destBuffer, double& sampleRate) const;
     juce::File saveRecordingToWav(const juce::String& baseFileName);
     void playMetronomeClick(bool isAccent = false);
@@ -662,6 +681,28 @@ private:
     static constexpr int kTunerRingSize = 4096;
     std::array<float, kTunerRingSize> tunerRingBuffer {};
     std::atomic<int> tunerWritePosition { 0 };
+
+    // Independent Editor Preview Voice (lock-free try-lock on audio thread)
+    mutable juce::CriticalSection editorPreviewLock;
+    juce::AudioBuffer<float> editorPreviewBuffer;
+    double editorPreviewSampleRate { 44100.0 };
+    std::atomic<double> editorPreviewPos { 0.0 };
+    std::atomic<int> editorPreviewStart { 0 };
+    std::atomic<int> editorPreviewEnd { 0 };
+    std::atomic<bool> editorPreviewLoop { false };
+    std::atomic<bool> editorPreviewPlaying { false };
+
+    struct LanePreviewVoice
+    {
+        mutable juce::CriticalSection lock;
+        juce::AudioBuffer<float> buffer;
+        double sampleRate { 44100.0 };
+        std::atomic<double> pos { 0.0 };
+        std::atomic<int> start { 0 };
+        std::atomic<int> end { 0 };
+        std::atomic<bool> playing { false };
+    };
+    std::array<LanePreviewVoice, kMaxLaneVoices> lanePreviewVoices;
 
     juce::Reverb reverbDSP;
     juce::Reverb::Parameters reverbParams;

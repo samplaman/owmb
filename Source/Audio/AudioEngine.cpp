@@ -1487,6 +1487,107 @@ void AudioEngine::processNextAudioBlock(juce::AudioBuffer<float>& outputBuffer,
             outputBuffer.applyGain(1, 0, numSamples, masterGainR);
     }
 
+    // Mix independent Editor preview voice (completely separate from main transport)
+    if (editorPreviewPlaying.load(std::memory_order_relaxed) && outChannels > 0 && numSamples > 0)
+    {
+        const juce::ScopedTryLock sl(editorPreviewLock);
+        if (sl.isLocked() && editorPreviewBuffer.getNumSamples() > 1)
+        {
+            const int srcTotal = editorPreviewBuffer.getNumSamples();
+            const int srcCh = editorPreviewBuffer.getNumChannels();
+            const int startS = juce::jlimit(0, srcTotal - 1, editorPreviewStart.load(std::memory_order_relaxed));
+            const int endS = juce::jlimit(startS + 1, srcTotal, editorPreviewEnd.load(std::memory_order_relaxed));
+            const bool loop = editorPreviewLoop.load(std::memory_order_relaxed);
+            const double engSr = std::max(1000.0, engineSampleRateAtomic.load(std::memory_order_relaxed));
+            const double rateRatio = (editorPreviewSampleRate > 0.0 ? editorPreviewSampleRate : engSr) / engSr;
+
+            double pos = editorPreviewPos.load(std::memory_order_relaxed);
+            const float* srcL = editorPreviewBuffer.getReadPointer(0);
+            const float* srcR = (srcCh >= 2) ? editorPreviewBuffer.getReadPointer(1) : srcL;
+            float* dstL = outputBuffer.getWritePointer(0);
+            float* dstR = (outChannels >= 2) ? outputBuffer.getWritePointer(1) : nullptr;
+
+            bool stillPlaying = true;
+            for (int i = 0; i < numSamples; ++i)
+            {
+                if (pos >= static_cast<double>(endS))
+                {
+                    if (loop)
+                        pos = static_cast<double>(startS) + std::fmod(pos - static_cast<double>(startS),
+                                                                      static_cast<double>(std::max(1, endS - startS)));
+                    else
+                    {
+                        stillPlaying = false;
+                        break;
+                    }
+                }
+                const int idx0 = juce::jlimit(0, srcTotal - 1, static_cast<int>(pos));
+                const int idx1 = std::min(srcTotal - 1, idx0 + 1);
+                const float frac = static_cast<float>(pos - static_cast<double>(idx0));
+                const float sL = srcL[idx0] + (srcL[idx1] - srcL[idx0]) * frac;
+                dstL[i] += sL;
+                if (dstR != nullptr)
+                {
+                    const float sR = srcR[idx0] + (srcR[idx1] - srcR[idx0]) * frac;
+                    dstR[i] += sR;
+                }
+                pos += rateRatio;
+            }
+
+            editorPreviewPos.store(pos, std::memory_order_relaxed);
+            if (!stillPlaying)
+                editorPreviewPlaying.store(false, std::memory_order_relaxed);
+        }
+    }
+
+    // Mix independent per-lane Recorder transport voices
+    if (outChannels > 0 && numSamples > 0)
+    {
+        const double engSr = std::max(1000.0, engineSampleRateAtomic.load(std::memory_order_relaxed));
+        float* dstL = outputBuffer.getWritePointer(0);
+        float* dstR = (outChannels >= 2) ? outputBuffer.getWritePointer(1) : nullptr;
+
+        for (auto& lv : lanePreviewVoices)
+        {
+            if (!lv.playing.load(std::memory_order_relaxed))
+                continue;
+            const juce::ScopedTryLock sl(lv.lock);
+            if (!sl.isLocked() || lv.buffer.getNumSamples() <= 1)
+                continue;
+
+            const int srcTotal = lv.buffer.getNumSamples();
+            const int srcCh = lv.buffer.getNumChannels();
+            const int startS = juce::jlimit(0, srcTotal - 1, lv.start.load(std::memory_order_relaxed));
+            const int endS = juce::jlimit(startS + 1, srcTotal, lv.end.load(std::memory_order_relaxed));
+            const double rateRatio = (lv.sampleRate > 0.0 ? lv.sampleRate : engSr) / engSr;
+
+            double pos = lv.pos.load(std::memory_order_relaxed);
+            const float* srcL = lv.buffer.getReadPointer(0);
+            const float* srcR = (srcCh >= 2) ? lv.buffer.getReadPointer(1) : srcL;
+
+            bool stillPlaying = true;
+            for (int i = 0; i < numSamples; ++i)
+            {
+                if (pos >= static_cast<double>(endS))
+                {
+                    stillPlaying = false;
+                    break;
+                }
+                const int idx0 = juce::jlimit(0, srcTotal - 1, static_cast<int>(pos));
+                const int idx1 = std::min(srcTotal - 1, idx0 + 1);
+                const float frac = static_cast<float>(pos - static_cast<double>(idx0));
+                dstL[i] += srcL[idx0] + (srcL[idx1] - srcL[idx0]) * frac;
+                if (dstR != nullptr)
+                    dstR[i] += srcR[idx0] + (srcR[idx1] - srcR[idx0]) * frac;
+                pos += rateRatio;
+            }
+
+            lv.pos.store(pos, std::memory_order_relaxed);
+            if (!stillPlaying)
+                lv.playing.store(false, std::memory_order_relaxed);
+        }
+    }
+
     const float mainPkL = outputBuffer.getMagnitude(0, 0, numSamples);
     const float mainPkR = (outChannels >= 2) ? outputBuffer.getMagnitude(1, 0, numSamples) : mainPkL;
     if (mainPkL > masterPeakLeftAtomic.load(std::memory_order_relaxed))
@@ -5532,8 +5633,8 @@ bool AudioEngine::swapStereoChannelsSelection(double startRatio, double endRatio
         return false;
 
     const int totalSamples = loadedVoice->buffer.getNumSamples();
-    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
-    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(std::llround(startRatio * totalSamples)));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(std::llround(endRatio * totalSamples)));
     const int len = endIdx - startIdx;
     if (len <= 0) return false;
 
@@ -5556,8 +5657,8 @@ bool AudioEngine::invertChannelPhaseSelection(double startRatio, double endRatio
         return false;
 
     const int totalSamples = loadedVoice->buffer.getNumSamples();
-    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
-    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(std::llround(startRatio * totalSamples)));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(std::llround(endRatio * totalSamples)));
     const int len = endIdx - startIdx;
     if (len <= 0) return false;
 
@@ -5577,8 +5678,8 @@ bool AudioEngine::adjustStereoWidthSelection(double startRatio, double endRatio,
         return false;
 
     const int totalSamples = loadedVoice->buffer.getNumSamples();
-    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
-    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(std::llround(startRatio * totalSamples)));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(std::llround(endRatio * totalSamples)));
     const int len = endIdx - startIdx;
     if (len <= 0) return false;
 
@@ -5605,8 +5706,8 @@ bool AudioEngine::softClipSelection(double startRatio, double endRatio, float dr
         return false;
 
     const int totalSamples = loadedVoice->buffer.getNumSamples();
-    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
-    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(std::llround(startRatio * totalSamples)));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(std::llround(endRatio * totalSamples)));
     const int len = endIdx - startIdx;
     if (len <= 0) return false;
 
@@ -5632,8 +5733,8 @@ bool AudioEngine::hardLimitSelection(double startRatio, double endRatio, float c
         return false;
 
     const int totalSamples = loadedVoice->buffer.getNumSamples();
-    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
-    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(std::llround(startRatio * totalSamples)));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(std::llround(endRatio * totalSamples)));
     const int len = endIdx - startIdx;
     if (len <= 0) return false;
 
@@ -5657,8 +5758,8 @@ bool AudioEngine::tiltEqSelection(double startRatio, double endRatio, float tilt
         return false;
 
     const int totalSamples = loadedVoice->buffer.getNumSamples();
-    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
-    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(std::llround(startRatio * totalSamples)));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(std::llround(endRatio * totalSamples)));
     const int len = endIdx - startIdx;
     if (len <= 0) return false;
 
@@ -5692,8 +5793,8 @@ bool AudioEngine::bitcrushSelection(double startRatio, double endRatio, int bits
         return false;
 
     const int totalSamples = loadedVoice->buffer.getNumSamples();
-    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
-    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(std::llround(startRatio * totalSamples)));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(std::llround(endRatio * totalSamples)));
     const int len = endIdx - startIdx;
     if (len <= 0) return false;
 
@@ -5725,8 +5826,8 @@ bool AudioEngine::deClickEdgesSelection(double startRatio, double endRatio, doub
         return false;
 
     const int totalSamples = loadedVoice->buffer.getNumSamples();
-    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
-    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(std::llround(startRatio * totalSamples)));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(std::llround(endRatio * totalSamples)));
     const int len = endIdx - startIdx;
     if (len < 4) return false;
 
@@ -5757,8 +5858,8 @@ bool AudioEngine::copySelectionToClipboard(double startRatio, double endRatio)
         return false;
 
     const int totalSamples = loadedVoice->buffer.getNumSamples();
-    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
-    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(std::llround(startRatio * totalSamples)));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(std::llround(endRatio * totalSamples)));
     const int len = endIdx - startIdx;
     if (len <= 0) return false;
 
@@ -5817,8 +5918,8 @@ bool AudioEngine::deleteSelection(double startRatio, double endRatio)
         return false;
 
     const int totalSamples = loadedVoice->buffer.getNumSamples();
-    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
-    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(std::llround(startRatio * totalSamples)));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(std::llround(endRatio * totalSamples)));
     const int tailLen = totalSamples - endIdx;
     const int newTotal = startIdx + tailLen;
     if (newTotal < 16) return false; // Never delete the entire buffer to zero
@@ -5879,8 +5980,8 @@ bool AudioEngine::duplicateSelection(double startRatio, double endRatio)
         return false;
 
     const int totalSamples = loadedVoice->buffer.getNumSamples();
-    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
-    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(std::llround(startRatio * totalSamples)));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(std::llround(endRatio * totalSamples)));
     const int len = endIdx - startIdx;
     const int tailLen = totalSamples - endIdx;
     const int numCh = loadedVoice->buffer.getNumChannels();
@@ -5909,8 +6010,8 @@ bool AudioEngine::fadeSelectionLinear(double startRatio, double endRatio, bool i
         return false;
 
     const int totalSamples = loadedVoice->buffer.getNumSamples();
-    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
-    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(std::llround(startRatio * totalSamples)));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(std::llround(endRatio * totalSamples)));
     const int len = endIdx - startIdx;
     if (len < 2) return false;
 
@@ -5937,8 +6038,8 @@ bool AudioEngine::normalizeRmsSelection(double startRatio, double endRatio, floa
         return false;
 
     const int totalSamples = loadedVoice->buffer.getNumSamples();
-    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
-    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(std::llround(startRatio * totalSamples)));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(std::llround(endRatio * totalSamples)));
     const int len = endIdx - startIdx;
     const int numCh = loadedVoice->buffer.getNumChannels();
     if (len <= 0 || numCh <= 0) return false;
@@ -5974,8 +6075,8 @@ bool AudioEngine::noiseGateSelection(double startRatio, double endRatio, float t
         return false;
 
     const int totalSamples = loadedVoice->buffer.getNumSamples();
-    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
-    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(std::llround(startRatio * totalSamples)));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(std::llround(endRatio * totalSamples)));
     const int len = endIdx - startIdx;
     const int numCh = loadedVoice->buffer.getNumChannels();
     if (len <= 0) return false;
@@ -6015,8 +6116,8 @@ bool AudioEngine::extractChannelToBoth(double startRatio, double endRatio, int s
         return false;
 
     const int totalSamples = loadedVoice->buffer.getNumSamples();
-    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(startRatio * totalSamples));
-    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(endRatio * totalSamples));
+    const int startIdx = juce::jlimit(0, totalSamples - 1, static_cast<int>(std::llround(startRatio * totalSamples)));
+    const int endIdx = juce::jlimit(startIdx + 1, totalSamples, static_cast<int>(std::llround(endRatio * totalSamples)));
     const int len = endIdx - startIdx;
     if (len <= 0) return false;
 
@@ -6305,6 +6406,124 @@ bool AudioEngine::getRecentInputSamplesForTuner(float* dest, int numSamples, dou
         readPos = (readPos + 1) & (kTunerRingSize - 1);
     }
     return true;
+}
+
+void AudioEngine::playEditorPreview(const juce::AudioBuffer<float>& buffer, double sampleRate,
+                                    double startRatio, double endRatio, bool loop)
+{
+    if (buffer.getNumSamples() <= 1 || buffer.getNumChannels() <= 0)
+        return;
+
+    const juce::ScopedLock sl(editorPreviewLock);
+    editorPreviewBuffer.makeCopyOf(buffer);
+    editorPreviewSampleRate = (sampleRate > 0.0) ? sampleRate : 44100.0;
+    const int total = editorPreviewBuffer.getNumSamples();
+    const int s0 = juce::jlimit(0, total - 1, static_cast<int>(juce::jlimit(0.0, 0.999, startRatio) * total));
+    const int s1 = juce::jlimit(s0 + 1, total, static_cast<int>(juce::jlimit(0.001, 1.0, endRatio) * total));
+    editorPreviewStart.store(s0, std::memory_order_relaxed);
+    editorPreviewEnd.store(s1, std::memory_order_relaxed);
+    editorPreviewPos.store(static_cast<double>(s0), std::memory_order_relaxed);
+    editorPreviewLoop.store(loop, std::memory_order_relaxed);
+    editorPreviewPlaying.store(true, std::memory_order_relaxed);
+}
+
+void AudioEngine::stopEditorPreview()
+{
+    editorPreviewPlaying.store(false, std::memory_order_relaxed);
+    editorPreviewPos.store(static_cast<double>(editorPreviewStart.load(std::memory_order_relaxed)),
+                           std::memory_order_relaxed);
+}
+
+void AudioEngine::setEditorPreviewLooping(bool loop)
+{
+    editorPreviewLoop.store(loop, std::memory_order_relaxed);
+}
+
+void AudioEngine::setEditorPreviewRange(double startRatio, double endRatio)
+{
+    const juce::ScopedTryLock sl(editorPreviewLock);
+    if (!sl.isLocked() || editorPreviewBuffer.getNumSamples() <= 1)
+        return;
+    const int total = editorPreviewBuffer.getNumSamples();
+    const int s0 = juce::jlimit(0, total - 1, static_cast<int>(juce::jlimit(0.0, 0.999, startRatio) * total));
+    const int s1 = juce::jlimit(s0 + 1, total, static_cast<int>(juce::jlimit(0.001, 1.0, endRatio) * total));
+    editorPreviewStart.store(s0, std::memory_order_relaxed);
+    editorPreviewEnd.store(s1, std::memory_order_relaxed);
+}
+
+double AudioEngine::getEditorPreviewPositionRatio() const
+{
+    const juce::ScopedTryLock sl(editorPreviewLock);
+    if (!sl.isLocked() || editorPreviewBuffer.getNumSamples() <= 0)
+        return 0.0;
+    return juce::jlimit(0.0, 1.0,
+                        editorPreviewPos.load(std::memory_order_relaxed)
+                            / static_cast<double>(editorPreviewBuffer.getNumSamples()));
+}
+
+void AudioEngine::setEditorPreviewPositionRatio(double ratio)
+{
+    const juce::ScopedTryLock sl(editorPreviewLock);
+    if (!sl.isLocked() || editorPreviewBuffer.getNumSamples() <= 0)
+        return;
+    const int total = editorPreviewBuffer.getNumSamples();
+    editorPreviewPos.store(juce::jlimit(0.0, 1.0, ratio) * static_cast<double>(total - 1),
+                           std::memory_order_relaxed);
+}
+
+void AudioEngine::playLanePreview(int laneIndex, const juce::AudioBuffer<float>& buffer, double sampleRate,
+                                  double startRatio, double endRatio)
+{
+    if (laneIndex < 0 || buffer.getNumSamples() <= 1 || buffer.getNumChannels() <= 0)
+        return;
+
+    auto& lv = lanePreviewVoices[static_cast<size_t>(laneIndex % kMaxLaneVoices)];
+    const juce::ScopedLock sl(lv.lock);
+    lv.buffer.makeCopyOf(buffer);
+    lv.sampleRate = (sampleRate > 0.0) ? sampleRate : 44100.0;
+    const int total = lv.buffer.getNumSamples();
+    const int s0 = juce::jlimit(0, total - 1, static_cast<int>(juce::jlimit(0.0, 0.999, startRatio) * total));
+    const int s1 = juce::jlimit(s0 + 1, total, static_cast<int>(juce::jlimit(0.001, 1.0, endRatio) * total));
+    lv.start.store(s0, std::memory_order_relaxed);
+    lv.end.store(s1, std::memory_order_relaxed);
+    lv.pos.store(static_cast<double>(s0), std::memory_order_relaxed);
+    lv.playing.store(true, std::memory_order_relaxed);
+}
+
+void AudioEngine::stopLanePreview(int laneIndex)
+{
+    if (laneIndex < 0)
+        return;
+    auto& lv = lanePreviewVoices[static_cast<size_t>(laneIndex % kMaxLaneVoices)];
+    lv.playing.store(false, std::memory_order_relaxed);
+    lv.pos.store(static_cast<double>(lv.start.load(std::memory_order_relaxed)), std::memory_order_relaxed);
+}
+
+void AudioEngine::stopAllLanePreviews()
+{
+    for (auto& lv : lanePreviewVoices)
+    {
+        lv.playing.store(false, std::memory_order_relaxed);
+        lv.pos.store(static_cast<double>(lv.start.load(std::memory_order_relaxed)), std::memory_order_relaxed);
+    }
+}
+
+bool AudioEngine::isLanePreviewPlaying(int laneIndex) const
+{
+    if (laneIndex < 0)
+        return false;
+    return lanePreviewVoices[static_cast<size_t>(laneIndex % kMaxLaneVoices)].playing.load(std::memory_order_relaxed);
+}
+
+double AudioEngine::getLanePreviewPositionRatio(int laneIndex) const
+{
+    if (laneIndex < 0)
+        return 0.0;
+    const auto& lv = lanePreviewVoices[static_cast<size_t>(laneIndex % kMaxLaneVoices)];
+    const juce::ScopedTryLock sl(lv.lock);
+    if (!sl.isLocked() || lv.buffer.getNumSamples() <= 0)
+        return 0.0;
+    return juce::jlimit(0.0, 1.0, lv.pos.load(std::memory_order_relaxed) / static_cast<double>(lv.buffer.getNumSamples()));
 }
 
 bool AudioEngine::getRecordedBufferCopy(juce::AudioBuffer<float>& destBuffer, double& sampleRate) const
