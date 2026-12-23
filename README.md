@@ -6,8 +6,8 @@
 
 Explore the main views inside OWMB (or press `Cmd/Ctrl + K` anywhere to open the Quick Command Palette):
 
-### 1. List Browser, Folders & Waveform Transport
-Browse your samples in a clean list or folder tree with instant search, multi-tag filtering (AND/OR), and format filters (`.WAV`, `.MP3`, `.FLAC`, `.OGG`, `.AIFF`). Preview sounds on the bottom waveform bar with auto-slicing and Loris resynthesis, and drag files straight into your DAW.
+### 1. List Browser, Folders, Waveform Transport & Recall Pads
+Browse your samples in a clean list or folder tree with instant search, multi-tag filtering (AND/OR), and format filters (`.WAV`, `.MP3`, `.FLAC`, `.OGG`, `.AIFF`). Preview sounds on the bottom waveform bar with auto-slicing and Loris resynthesis, drag files straight into your DAW, or stash samples and editor selections on the persistent 16-slot **Recall Pads** strip directly below the transport.
 
 ![OWMB List Browser View](docs/screenshots/01-list-browser.png)
 
@@ -26,8 +26,8 @@ Discover, preview, download, and manage community-contributed sample packs and m
 
 ![OWMB Community Libraries View](docs/screenshots/11-community-libraries.png)
 
-### 4. Audio Recorder & EQ
-Record stereo audio straight into OWMB with live input meters, a count-in metronome, low-cut filter, live oscilloscope, and parametric EQ.
+### 4. Multi-Lane Instrument Recorder, Projects & Chromatic Tuner
+Capture multi-take instrument sessions across independent scrollable lanes—each with its own playback transport, waveform trim handles (`S`/`E`), **ARM/Play/Edit/Dup/M/X** controls, and inline **Root / Auto Pitch / Key Range / Velocity Range / RR** Sample Map assignment. Includes `.owmbrec` **New / Open / Save / Save As** project persistence, live stereo input meters, count-in metronome, and a built-in real-time **YIN Chromatic Tuner** with one-click **Use Root**.
 
 ![OWMB Audio Sample Recorder & EQ View](docs/screenshots/04-recorder-eq.png)
 
@@ -37,7 +37,7 @@ Inspect any sample's acoustic traits with a radar chart showing Zero Crossing Ra
 ![OWMB Acoustic Fingerprint & Analysis View](docs/screenshots/05-acoustic-analysis.png)
 
 ### 6. Waveform & Spectral Audio Editor
-Edit samples with multi-step **Undo/Redo** (`Cmd/Ctrl+Z`), Peak dBFS & RMS readouts, zoom/scroll, zero-crossing snapping, fades, **Loop Seam** auditioning, crop/reverse/normalize/trim, and direct **Save to Library** or **Send to Sample Map** buttons. Switch to **Spectral View** to draw, move, or resize Box, Time, Frequency, Lasso, and Oval selections to heal, denoise, de-harmonic, isolate, boost, or remove frequencies.
+Edit files explicitly sent to the Editor with an **independent Play / Stop / Loop transport**, multi-step **Undo/Redo** (`Cmd/Ctrl+Z`), Peak dBFS & RMS readouts, zoom/scroll, zero-crossing snapping, **Delete Selection** (ripple delete), **Drag Sel** (drag time selections straight to Recall Pads, Sample Map, or your DAW), **Loop Seam** auditioning, crop/reverse/normalize/trim, **Send to Recorder** round-trip editing, and **Save to Library** or **Send to Sample Map**. Switch to **Spectral View** to draw, move, or resize Box, Time, Frequency, Lasso, and Oval selections to heal, denoise, de-click, de-clip, de-plosive, de-ess, de-bleed, isolate, boost, or remove frequencies.
 
 ![OWMB Waveform Editor & Slicer View](docs/screenshots/06-waveform-editor.png)
 ![OWMB Spectral Audio Editor View](docs/screenshots/07-spectral-editor.png)
