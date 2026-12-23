@@ -21,6 +21,11 @@ Browse, preview, and download soundbanks and sample packs from cloud storage dir
 
 ![OWMB Online Soundbank Library View](docs/screenshots/03-online-library.png)
 
+### 3b. OWMB Community Libraries (owmbaudio.com)
+Discover, preview, download, and manage community-contributed sample packs and multi-sampled instruments directly inside OWMB, with one-click **Load to Rack** (or **Replace Current Sampler**), category/format filtering, tags, and a built-in detail inspector.
+
+![OWMB Community Libraries View](docs/screenshots/11-community-libraries.png)
+
 ### 4. Audio Recorder & EQ
 Record stereo audio straight into OWMB with live input meters, a count-in metronome, low-cut filter, live oscilloscope, and parametric EQ.
 
@@ -56,6 +61,17 @@ Shape your sampler instruments in real time with a reorderable effects rack feat
 - **Modulation & Pitch**: **Stereo Chorus**, **Analog Phaser**, **Pitch Harmonizer**, **Tremolo & Auto-Panner**, and **Metallic Ring Modulator**.
 
 ![OWMB Effects Rack View](docs/screenshots/09-effects-rack.png)
+
+### 8b. Multi-Instrument Sampler Rack
+Load and layer multiple instruments simultaneously across independent MIDI channels and stereo output buses, with per-slot Gain, Pan, Transpose, Attack/Release, Mute/Solo, and direct **Edit Map** access.
+
+![OWMB Sampler Rack Multi-Instrument View](docs/screenshots/12-sampler-rack.png)
+![OWMB Sampler Rack Single Instrument View](docs/screenshots/12-sampler-rack-single.png)
+
+### 8c. Multi-Out & 8-Bus Stereo Mixer
+Route rack instruments across 8 independent stereo output buses (`OUT 1-2` through `OUT 15-16`) with dedicated faders, pan knobs, Mute/Solo, **Sum Inactive** toggle, **Auto-Route**, and Master metering.
+
+![OWMB Multi-Out & 8-Bus Mixer View](docs/screenshots/13-multi-out-mixer.png)
 
 ### 9. Cue Sheet (Used Samples Spreadsheet)
 Keep track of every sample and trimmed region used in your project for post-production documentation. Automatically logs samples sent to the Sample Map, auto-sliced, or saved from the Editor; lets you edit **Scene / Track** and **Notes** inline, audition cues, and export a **CSV** spreadsheet.
@@ -261,7 +277,11 @@ owmb/
 │       ├── 07-spectral-editor.png
 │       ├── 08-sample-map.png
 │       ├── 09-effects-rack.png
-│       └── 10-cue-sheet.png
+│       ├── 10-cue-sheet.png
+│       ├── 11-community-libraries.png
+│       ├── 12-sampler-rack-single.png
+│       ├── 12-sampler-rack.png
+│       └── 13-multi-out-mixer.png
 └── Source/
     ├── Audio/                  # Asynchronous disk read-ahead sample transport engine
     │   ├── AudioEngine.h / .cpp
