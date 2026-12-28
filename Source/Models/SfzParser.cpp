@@ -137,7 +137,7 @@ juce::String preprocessSfzRecursive(const juce::File& file,
         {
             auto incPath = normalizePathSlashes(trimmed.substring(8));
             for (const auto& kv : defines)
-                incPath = incPath.replace(kv.first, kv.second);
+                incPath = incPath.replace("$" + kv.first, kv.second);
 
             auto incFile = baseDir.getChildFile(incPath);
             if (incFile.existsAsFile())
@@ -148,13 +148,14 @@ juce::String preprocessSfzRecursive(const juce::File& file,
         juce::String expanded = line;
         if (!defines.empty() && expanded.containsChar('$'))
         {
-            // Expand longest variable names first to avoid prefix collisions
+            // Expand longest variable names first to avoid prefix collisions.
+            // SFZ references a #define as $name, so the stored name is matched with its $.
             std::vector<std::pair<juce::String, juce::String>> sorted(defines.begin(), defines.end());
             std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
                 return a.first.length() > b.first.length();
             });
             for (const auto& kv : sorted)
-                expanded = expanded.replace(kv.first, kv.second);
+                expanded = expanded.replace("$" + kv.first, kv.second);
         }
 
         result << expanded << "\n";
