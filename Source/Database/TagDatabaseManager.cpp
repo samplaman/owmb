@@ -73,9 +73,27 @@ std::vector<MediaItem> TagDatabaseManager::getFilteredItems(const juce::String& 
     if (useSemanticSearch)
         scoredMatches.reserve(itemsMap.size());
 
+    // Trigram prefilter: for a literal keyword query the index is a correctness-preserving
+    // superset filter, so a large library is narrowed to a few hundred candidates instead of
+    // scanning every item. Semantic queries cannot be prefiltered (a semantic match does not
+    // require the keyword to appear in the text), so they keep the linear scan.
+    std::set<juce::String> candidates;
+    const bool useIndex = !useSemanticSearch && keyword.isNotEmpty()
+                          && keyword.length() >= SearchIndex::MinTrigramLength
+                          && searchIndex.isBuilt();
+    if (useIndex)
+    {
+        candidates = searchIndex.candidates(keyword);
+        if (candidates.empty())
+            return filtered;
+    }
+
     for (const auto& kv : itemsMap)
     {
         const auto& item = kv.second;
+
+        if (useIndex && candidates.find(item.id) == candidates.end())
+            continue;
 
         // 0. Skip hidden files (starting with '.')
         if (item.fileName.startsWith(".") || item.fileName.startsWithIgnoreCase("._"))
@@ -252,6 +270,7 @@ void TagDatabaseManager::addOrUpdateItem(const MediaItem& item)
     {
         const juce::ScopedLock sl(lock);
         itemsMap[item.id] = item;
+        searchIndex.upsert(item);
     }
     notifyIndexUpdated();
     notifyTagsUpdated();
@@ -266,6 +285,7 @@ void TagDatabaseManager::addItems(const std::vector<MediaItem>& items, bool save
         for (const auto& item : items)
         {
             itemsMap[item.id] = item;
+            searchIndex.upsert(item);
         }
     }
     if (notifyListeners)
@@ -293,6 +313,7 @@ void TagDatabaseManager::addTagToItem(const juce::String& itemId, const juce::St
         if (it != itemsMap.end())
         {
             it->second.tags.insert(cleanedTag);
+            searchIndex.upsert(it->second);
         }
     }
     notifyIndexUpdated();
@@ -308,6 +329,7 @@ void TagDatabaseManager::removeTagFromItem(const juce::String& itemId, const juc
         if (it != itemsMap.end())
         {
             it->second.tags.erase(tag);
+            searchIndex.upsert(it->second);
         }
     }
     notifyIndexUpdated();
@@ -404,6 +426,7 @@ void TagDatabaseManager::removeMissingFiles()
         {
             if (!juce::File(it->second.filePath).existsAsFile())
             {
+                searchIndex.remove(it->second.id);
                 it = itemsMap.erase(it);
                 changed = true;
             }
@@ -427,6 +450,7 @@ void TagDatabaseManager::clearLibrary()
     {
         const juce::ScopedLock sl(lock);
         itemsMap.clear();
+        searchIndex.clear();
     }
     notifyIndexUpdated();
     notifyTagsUpdated();
@@ -439,6 +463,7 @@ void TagDatabaseManager::clearAllData()
         const juce::ScopedLock sl(lock);
         itemsMap.clear();
         scanFolders.clear();
+        searchIndex.clear();
     }
 
     auto dbFile = getDatabaseFile();
@@ -2126,6 +2151,8 @@ void TagDatabaseManager::loadFromFile()
         }
     }
 
+    searchIndex.rebuild(itemsMap);
+
     if (obj->hasProperty("scanFolders"))
     {
         auto foldersVar = obj->getProperty("scanFolders");
@@ -2286,7 +2313,10 @@ void TagDatabaseManager::removeScanFolder(const juce::String& folderPath)
                              normItem.startsWithIgnoreCase(normFolder) &&
                              (normFolder.endsWithChar('/') || normItem[normFolder.length()] == '/'));
             if (inFolder)
+            {
+                searchIndex.remove(it->second.id);
                 it = itemsMap.erase(it);
+            }
             else
                 ++it;
         }

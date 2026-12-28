@@ -227,6 +227,8 @@ target_sources(OpenWav PRIVATE
     Source/Models/HiseSampleMapFormat.cpp
     Source/Database/TagDatabaseManager.h
     Source/Database/TagDatabaseManager.cpp
+    Source/Database/SearchIndex.h
+    Source/Database/SearchIndex.cpp
     Source/Scanner/LibraryScanner.h
     Source/Scanner/LibraryScanner.cpp
     Source/Audio/AudioEngine.h

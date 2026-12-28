@@ -8,6 +8,7 @@
 #endif
 
 #include "../Models/MediaItem.h"
+#include "SearchIndex.h"
 #include <atomic>
 #include <memory>
 #include <vector>
@@ -123,6 +124,7 @@ private:
 
     mutable juce::CriticalSection lock;
     std::map<juce::String, MediaItem> itemsMap; // ID -> MediaItem
+    SearchIndex searchIndex;                    // Incremental trigram index over itemsMap
     std::set<juce::String> scanFolders;
     std::set<juce::String> excludedFolders;
     juce::String pixeldrainApiKey { "https://pixeldrain.com/d/BCLFaT9q" };
