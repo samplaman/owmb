@@ -15,6 +15,48 @@
 namespace openwav
 {
 
+// Peak buckets for a buffer at a fixed display resolution. Shared by the load paths and the editor
+// so every view draws the same shape.
+static void buildPeaks(WaveformPeaks& peaks, const juce::AudioBuffer<float>& buffer, int numPoints)
+{
+    const int numChannels = buffer.getNumChannels();
+    const int numSamples = buffer.getNumSamples();
+
+    if (numSamples <= 0 || numPoints <= 0)
+        return;
+
+    peaks.numChannels = numChannels;
+    peaks.numPoints = numPoints;
+    peaks.minLeft.assign(static_cast<size_t>(numPoints), 0.0f);
+    peaks.maxLeft.assign(static_cast<size_t>(numPoints), 0.0f);
+    peaks.minRight.assign(static_cast<size_t>(numPoints), 0.0f);
+    peaks.maxRight.assign(static_cast<size_t>(numPoints), 0.0f);
+
+    for (int p = 0; p < numPoints; ++p)
+    {
+        int sStart = static_cast<int>((static_cast<double>(p) / numPoints) * numSamples);
+        int sEnd = static_cast<int>((static_cast<double>(p + 1) / numPoints) * numSamples);
+        sEnd = juce::jlimit(sStart + 1, numSamples, sEnd);
+        const int numRead = sEnd - sStart;
+
+        const auto rL = buffer.findMinMax(0, sStart, numRead);
+        peaks.minLeft[static_cast<size_t>(p)] = rL.getStart();
+        peaks.maxLeft[static_cast<size_t>(p)] = rL.getEnd();
+
+        if (numChannels >= 2)
+        {
+            const auto rR = buffer.findMinMax(1, sStart, numRead);
+            peaks.minRight[static_cast<size_t>(p)] = rR.getStart();
+            peaks.maxRight[static_cast<size_t>(p)] = rR.getEnd();
+        }
+        else
+        {
+            peaks.minRight[static_cast<size_t>(p)] = peaks.minLeft[static_cast<size_t>(p)];
+            peaks.maxRight[static_cast<size_t>(p)] = peaks.maxLeft[static_cast<size_t>(p)];
+        }
+    }
+}
+
 static int getRootNoteFromFilename(const juce::String& filename)
 {
     return -1;
@@ -276,6 +318,9 @@ AudioEngine::~AudioEngine()
     }
 
     listeners.clear();
+
+    // Flush any peaks computed since the last throttled save.
+    waveformDiskCache.saveToFile();
 }
 
 void AudioEngine::timerCallback()
@@ -287,6 +332,22 @@ void AudioEngine::timerCallback()
         listeners.call([currentlyPlaying](AudioEngineListener& l) {
             l.playbackStateChanged(currentlyPlaying);
         });
+    }
+
+    // The peak store runs on worker threads, so the disk write is batched here on the message
+    // thread: save at most every 20 seconds, prune stale entries every 10 minutes.
+    const int64 nowMs = juce::Time::getCurrentTime().toMilliseconds();
+
+    if (waveformDiskCache.isDirty() && nowMs - lastDiskCacheSaveMs > 20000)
+    {
+        lastDiskCacheSaveMs = nowMs;
+        waveformDiskCache.saveToFile();
+    }
+
+    if (nowMs - lastDiskCachePruneMs > 600000)
+    {
+        lastDiskCachePruneMs = nowMs;
+        waveformDiskCache.pruneMissing();
     }
 }
 
@@ -2120,36 +2181,13 @@ bool AudioEngine::loadFile(const juce::File& audioFile, bool autoPlay, bool isSa
             if (loadId != currentLoadId.load(std::memory_order_relaxed))
                 return;
 
+            // Prefer the persisted peaks: an unchanged file does not need its audio re-read just to
+            // redraw a waveform that was already computed in an earlier session.
             WaveformPeaks peaks;
-            peaks.numChannels = numChannels;
-            peaks.numPoints = 2048;
-            peaks.minLeft.resize(2048, 0.0f);
-            peaks.maxLeft.resize(2048, 0.0f);
-            peaks.minRight.resize(2048, 0.0f);
-            peaks.maxRight.resize(2048, 0.0f);
-
-            for (int p = 0; p < 2048; ++p)
+            if (!waveformDiskCache.lookup(audioFile, peaks))
             {
-                int sStart = static_cast<int>((static_cast<double>(p) / 2048.0) * numSamples);
-                int sEnd = static_cast<int>((static_cast<double>(p + 1) / 2048.0) * numSamples);
-                sEnd = juce::jlimit(sStart + 1, numSamples, sEnd);
-                int numRead = sEnd - sStart;
-
-                auto rL = cachedSample->buffer.findMinMax(0, sStart, numRead);
-                peaks.minLeft[p] = rL.getStart();
-                peaks.maxLeft[p] = rL.getEnd();
-
-                if (numChannels >= 2)
-                {
-                    auto rR = cachedSample->buffer.findMinMax(1, sStart, numRead);
-                    peaks.minRight[p] = rR.getStart();
-                    peaks.maxRight[p] = rR.getEnd();
-                }
-                else
-                {
-                    peaks.minRight[p] = peaks.minLeft[p];
-                    peaks.maxRight[p] = peaks.maxLeft[p];
-                }
+                buildPeaks(peaks, cachedSample->buffer, 2048);
+                waveformDiskCache.store(audioFile, peaks);
             }
 
             if (loadId != currentLoadId.load(std::memory_order_relaxed) || !token->load(std::memory_order_acquire) || isShuttingDown.load(std::memory_order_relaxed))
@@ -2324,35 +2362,10 @@ bool AudioEngine::loadFile(const juce::File& audioFile, bool autoPlay, bool isSa
         }
 
         WaveformPeaks peaks;
-        peaks.numChannels = numChannels;
-        peaks.numPoints = 2048;
-        peaks.minLeft.resize(2048, 0.0f);
-        peaks.maxLeft.resize(2048, 0.0f);
-        peaks.minRight.resize(2048, 0.0f);
-        peaks.maxRight.resize(2048, 0.0f);
-
-        for (int p = 0; p < 2048; ++p)
+        if (!waveformDiskCache.lookup(audioFile, peaks))
         {
-            int sStart = static_cast<int>((static_cast<double>(p) / 2048.0) * numSamples);
-            int sEnd = static_cast<int>((static_cast<double>(p + 1) / 2048.0) * numSamples);
-            sEnd = juce::jlimit(sStart + 1, numSamples, sEnd);
-            int numRead = sEnd - sStart;
-
-            auto rL = sampleData->buffer.findMinMax(0, sStart, numRead);
-            peaks.minLeft[p] = rL.getStart();
-            peaks.maxLeft[p] = rL.getEnd();
-
-            if (numChannels >= 2)
-            {
-                auto rR = sampleData->buffer.findMinMax(1, sStart, numRead);
-                peaks.minRight[p] = rR.getStart();
-                peaks.maxRight[p] = rR.getEnd();
-            }
-            else
-            {
-                peaks.minRight[p] = peaks.minLeft[p];
-                peaks.maxRight[p] = peaks.maxLeft[p];
-            }
+            buildPeaks(peaks, sampleData->buffer, 2048);
+            waveformDiskCache.store(audioFile, peaks);
         }
 
         if (loadId != currentLoadId.load(std::memory_order_relaxed) || !token->load(std::memory_order_acquire) || isShuttingDown.load(std::memory_order_relaxed))
@@ -2976,6 +2989,10 @@ void AudioEngine::syncUiToPlayedSample(const juce::File& audioFile, const std::s
         if (itPeaks != waveformPeaksCache.end() && itPeaks->second.numPoints > 0)
         {
             cachedWaveformPeaks = itPeaks->second;
+        }
+        else if (waveformDiskCache.lookup(audioFile, cachedWaveformPeaks))
+        {
+            waveformPeaksCache[fp] = cachedWaveformPeaks;
         }
         else
         {
@@ -3909,37 +3926,10 @@ void AudioEngine::rebuildWaveformPeaks()
         loadedVoice->buffer.applyGain(scaleFactor);
     }
 
+    // These peaks come from the working buffer, which may hold an unsaved edit, so they go to the
+    // in-memory cache only and never to the persisted one.
     WaveformPeaks peaks;
-    peaks.numChannels = numChannels;
-    peaks.numPoints = 2048;
-    peaks.minLeft.resize(2048, 0.0f);
-    peaks.maxLeft.resize(2048, 0.0f);
-    peaks.minRight.resize(2048, 0.0f);
-    peaks.maxRight.resize(2048, 0.0f);
-
-    for (int p = 0; p < 2048; ++p)
-    {
-        int sStart = static_cast<int>((static_cast<double>(p) / 2048.0) * totalSamples);
-        int sEnd = static_cast<int>((static_cast<double>(p + 1) / 2048.0) * totalSamples);
-        sEnd = juce::jlimit(sStart + 1, totalSamples, sEnd);
-        int numRead = sEnd - sStart;
-
-        auto rL = loadedVoice->buffer.findMinMax(0, sStart, numRead);
-        peaks.minLeft[p] = rL.getStart();
-        peaks.maxLeft[p] = rL.getEnd();
-
-        if (numChannels >= 2)
-        {
-            auto rR = loadedVoice->buffer.findMinMax(1, sStart, numRead);
-            peaks.minRight[p] = rR.getStart();
-            peaks.maxRight[p] = rR.getEnd();
-        }
-        else
-        {
-            peaks.minRight[p] = peaks.minLeft[p];
-            peaks.maxRight[p] = peaks.maxLeft[p];
-        }
-    }
+    buildPeaks(peaks, loadedVoice->buffer, 2048);
 
     const juce::String fpKey = currentFile.getFullPathName();
     if (fpKey.isNotEmpty())

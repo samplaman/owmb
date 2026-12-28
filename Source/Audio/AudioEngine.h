@@ -17,6 +17,8 @@
 #include <memory>
 #include <map>
 #include "PerformanceRackDSP.h"
+#include "WaveformPeaks.h"
+#include "WaveformPeakCache.h"
 
 namespace openwav
 {
@@ -35,16 +37,6 @@ public:
     virtual void transportSyncChanged(bool /*isSynced*/) {}
     virtual void bpmChanged(double /*newBpm*/) {}
     virtual void activeSliceTriggered(int /*sliceIndex*/) {}
-};
-
-struct WaveformPeaks
-{
-    std::vector<float> minLeft;
-    std::vector<float> maxLeft;
-    std::vector<float> minRight;
-    std::vector<float> maxRight;
-    int numChannels { 0 };
-    int numPoints { 0 };
 };
 
 // Drop-in SF2-style musical ADSR: linear attack + smooth exponential (dB-linear) decay & release.
@@ -605,6 +597,11 @@ private:
     std::shared_ptr<AudioVoice> loadedVoice;
     WaveformPeaks cachedWaveformPeaks;
     std::map<juce::String, WaveformPeaks> waveformPeaksCache;
+    // Peaks that survived a restart: keyed by path + size + mtime, so a redraw of an unchanged
+    // file does not need the audio re-read. Saved on a throttle from timerCallback.
+    WaveformPeakCache waveformDiskCache { WaveformPeakCache::defaultCacheFile() };
+    int64 lastDiskCacheSaveMs { 0 };
+    int64 lastDiskCachePruneMs { 0 };
     juce::String lastNotifiedSampleId;
     std::atomic<const CachedSample*> activeEditorSamplePtr { nullptr };
 

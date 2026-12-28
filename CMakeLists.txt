@@ -242,6 +242,9 @@ target_sources(OpenWav PRIVATE
     Source/Audio/WaveScriptDSP.h
     Source/Audio/WaveScriptDSP.cpp
     Source/Audio/WaveScriptPresets.cpp
+    Source/Audio/WaveformPeaks.h
+    Source/Audio/WaveformPeakCache.h
+    Source/Audio/WaveformPeakCache.cpp
     Source/Audio/PerformanceRackDSP.h
     Source/Audio/PerformanceRackDSP.cpp
     Source/AI/AudioEmbeddingEngine.h
