@@ -338,7 +338,7 @@ target_include_directories(OpenWav PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/ThirdParty/loris/src"
 )
 
-target_compile_definitions(OpenWav PRIVATE
+set(OWMB_COMPILE_DEFINITIONS
     JUCE_WEB_BROWSER=0
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_MODAL_LOOPS_PERMITTED=1
@@ -348,6 +348,25 @@ target_compile_definitions(OpenWav PRIVATE
     JUCE_PLUGINHOST_VST3=1
     $<$<PLATFORM_ID:Darwin>:JUCE_PLUGINHOST_AU=1>
 )
+
+set(OWMB_JUCE_MODULES
+    juce::juce_audio_basics
+    juce::juce_audio_devices
+    juce::juce_audio_formats
+    juce::juce_audio_plugin_client
+    juce::juce_audio_processors
+    juce::juce_audio_utils
+    juce::juce_core
+    juce::juce_data_structures
+    juce::juce_dsp
+    juce::juce_events
+    juce::juce_graphics
+    juce::juce_gui_basics
+    juce::juce_gui_extra
+    juce::juce_opengl
+)
+
+target_compile_definitions(OpenWav PRIVATE ${OWMB_COMPILE_DEFINITIONS})
 
 if (UNIX AND NOT APPLE)
     target_compile_definitions(OpenWav PRIVATE JUCE_USE_CURL=1)
@@ -401,20 +420,7 @@ endif()
 target_link_libraries(OpenWav PRIVATE
     OpenWavAssets
     loris
-    juce::juce_audio_basics
-    juce::juce_audio_devices
-    juce::juce_audio_formats
-    juce::juce_audio_plugin_client
-    juce::juce_audio_processors
-    juce::juce_audio_utils
-    juce::juce_core
-    juce::juce_data_structures
-    juce::juce_dsp
-    juce::juce_events
-    juce::juce_graphics
-    juce::juce_gui_basics
-    juce::juce_gui_extra
-    juce::juce_opengl
+    ${OWMB_JUCE_MODULES}
 )
 
 if (APPLE)
@@ -474,5 +480,53 @@ if (APPLE)
             COMMENT "Updating macOS AU Icon.icns, SampleSonics logo, and overlay assets"
         )
     endif()
+endif()
+
+# --- Unit tests ---------------------------------------------------------------
+# The test binary links the plugin's shared-code target, so it exercises the same code the
+# shipped binaries do instead of compiling a hand-picked subset of sources. Nothing here opens
+# a window, so the tests run headless without Xvfb.
+option(OWMB_BUILD_TESTS "Build the OWMB unit test harness" ON)
+
+if (OWMB_BUILD_TESTS)
+    enable_testing()
+
+    add_executable(owmb_tests
+        tests/main.cpp
+        tests/TestSfzParser.cpp
+        tests/TestSearchIndex.cpp
+        tests/TestTagDatabase.cpp
+        tests/TestWaveScript.cpp
+        tests/TestWaveformPeakCache.cpp
+    )
+
+    target_include_directories(owmb_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_definitions(owmb_tests PRIVATE ${OWMB_COMPILE_DEFINITIONS})
+
+    if (UNIX AND NOT APPLE)
+        target_compile_definitions(owmb_tests PRIVATE JUCE_USE_CURL=1)
+    else()
+        target_compile_definitions(owmb_tests PRIVATE JUCE_USE_CURL=0)
+    endif()
+
+    target_link_libraries(owmb_tests PRIVATE
+        OpenWav
+        loris
+        ${OWMB_JUCE_MODULES}
+    )
+
+    if (UNIX AND NOT APPLE)
+        target_link_libraries(owmb_tests PRIVATE ${CURL_LIBRARIES})
+    endif()
+    if (TARGET DaisySP)
+        target_link_libraries(owmb_tests PRIVATE DaisySP)
+    endif()
+    if (TARGET sfizz::sfizz)
+        target_link_libraries(owmb_tests PRIVATE sfizz::sfizz)
+    elseif (TARGET sfizz)
+        target_link_libraries(owmb_tests PRIVATE sfizz)
+    endif()
+
+    add_test(NAME owmb_unit_tests COMMAND owmb_tests)
 endif()
 

@@ -4,11 +4,14 @@
  #include <JuceHeader.h>
 #else
  #include <juce_core/juce_core.h>
+ #include <juce_data_structures/juce_data_structures.h>
+ #include <juce_graphics/juce_graphics.h>
 #endif
 
 #include <cmath>
 #include <cstdint>
 #include <set>
+#include <vector>
 
 namespace openwav
 {
