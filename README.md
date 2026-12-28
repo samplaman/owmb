@@ -1,6 +1,6 @@
 # OWMB - OpenWav Media Browser (Audio Plugin & Standalone App)
 
-**OWMB** (OpenWav Media Browser) is an open-source audio plugin (VST3, AU, and Standalone) for browsing, editing, sampling, and playing sounds. Built with JUCE 8 and C++17, it brings together a fast sample library browser, a 3D sound cloud, a waveform & spectral audio editor, a multi-zone playable sampler with a VST auto-sampler, a 21-effect rack, and a post-production cue sheet in one app.
+**OWMB** (OpenWav Media Browser) is an open-source audio plugin (VST3, AU, and Standalone) for browsing, editing, sampling, and playing sounds. Built with JUCE 8 and C++17, it brings together a fast sample library browser, a 3D sound cloud, a waveform & spectral audio editor, a multi-zone playable sampler with a VST auto-sampler, a 30-effect rack, and a post-production cue sheet in one app.
 
 ## Visual Tour & Workspaces
 
@@ -52,13 +52,14 @@ Turn samples into playable instruments (pianos, drum kits, synths, pads) with MI
 
 ![OWMB Sample Map Editor View](docs/screenshots/08-sample-map.png)
 
-### 8. 22-Effect Modular Rack & WaveScript Live DSP
-Shape your sampler instruments in real time with a reorderable effects rack featuring **22 DSP modules**, **36 multi-unit rack chains**, and **100 WaveScript DSP examples**:
+### 8. 30-Effect Modular Rack & WaveScript Live DSP
+Shape your sampler instruments in real time with a reorderable effects rack featuring **30 DSP modules**, **36 multi-unit rack chains**, and **100 WaveScript DSP examples**:
 - **WaveScript Live DSP (User Code Module)**: Write real-time `@init`, `@block`, and `@sample` audio DSP algorithms in the built-in IDE (`Cmd/Ctrl + Enter` lock-free hot-swap) or browse **100 factory scripts** across 10 categories.
 - **Lo-Fi & Creative**: **Live Granulator** (with Freeze mode, grain size, density, pitch, spray, and stereo spread), **Tape Wow & Flutter**, and **Vintage Bitcrusher**.
 - **Spatial & Time**: **Shimmer Reverb**, **Studio Reverb**, **Stereo Delay**, **Tape & BBD Flanger**, and **Stereo Width & Imager**.
 - **Dynamics & Tone**: **Transient Shaper**, **Global ADSR Envelope**, **VCA Compressor**, **3-Band Parametric EQ**, **Multi-Mode SVF Filter**, **Analog Saturation**, **Dynamic Auto-Wah**, and **Amp & Cabinet Simulator**.
 - **Modulation & Pitch**: **Stereo Chorus**, **Analog Phaser**, **Pitch Harmonizer**, **Tremolo & Auto-Panner**, and **Metallic Ring Modulator**.
+- **Synth & MIDI Modules**: **Wavetable Synth**, **DaisySP Synth**, **TinySoundFont (SF2)**, **Convolution Reverb**, **SFX Generator**, and MIDI **Chord Progression**, **MIDI LFO**, and **Arpeggiator**.
 
 ![OWMB Effects Rack View](docs/screenshots/09-effects-rack.png)
 
@@ -82,12 +83,12 @@ Keep track of every sample and trimmed region used in your project for post-prod
 
 ## Key Features
 
-- **Fast Sample Browser & Tagging**: Multi-threaded library scanner, instant search, tag cloud, and Boolean (AND/OR) tag filtering.
+- **Fast Sample Browser & Tagging**: Multi-threaded library scanner that skips unchanged files on rescan, instant search backed by an in-memory trigram index, tag cloud, and Boolean (AND/OR) tag filtering.
 - **Quick Command Palette (`Cmd/Ctrl + K`)**: Jump to any view, run actions, or search and load samples from anywhere in the app.
 - **3D & 2D Sound Cloud**: Explore your library visually by sound similarity with real-time additive resynthesis.
 - **Waveform & Spectral Editor**: Non-destructive editing with multi-step Undo/Redo, Peak/RMS meters, Loop Seam preview, and spectral repair/denoise/gain tools.
 - **Playable Multi-Zone Sampler & Auto-Sampler**: Supports Note-On & Note-Off (Release) triggers, Round Robins, velocity curves, sustain pedal, pitch bend, SFZ/ZIP import, URL/GitHub downloads, and offline VST3/AU auto-sampling.
-- **21-Effect Performance Rack**: Real-time Live Granulator, Shimmer Reverb, Tape Wow & Flutter, Transient Shaper, EQ, Compression, Delays, and Modulation.
+- **30-Effect Performance Rack**: Real-time Live Granulator, Shimmer Reverb, Tape Wow & Flutter, Transient Shaper, EQ, Compression, Delays, Modulation, plus wavetable/DaisySP/SF2 synth and MIDI modules.
 - **Post-Production Cue Sheet**: Spreadsheet log of all used samples and time regions with CSV export.
 - **DAW Drag-and-Drop**: Drag samples or edited selections straight into Ableton Live, FL Studio, Logic Pro, Reaper, Cubase, or Bitwig (on macOS, hold `Control` while dragging if needed).
 - **Cross-Platform**: Runs on Windows 11, macOS (Apple Silicon & Intel), and Linux.
@@ -253,6 +254,20 @@ The compiled binaries will be output in:
 - **AU Plugin (macOS)**: `build/OpenWav_artefacts/Release/AU/OWMB.component`
 - **Standalone App**: `build/OpenWav_artefacts/Release/Standalone/OWMB.app` (macOS) or `OWMB.exe` (Windows)
 
+### Running the Tests
+
+Unit tests cover the SFZ parser, the search index, tag/database helpers, the WaveScript compiler,
+and the persisted waveform-peak cache. They run headless (no display needed) and are built as a
+separate target:
+
+```bash
+cmake -B build -DOWMB_BUILD_TESTS=ON
+cmake --build build --target owmb_tests -j 4
+ctest --test-dir build          # or ./build/owmb_tests [suite-filter]
+```
+
+See [tests/README.md](tests/README.md) for the harness and how to add a case.
+
 ### macOS Code Signing & Notarization
 See [docs/MACOS_CODESIGNING_GUIDE.md](docs/MACOS_CODESIGNING_GUIDE.md) for full instructions on signing and notarizing with your Apple Developer Account (Developer ID Application).
 
@@ -262,9 +277,13 @@ See [docs/MACOS_CODESIGNING_GUIDE.md](docs/MACOS_CODESIGNING_GUIDE.md) for full 
 
 ```
 owmb/
-├── CMakeLists.txt              # CMake build configuration (JUCE 8 FetchContent)
-├── .github/workflows/          # Automated GitHub Actions CI/CD release workflow
-│   └── release.yml             # Windows 11 & Linux matrix release builder
+├── CMakeLists.txt              # CMake build configuration (pinned JUCE 8 + deps via FetchContent)
+├── CMakePresets.json
+├── LICENSE                     # AGPL-3.0-or-later
+├── THIRD_PARTY_LICENSES.md     # Per-dependency licenses and how they combine
+├── .github/workflows/          # CI/CD: release builds & web deploy
+│   ├── release.yml             # Windows 11 & Linux matrix release builder
+│   └── deploy-web.yml
 ├── docs/                       # Project documentation & preview screenshots
 │   ├── MACOS_CODESIGNING_GUIDE.md
 │   └── screenshots/            # High-resolution screenshots of all workspaces
@@ -282,32 +301,67 @@ owmb/
 │       ├── 12-sampler-rack-single.png
 │       ├── 12-sampler-rack.png
 │       └── 13-multi-out-mixer.png
+├── tests/                      # Headless unit tests (see "Running the Tests")
+│   ├── TestFramework.h         # Assertion & test-registry macros
+│   ├── README.md               # Harness conventions & what is covered
+│   ├── main.cpp
+│   ├── TestSfzParser.cpp
+│   ├── TestSearchIndex.cpp
+│   ├── TestTagDatabase.cpp
+│   ├── TestWaveScript.cpp
+│   └── TestWaveformPeakCache.cpp
+├── ThirdParty/
+│   └── loris/                  # GPL-2.0-or-later additive resynthesis library
 └── Source/
-    ├── Audio/                  # Asynchronous disk read-ahead sample transport engine
-    │   ├── AudioEngine.h / .cpp
-    │   └── EffectsRackEngine.h / .cpp        # 16-DSP studio rack effects processor
-    ├── Database/               # Persistent JSON metadata library index & tag manager
+    ├── AI/                     # Embedding-based similarity search & AI kit builder
+    │   ├── AudioEmbeddingEngine.h / .cpp
+    │   └── AiKitBuilder.h / .cpp
+    ├── Audio/                  # Asynchronous sample transport engine & DSP
+    │   ├── AudioEngine.h / .cpp                # Read-ahead transport, sampler rack, waveform cache
+    │   ├── PerformanceRackDSP.h / .cpp         # 30-module effects rack
+    │   ├── WaveScriptDSP.h / .cpp              # User-code DSP compiler & interpreter
+    │   ├── WaveScriptPresets.cpp               # 100 factory scripts
+    │   ├── AutoSamplerEngine.h / .cpp          # External VST3/AU auto-sampling
+    │   ├── LorisResynthesizer.h / .cpp         # Additive resynthesis (Loris)
+    │   └── WavetableConverter.h / .cpp
+    ├── Database/               # Persistent JSON metadata library & tag manager
     │   ├── TagDatabaseManager.h / .cpp
-    │   └── PixeldrainClient.h / .cpp
-    ├── Models/                 # MediaItem & SampleMap data structures & serialization
+    │   └── SearchIndex.h / .cpp                # Trigram inverted index for library search
+    ├── Models/                 # MediaItem, plugin state & instrument-format parsers
     │   ├── MediaItem.h
-    │   └── SampleMap.h
+    │   ├── PluginState.h
+    │   ├── SfzParser.h / .cpp
+    │   ├── SoundFont2Format.h / .cpp
+    │   ├── Exs24Format.h / .cpp
+    │   ├── HiseSampleMapFormat.h / .cpp
+    │   ├── MpcXpmFormat.h / .cpp
+    │   ├── AbletonAdvFormat.h / .cpp
+    │   ├── BitwigMultisampleFormat.h / .cpp
+    │   ├── DecentSamplerFormat.h / .cpp
+    │   └── SoundboxFormat.h / .cpp
+    ├── Network/                # LocalSend & mobile sync
+    │   ├── LocalSendManager.h / .cpp
+    │   └── MobileSyncManager.h / .cpp
     ├── Scanner/                # Multi-threaded fast RIFF/WAVE header reader scanner
-    │   ├── LibraryScanner.h / .cpp
-    │   └── AcousticAnalyzer.h / .cpp
-    └── UI/                     # JUCE LookAndFeel & GUI components
-        ├── HeaderBarComponent.h / .cpp       # Top control bar, search, & view switcher
-        ├── TagPanelComponent.h / .cpp        # Sidebar tag cloud & scanned folders manager
-        ├── SampleTableComponent.h / .cpp     # Multi-column sample list table view
-        ├── SampleCloudComponent.h / .cpp     # 3D interactive sample constellation visualizer
-        ├── WaveformTransportComponent.h / .cpp # Audio waveform player & playhead transport
-        ├── AudioRecorderComponent.h / .cpp   # Audio recorder with parametric EQ
-        ├── AcousticAnalysisComponent.h / .cpp # Timbral radar chart & spectral analysis
-        ├── WaveformEditorComponent.h / .cpp  # Waveform editor, transient slicer & fades
-        ├── SpectralEditorComponent.h / .cpp  # High-resolution spectrogram spectral editor
-        ├── SampleMapComponent.h / .cpp       # Multi-velocity sample mapper with keybed
-        ├── EffectsRackComponent.h / .cpp     # 16-DSP modular effects rack
-        └── OpenWavLookAndFeel.h / .cpp       # Pro-audio dark LookAndFeel design system
+    │   └── LibraryScanner.h / .cpp
+    ├── UI/                     # JUCE LookAndFeel & GUI components (key views)
+    │   ├── HeaderBarComponent.h / .cpp         # Top control bar, search, & view switcher
+    │   ├── TagPanelComponent.h / .cpp          # Sidebar tag cloud & scanned folders manager
+    │   ├── SampleTableComponent.h / .cpp       # Multi-column sample list table view
+    │   ├── SampleCloudComponent.h / .cpp       # 3D interactive sample constellation visualizer
+    │   ├── WaveformTransportComponent.h / .cpp # Audio waveform player & playhead transport
+    │   ├── RecorderComponent.h / .cpp          # Multi-lane recorder & projects
+    │   ├── AnalysisComponent.h / .cpp          # Timbral radar chart & spectral analysis
+    │   ├── EditComponent.h / .cpp              # Waveform & spectrogram editor
+    │   ├── SampleMapComponent.h / .cpp         # Multi-velocity sample mapper with keybed
+    │   ├── SamplerRackComponent.h / .cpp       # Multi-instrument sampler rack
+    │   ├── PerformanceComponent.h / .cpp       # Modular effects rack
+    │   ├── MultiOutMixerComponent.h / .cpp     # Multi-out & 8-bus mixer
+    │   ├── CueSheetComponent.h / .cpp          # Used-samples cue sheet
+    │   ├── OpenWavLookAndFeel.h / .cpp         # Pro-audio dark LookAndFeel design system
+    │   └── ShortcutManager.h / .cpp            # Keyboard shortcuts & command palette
+    └── Utils/
+        └── LocalizationManager.h / .cpp
 ```
 
 ---
