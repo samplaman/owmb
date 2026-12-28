@@ -141,7 +141,9 @@ endif()
 FetchContent_GetProperties(sfizz)
 if (NOT sfizz_POPULATED)
     FetchContent_Populate(sfizz)
-    # Remove 32-bit ARM flags that break arm64 (Apple Silicon / aarch64) builds
+    # Remove 32-bit ARM flags that break arm64 (Apple Silicon / aarch64) builds.
+    # This is the one fetched source CMake still edits, because the flags are added by
+    # sfizz's own CMakeLists and cannot be removed with a compile option.
     set(SFIZZ_CFG_CMAKE "${sfizz_SOURCE_DIR}/cmake/SfizzConfig.cmake")
     if (EXISTS "${SFIZZ_CFG_CMAKE}")
         file(READ "${SFIZZ_CFG_CMAKE}" SFIZZ_CFG_SRC)
@@ -149,15 +151,16 @@ if (NOT sfizz_POPULATED)
         string(REPLACE "add_compile_options(-mfloat-abi=hard)" "# patched for arm64" SFIZZ_CFG_SRC "${SFIZZ_CFG_SRC}")
         file(WRITE "${SFIZZ_CFG_CMAKE}" "${SFIZZ_CFG_SRC}")
     endif()
-    # Fix Clang 19+ -Wmissing-template-arg-list-after-template-kw in bundled atomic_queue.h
-    set(SFIZZ_AQ_H "${sfizz_SOURCE_DIR}/external/atomic_queue/include/atomic_queue/atomic_queue.h")
-    if (EXISTS "${SFIZZ_AQ_H}")
-        file(READ "${SFIZZ_AQ_H}" SFIZZ_AQ_SRC)
-        string(REPLACE "Base::template do_pop_any" "Base::do_pop_any" SFIZZ_AQ_SRC "${SFIZZ_AQ_SRC}")
-        string(REPLACE "Base::template do_push_any" "Base::do_push_any" SFIZZ_AQ_SRC "${SFIZZ_AQ_SRC}")
-        file(WRITE "${SFIZZ_AQ_H}" "${SFIZZ_AQ_SRC}")
-    endif()
     add_subdirectory("${sfizz_SOURCE_DIR}" "${sfizz_BINARY_DIR}" EXCLUDE_FROM_ALL)
+    # Clang 19+ warns about `Base::template do_pop_any` in sfizz's bundled atomic_queue.h.
+    # Suppress the warning instead of rewriting the fetched header.
+    if (NOT MSVC)
+        if (TARGET sfizz_static)
+            target_compile_options(sfizz_static PRIVATE -Wno-missing-template-arg-list-after-template-kw)
+        elseif (TARGET sfizz_shared)
+            target_compile_options(sfizz_shared PRIVATE -Wno-missing-template-arg-list-after-template-kw)
+        endif()
+    endif()
 endif()
 
 option(OWMB_COPY_PLUGIN_AFTER_BUILD "Copy plugin to system folder after build" ON)
