@@ -152,14 +152,16 @@ if (NOT sfizz_POPULATED)
         file(WRITE "${SFIZZ_CFG_CMAKE}" "${SFIZZ_CFG_SRC}")
     endif()
     add_subdirectory("${sfizz_SOURCE_DIR}" "${sfizz_BINARY_DIR}" EXCLUDE_FROM_ALL)
-    # Clang 19+ warns about `Base::template do_pop_any` in sfizz's bundled atomic_queue.h.
-    # Suppress the warning instead of rewriting the fetched header.
-    if (NOT MSVC)
-        if (TARGET sfizz_static)
-            target_compile_options(sfizz_static PRIVATE -Wno-missing-template-arg-list-after-template-kw)
-        elseif (TARGET sfizz_shared)
-            target_compile_options(sfizz_shared PRIVATE -Wno-missing-template-arg-list-after-template-kw)
-        endif()
+    # Clang reports `Base::template do_pop_any` in sfizz's bundled atomic_queue.h as an error on
+    # recent versions (AppleClang 17 in CI), so the suppression has to go on the target that
+    # actually compiles sfizz's sources: sfizz_internal. sfizz_static and sfizz_shared are only
+    # the C/C++ wrappers, so suppressing on them alone changes nothing.
+    if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        foreach (sfizz_target IN ITEMS sfizz_internal sfizz_static sfizz_shared)
+            if (TARGET ${sfizz_target})
+                target_compile_options(${sfizz_target} PRIVATE -Wno-missing-template-arg-list-after-template-kw)
+            endif()
+        endforeach()
     endif()
 endif()
 
