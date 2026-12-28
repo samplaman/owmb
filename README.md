@@ -314,4 +314,18 @@ owmb/
 
 ## License
 
-Copyright (c) 2026 OWMB Developer. Open-source under MIT / JUCE 8 License terms.
+Copyright (c) 2026 OWMB Developer.
+
+OWMB is licensed under the **GNU Affero General Public License v3.0 or later** — see
+[`LICENSE`](LICENSE).
+
+This is not MIT. [Loris](https://github.com/kellyfitz/loris) (`ThirdParty/loris`) is
+GPL-2.0-or-later and is statically linked into the shipped binaries, and JUCE 8 modules are
+dual-licensed AGPL-3.0 / commercial. AGPL-3.0 is the license JUCE grants for open-source use and is
+compatible with Loris through its "or any later version" clause, so it is the license the combined
+work is distributed under. If you distribute OWMB or a modified version, you must ship the
+corresponding source under AGPL-3.0; if you run a modified version as a network service, section 13
+requires offering that source to remote users. A [JUCE commercial licence](https://juce.com/legal/juce-8-licence/)
+is the alternative to the AGPL path.
+
+See [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) for the full dependency list.
