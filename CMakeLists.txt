@@ -67,10 +67,11 @@ else()
 endif()
 
 # DaisySP Physical Modeling & Analog DSP Library (MIT)
+# Pinned to the commit this project builds against; upstream default branch is not reproducible.
 FetchContent_Declare(
     daisysp
     GIT_REPOSITORY https://github.com/electro-smith/DaisySP.git
-    GIT_TAG        master
+    GIT_TAG        2c72eaf9eac5fc0dca1919d65d606da907832618
     GIT_SHALLOW    TRUE
 )
 FetchContent_MakeAvailable(daisysp)
@@ -93,7 +94,7 @@ endif()
 FetchContent_Declare(
     tinysoundfont
     GIT_REPOSITORY https://github.com/schellingb/TinySoundFont.git
-    GIT_TAG        main
+    GIT_TAG        a3621a19c6504885cd9583e6e26c35bc954fc8ec
     GIT_SHALLOW    TRUE
 )
 FetchContent_MakeAvailable(tinysoundfont)
@@ -102,16 +103,17 @@ FetchContent_MakeAvailable(tinysoundfont)
 FetchContent_Declare(
     signalsmith_dsp
     GIT_REPOSITORY https://github.com/Signalsmith-Audio/dsp.git
-    GIT_TAG        main
+    GIT_TAG        ca390d28c41ea5108a528e2e81faa4088f2f8ac8
     GIT_SHALLOW    TRUE
 )
 FetchContent_MakeAvailable(signalsmith_dsp)
 
 # Signalsmith Stretch header-only C++ library (MIT)
+# signalsmith-linear is pinned by stretch's own CMakeLists (0.6.6).
 FetchContent_Declare(
     signalsmith_stretch
     GIT_REPOSITORY https://github.com/Signalsmith-Audio/signalsmith-stretch.git
-    GIT_TAG        main
+    GIT_TAG        88061fd4eda56a2353c5d65c74aa3f4ccf76f9da
     GIT_SHALLOW    TRUE
 )
 FetchContent_MakeAvailable(signalsmith_stretch)
