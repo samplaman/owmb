@@ -10,6 +10,7 @@
 #include "UI/OpenWavLookAndFeel.h"
 #include "UI/HeaderBarComponent.h"
 #include "UI/TagPanelComponent.h"
+#include "UI/FileBrowserPanelComponent.h"
 #include "UI/SampleTableComponent.h"
 #include "UI/FolderBrowserComponent.h"
 #include "UI/SampleCloudComponent.h"
@@ -128,6 +129,8 @@ private:
 
     HeaderBarComponent headerBar;
     TagPanelComponent tagPanel;
+    FileBrowserPanelComponent fileBrowserPanel;
+    bool useFileBrowserLeftPanel { false };
 
     class LeftPanelResizerBar : public juce::Component
     {

@@ -2197,6 +2197,8 @@ void TagDatabaseManager::loadFromFile()
         if (savedLang.isNotEmpty())
             languageCode = savedLang;
     }
+    if (obj->hasProperty("leftPanelFileBrowser"))
+        leftPanelFileBrowser = static_cast<bool>(obj->getProperty("leftPanelFileBrowser"));
 
     if (obj->hasProperty("primaryColourHex"))
         primaryColourHex = obj->getProperty("primaryColourHex").toString();
@@ -2236,6 +2238,7 @@ void TagDatabaseManager::saveToFile()
         rootObj->setProperty("downloadFolder", downloadFolder);
         rootObj->setProperty("isDarkMode", darkThemeActive);
         rootObj->setProperty("languageCode", languageCode);
+        rootObj->setProperty("leftPanelFileBrowser", leftPanelFileBrowser);
         rootObj->setProperty("primaryColourHex", primaryColourHex);
         rootObj->setProperty("uiScale", static_cast<double>(uiScale));
         dbFile = getDatabaseFile();
@@ -2501,6 +2504,21 @@ void TagDatabaseManager::setLanguageCode(const juce::String& code)
     {
         const juce::ScopedLock sl(lock);
         languageCode = code.trim().isEmpty() ? juce::String("en") : code.trim();
+    }
+    saveToFile();
+}
+
+bool TagDatabaseManager::useFileBrowserLeftPanel() const
+{
+    const juce::ScopedLock sl(lock);
+    return leftPanelFileBrowser;
+}
+
+void TagDatabaseManager::setUseFileBrowserLeftPanel(bool useFileBrowser)
+{
+    {
+        const juce::ScopedLock sl(lock);
+        leftPanelFileBrowser = useFileBrowser;
     }
     saveToFile();
 }

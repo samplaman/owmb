@@ -40,7 +40,9 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
     OpenWavAudioProcessor &p)
     : AudioProcessorEditor(&p), audioProcessor(p),
       headerBar(p.getDatabaseManager(), p.getLibraryScanner()),
-      tagPanel(p.getDatabaseManager()), leftPanelResizer(*this),
+      tagPanel(p.getDatabaseManager()),
+      fileBrowserPanel(p.getDatabaseManager(), p.getAudioEngine()),
+      leftPanelResizer(*this),
       sampleTable(p.getDatabaseManager(), p.getAudioEngine()),
       folderBrowser(p.getDatabaseManager(), p.getLibraryScanner(), p.getAudioEngine()),
       sampleCloud(p.getDatabaseManager(), p.getAudioEngine()),
@@ -83,7 +85,12 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
   sampleCloud.addListener(this);
 
   addAndMakeVisible(headerBar);
-  addAndMakeVisible(tagPanel);
+  useFileBrowserLeftPanel =
+      audioProcessor.getDatabaseManager().useFileBrowserLeftPanel();
+  addChildComponent(tagPanel);
+  addChildComponent(fileBrowserPanel);
+  tagPanel.setVisible(!useFileBrowserLeftPanel);
+  fileBrowserPanel.setVisible(useFileBrowserLeftPanel);
   addAndMakeVisible(leftPanelResizer);
   addAndMakeVisible(sampleTable);
   addChildComponent(folderBrowser);
@@ -262,6 +269,39 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
   folderBrowser.onFoldersChanged = [this] {
     tagPanel.refreshFolders();
     triggerFilterUpdate();
+  };
+
+  fileBrowserPanel.onEditSampleRequested = [this](const MediaItem& item) {
+    editSampleRequested(item);
+  };
+  fileBrowserPanel.onAddToSampleMapRequested = [this](const MediaItem& item) {
+    addToSampleMapRequested(item);
+  };
+  fileBrowserPanel.onAutoSliceRequested = [this](const MediaItem& item) {
+    autoSliceToSamplerRequested(item);
+  };
+  fileBrowserPanel.onAddFolderToLibraryRequested = [this](const juce::File& dir) {
+    if (dir.isDirectory()) {
+      const juce::String folderPath = dir.getFullPathName();
+      audioProcessor.getDatabaseManager().addScanFolder(folderPath);
+      tagPanel.refreshFolders();
+      scanProgressDialog.setSilent(false);
+      audioProcessor.getLibraryScanner().startScan({ folderPath });
+    }
+  };
+  fileBrowserPanel.onDisplayedItemsChanged =
+      [this](const std::vector<MediaItem>& items, const juce::String& folderPath) {
+        if (!useFileBrowserLeftPanel)
+          return;
+        sampleTable.setExternalItems(items, folderPath);
+        if (headerBar.getCurrentViewMode() == ViewMode::Cloud)
+          sampleCloud.setItems(items);
+        else if (headerBar.getCurrentViewMode() == ViewMode::Folders)
+          folderBrowser.setFilteredItems(items, headerBar.getSearchText(), false);
+      };
+  fileBrowserPanel.onFileSelected = [this](const MediaItem& item) {
+    sampleTable.selectItemById(item.id, false);
+    analysisComponent.setItem(item);
   };
 
   communityLibrariesComponent.onLibraryFolderAdded = [this](const juce::File& /*dir*/) {
@@ -630,6 +670,9 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
   // Restore persisted state for Edit, SampleMap, and layout
   restoreStateFromProcessor();
 
+  if (useFileBrowserLeftPanel)
+    fileBrowserPanel.emitDisplayedItems();
+
   // Trigger startup scan for newly added/modified audio files in existing scan
   // folders
   auto foldersToScan = audioProcessor.getDatabaseManager().getScanFolders();
@@ -649,7 +692,8 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
   }
 
   headerBar.setVisible(true);
-  tagPanel.setVisible(true);
+  tagPanel.setVisible(!useFileBrowserLeftPanel);
+  fileBrowserPanel.setVisible(useFileBrowserLeftPanel);
   leftPanelResizer.setVisible(true);
   waveformTransport.setVisible(true);
 
@@ -1115,6 +1159,7 @@ void OpenWavAudioProcessorEditor::resized() {
   if (!uiReady) {
     headerBar.setVisible(false);
     tagPanel.setVisible(false);
+    fileBrowserPanel.setVisible(false);
     leftPanelResizer.setVisible(false);
     sampleTable.setVisible(false);
     folderBrowser.setVisible(false);
@@ -1151,14 +1196,21 @@ void OpenWavAudioProcessorEditor::resized() {
 
   const bool showTagPanel =
       (mode == ViewMode::List || mode == ViewMode::Folders || mode == ViewMode::Cloud);
-  tagPanel.setVisible(showTagPanel);
+  const bool showLeftTags = showTagPanel && !useFileBrowserLeftPanel;
+  const bool showLeftFiles = showTagPanel && useFileBrowserLeftPanel;
+  tagPanel.setVisible(showLeftTags);
+  fileBrowserPanel.setVisible(showLeftFiles);
   leftPanelResizer.setVisible(showTagPanel);
 
   if (showTagPanel) {
     // Left Split View with Resizer Bar
     int currentTagWidth =
         juce::jlimit(160, std::max(160, area.getWidth() - 300), tagPanelWidth);
-    tagPanel.setBounds(area.removeFromLeft(currentTagWidth));
+    auto leftPanelArea = area.removeFromLeft(currentTagWidth);
+    if (showLeftFiles)
+      fileBrowserPanel.setBounds(leftPanelArea);
+    else
+      tagPanel.setBounds(leftPanelArea);
     leftPanelResizer.setBounds(area.removeFromLeft(6));
   }
 
@@ -1386,6 +1438,11 @@ void OpenWavAudioProcessorEditor::settingsRequested() {
   langMenu.addItem(3501, TRANS("Open Languages Folder"));
   menu.addSubMenu(TRANS("Language"), langMenu);
 
+  juce::PopupMenu leftPanelMenu;
+  leftPanelMenu.addItem(50, TRANS("Tag Panel (Default)"), true, !useFileBrowserLeftPanel);
+  leftPanelMenu.addItem(51, TRANS("File Browser"), true, useFileBrowserLeftPanel);
+  menu.addSubMenu(TRANS("Left Panel"), leftPanelMenu);
+
   menu.addSeparator();
   menu.addItem(22, TRANS("Quick Command Palette... (Cmd/Ctrl+K)"));
   menu.addItem(21, TRANS("Keyboard Shortcuts..."));
@@ -1536,6 +1593,21 @@ void OpenWavAudioProcessorEditor::settingsRequested() {
     } else if (result == 47) // 200%
     {
       applyUiScale(2.00f);
+    } else if (result == 50) // Left Panel: Tag Panel
+    {
+      useFileBrowserLeftPanel = false;
+      audioProcessor.getDatabaseManager().setUseFileBrowserLeftPanel(false);
+      sampleTable.clearExternalItems();
+      triggerFilterUpdate();
+      resized();
+      repaint();
+    } else if (result == 51) // Left Panel: File Browser
+    {
+      useFileBrowserLeftPanel = true;
+      audioProcessor.getDatabaseManager().setUseFileBrowserLeftPanel(true);
+      fileBrowserPanel.emitDisplayedItems();
+      resized();
+      repaint();
     } else if (result == 3) // Audio/MIDI Settings
     {
       if (juce::JUCEApplicationBase::isStandaloneApp()) {
@@ -1921,6 +1993,10 @@ void OpenWavAudioProcessorEditor::cloudSampleDoubleClicked(
 }
 
 void OpenWavAudioProcessorEditor::triggerFilterUpdate() {
+  if (useFileBrowserLeftPanel && sampleTable.isShowingExternalItems()) {
+    return;
+  }
+
   sampleTable.updateFilter(
       headerBar.getSearchText(), tagPanel.getSelectedTags(),
       tagPanel.getMatchAllTags(), headerBar.getSelectedFormat(),

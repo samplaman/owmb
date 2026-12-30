@@ -115,6 +115,8 @@ public:
     void setUiScale(float scale);
     juce::String getLanguageCode() const;
     void setLanguageCode(const juce::String& code);
+    bool useFileBrowserLeftPanel() const;
+    void setUseFileBrowserLeftPanel(bool useFileBrowser);
 
 private:
     void timerCallback() override;
@@ -133,6 +135,7 @@ private:
     juce::String primaryColourHex;
     float uiScale = 1.0f;
     juce::String languageCode { "en" };
+    bool leftPanelFileBrowser = false;
     juce::ListenerList<TagDatabaseListener> listeners;
     std::shared_ptr<std::atomic<bool>> aliveToken = std::make_shared<std::atomic<bool>>(true);
 };

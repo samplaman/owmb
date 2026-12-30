@@ -264,6 +264,8 @@ target_sources(OpenWav PRIVATE
     Source/UI/HeaderBarComponent.cpp
     Source/UI/TagPanelComponent.h
     Source/UI/TagPanelComponent.cpp
+    Source/UI/FileBrowserPanelComponent.h
+    Source/UI/FileBrowserPanelComponent.cpp
     Source/UI/SampleTableComponent.h
     Source/UI/SampleTableComponent.cpp
     Source/UI/FolderBrowserComponent.h

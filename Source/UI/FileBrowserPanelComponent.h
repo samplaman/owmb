@@ -1,0 +1,81 @@
+#pragma once
+
+#if __has_include(<JuceHeader.h>)
+ #include <JuceHeader.h>
+#else
+ #include <juce_gui_basics/juce_gui_basics.h>
+#endif
+
+#include "../Database/TagDatabaseManager.h"
+#include "../Audio/AudioEngine.h"
+#include "../Models/MediaItem.h"
+
+#include <functional>
+#include <memory>
+#include <vector>
+
+namespace openwav
+{
+
+class FileBrowserPanelComponent : public juce::Component,
+                                  public TagDatabaseListener
+{
+public:
+    FileBrowserPanelComponent(TagDatabaseManager& db, AudioEngine& engine);
+    ~FileBrowserPanelComponent() override;
+
+    void paint(juce::Graphics& g) override;
+    void resized() override;
+    void lookAndFeelChanged() override;
+
+    void setRootDirectory(const juce::File& dir);
+    juce::File getRootDirectory() const { return currentRootDir; }
+    void refresh();
+    void emitDisplayedItems();
+
+    // TagDatabaseListener callbacks
+    void libraryIndexUpdated() override;
+    void tagsUpdated() override {}
+
+    // Callbacks wired to OpenWavAudioProcessorEditor
+    std::function<void(const MediaItem&)> onEditSampleRequested;
+    std::function<void(const MediaItem&)> onAddToSampleMapRequested;
+    std::function<void(const MediaItem&)> onAutoSliceRequested;
+    std::function<void(const juce::File&)> onAddFolderToLibraryRequested;
+    std::function<void(const std::vector<MediaItem>& items, const juce::String& folderPath)> onDisplayedItemsChanged;
+    std::function<void(const MediaItem& item)> onFileSelected;
+
+private:
+    class FolderTreeItem;
+
+    static bool isSupportedAudioExtension(const juce::String& extLower);
+    static bool isCompatibleOwmbExtension(const juce::String& extLower);
+
+    void selectFolder(const juce::File& dir);
+    void loadMediaForFolder(const juce::File& dir);
+    void showPlacesMenu();
+    void showFolderContextMenu(const juce::File& folder);
+    void updateColours();
+
+    TagDatabaseManager& dbManager;
+    AudioEngine& audioEngine;
+
+    juce::Label headerLabel { {}, "FOLDERS" };
+    juce::TextButton placesButton { "Places" };
+    juce::TextButton refreshButton { "↻" };
+
+    juce::TreeView treeView;
+    std::unique_ptr<FolderTreeItem> rootItem;
+
+    juce::Label footerLabel;
+
+    juce::File currentRootDir;
+    juce::File selectedDir;
+    std::vector<MediaItem> currentMediaItems;
+
+    std::unique_ptr<juce::FileChooser> folderChooser;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FileBrowserPanelComponent)
+};
+
+} // namespace openwav

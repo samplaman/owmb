@@ -354,6 +354,31 @@ void SampleTableComponent::resized()
     }
 }
 
+void SampleTableComponent::setExternalItems(const std::vector<MediaItem>& items, const juce::String& /*sourceLabel*/)
+{
+    usingExternalItems = true;
+    similarityTargetId = "";
+    similarityTargetName = "";
+
+    allFilteredItems = items;
+
+    if (table.getHeader().getColumnName(9) == "Match %")
+        table.getHeader().removeColumn(9);
+
+    renderedItemCount = std::min(static_cast<int>(allFilteredItems.size()), InitialRenderChunk);
+
+    resized();
+    table.updateContent();
+    table.repaint();
+
+    listeners.call(&SampleTableListener::displayedItemsChanged, allFilteredItems);
+}
+
+void SampleTableComponent::clearExternalItems()
+{
+    usingExternalItems = false;
+}
+
 void SampleTableComponent::updateFilter(const juce::String& searchKeyword,
                                          const std::set<juce::String>& selectedTags,
                                          bool matchAllTags,

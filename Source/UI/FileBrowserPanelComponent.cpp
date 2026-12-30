@@ -1,0 +1,521 @@
+#include "FileBrowserPanelComponent.h"
+#include "OpenWavLookAndFeel.h"
+#include "ToastOverlay.h"
+
+#include <algorithm>
+#include <map>
+
+namespace openwav
+{
+
+namespace
+{
+void drawFlatFolderIcon(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour, bool filled)
+{
+    juce::Path p;
+    const float x = r.getX();
+    const float y = r.getY();
+    const float w = r.getWidth();
+    const float h = r.getHeight();
+    p.startNewSubPath(x, y + h * 0.18f);
+    p.lineTo(x + w * 0.40f, y + h * 0.18f);
+    p.lineTo(x + w * 0.50f, y + h * 0.32f);
+    p.lineTo(x + w, y + h * 0.32f);
+    p.lineTo(x + w, y + h * 0.90f);
+    p.lineTo(x, y + h * 0.90f);
+    p.closeSubPath();
+    g.setColour(colour.withAlpha(filled ? 0.30f : 0.14f));
+    g.fillPath(p);
+    g.setColour(colour.withAlpha(filled ? 1.0f : 0.80f));
+    g.strokePath(p, juce::PathStrokeType(1.1f));
+}
+} // namespace
+
+class FileBrowserPanelComponent::FolderTreeItem : public juce::TreeViewItem
+{
+public:
+    FolderTreeItem(FileBrowserPanelComponent& ownerComp, const juce::File& dir)
+        : owner(ownerComp), folder(dir)
+    {
+        displayName = dir.getFileName().isNotEmpty() ? dir.getFileName() : dir.getFullPathName();
+        subfoldersPopulated = false;
+        checkHasSubfolders();
+    }
+
+    const juce::File& getFolder() const { return folder; }
+
+    bool mightContainSubItems() override
+    {
+        return hasSubfolders;
+    }
+
+    juce::String getUniqueName() const override
+    {
+        return folder.getFullPathName();
+    }
+
+    int getItemHeight() const override
+    {
+        return 23;
+    }
+
+    void itemOpennessChanged(bool isNowOpen) override
+    {
+        if (isNowOpen && !subfoldersPopulated)
+            populateSubfolders();
+    }
+
+    void itemClicked(const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+        {
+            owner.showFolderContextMenu(folder);
+            return;
+        }
+        owner.selectFolder(folder);
+    }
+
+    void itemDoubleClicked(const juce::MouseEvent&) override
+    {
+        if (mightContainSubItems())
+            setOpen(!isOpen());
+    }
+
+    void itemSelectionChanged(bool isNowSelected) override
+    {
+        if (isNowSelected && owner.selectedDir != folder)
+            owner.selectFolder(folder);
+    }
+
+    void paintItem(juce::Graphics& g, int width, int height) override
+    {
+        const bool selected = isSelected();
+        if (selected)
+        {
+            g.setColour(OpenWavLookAndFeel::accentCyan.withAlpha(0.14f));
+            g.fillRect(0, 0, width, height);
+            g.setColour(OpenWavLookAndFeel::accentCyan);
+            g.fillRect(0, 0, 2, height);
+        }
+
+        const auto iconRect = juce::Rectangle<float>(4.0f, (height - 12.0f) * 0.5f, 13.0f, 12.0f);
+        drawFlatFolderIcon(g, iconRect, OpenWavLookAndFeel::accentCyan, selected || isOpen());
+
+        const int textX = juce::roundToInt(iconRect.getRight() + 7.0f);
+        const int textW = std::max(16, width - textX - 6);
+        g.setFont(OpenWavLookAndFeel::getBodyFont(12.0f, selected));
+        g.setColour(selected ? OpenWavLookAndFeel::accentCyan : OpenWavLookAndFeel::textPrimary);
+        g.drawText(displayName, textX, 0, textW, height, juce::Justification::centredLeft, true);
+    }
+
+    void refreshSubfolders()
+    {
+        clearSubItems();
+        subfoldersPopulated = false;
+        checkHasSubfolders();
+        if (isOpen())
+            populateSubfolders();
+    }
+
+private:
+    void checkHasSubfolders()
+    {
+        juce::RangedDirectoryIterator iter(folder, false, "*", juce::File::findDirectories | juce::File::ignoreHiddenFiles);
+        hasSubfolders = (iter != juce::end(iter));
+    }
+
+    void populateSubfolders()
+    {
+        subfoldersPopulated = true;
+        juce::Array<juce::File> subDirs;
+        folder.findChildFiles(subDirs, juce::File::findDirectories | juce::File::ignoreHiddenFiles, false);
+
+        std::vector<juce::File> sorted;
+        sorted.reserve(static_cast<size_t>(subDirs.size()));
+        for (const auto& d : subDirs)
+            sorted.push_back(d);
+
+        std::sort(sorted.begin(), sorted.end(), [](const juce::File& a, const juce::File& b) {
+            return a.getFileName().compareIgnoreCase(b.getFileName()) < 0;
+        });
+
+        for (const auto& d : sorted)
+            addSubItem(new FolderTreeItem(owner, d));
+
+        hasSubfolders = !sorted.empty();
+    }
+
+    FileBrowserPanelComponent& owner;
+    juce::File folder;
+    juce::String displayName;
+    bool hasSubfolders { false };
+    bool subfoldersPopulated { false };
+};
+
+FileBrowserPanelComponent::FileBrowserPanelComponent(TagDatabaseManager& db, AudioEngine& engine)
+    : dbManager(db), audioEngine(engine)
+{
+    dbManager.addListener(this);
+
+    headerLabel.setFont(OpenWavLookAndFeel::getSectionHeaderFont(10.0f));
+    headerLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
+    addAndMakeVisible(headerLabel);
+
+    placesButton.setComponentID("iconOnlyBtn");
+    placesButton.setTooltip("Choose root folder or jump to a place");
+    placesButton.onClick = [this] { showPlacesMenu(); };
+    addAndMakeVisible(placesButton);
+
+    refreshButton.setComponentID("iconOnlyBtn");
+    refreshButton.setTooltip("Refresh directory tree");
+    refreshButton.onClick = [this] { refresh(); };
+    addAndMakeVisible(refreshButton);
+
+    treeView.setIndentSize(14);
+    treeView.setDefaultOpenness(false);
+    treeView.setMultiSelectEnabled(false);
+    treeView.setRootItemVisible(true);
+    treeView.setOpenCloseButtonsVisible(true);
+    addAndMakeVisible(treeView);
+
+    footerLabel.setFont(OpenWavLookAndFeel::getBodyFont(10.5f));
+    footerLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
+    footerLabel.setJustificationType(juce::Justification::centredLeft);
+    addAndMakeVisible(footerLabel);
+
+    updateColours();
+
+    // Start at the first existing scanned library folder, or fall back to Music / Home.
+    juce::File initialDir;
+    for (const auto& path : dbManager.getScanFolders())
+    {
+        juce::File candidate(path);
+        if (candidate.isDirectory())
+        {
+            initialDir = candidate;
+            break;
+        }
+    }
+    if (!initialDir.isDirectory())
+        initialDir = juce::File::getSpecialLocation(juce::File::userMusicDirectory);
+    if (!initialDir.isDirectory())
+        initialDir = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
+
+    setRootDirectory(initialDir);
+}
+
+FileBrowserPanelComponent::~FileBrowserPanelComponent()
+{
+    dbManager.removeListener(this);
+    treeView.setRootItem(nullptr);
+    rootItem.reset();
+}
+
+void FileBrowserPanelComponent::updateColours()
+{
+    headerLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
+    footerLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
+    treeView.setColour(juce::TreeView::backgroundColourId, OpenWavLookAndFeel::bgCard);
+    treeView.setColour(juce::TreeView::linesColourId, OpenWavLookAndFeel::borderColour.withAlpha(0.28f));
+    treeView.setColour(juce::TreeView::selectedItemBackgroundColourId, juce::Colours::transparentBlack);
+}
+
+void FileBrowserPanelComponent::lookAndFeelChanged()
+{
+    updateColours();
+    repaint();
+}
+
+void FileBrowserPanelComponent::paint(juce::Graphics& g)
+{
+    g.fillAll(OpenWavLookAndFeel::bgCard);
+
+    // Subtle right divider
+    g.setColour(OpenWavLookAndFeel::borderColour);
+    g.drawRect(getLocalBounds().removeFromRight(1));
+
+    OpenWavLookAndFeel::drawButtonGroup(g, { &placesButton, &refreshButton });
+
+    // Subtle header divider
+    const int headerRuleY = treeView.getY() - 2;
+    g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.55f));
+    g.drawHorizontalLine(headerRuleY, 8.0f, static_cast<float>(getWidth() - 8));
+
+    // Flat footer bar
+    const int footerY = footerLabel.getY() - 3;
+    g.setColour(OpenWavLookAndFeel::bgDark.withAlpha(0.35f));
+    g.fillRect(0, footerY, getWidth() - 1, getHeight() - footerY);
+    g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.55f));
+    g.drawHorizontalLine(footerY, 0.0f, static_cast<float>(getWidth() - 1));
+}
+
+void FileBrowserPanelComponent::resized()
+{
+    auto area = getLocalBounds().reduced(8, 8);
+
+    auto headerRow = area.removeFromTop(22);
+    refreshButton.setBounds(headerRow.removeFromRight(24));
+    headerRow.removeFromRight(3);
+    placesButton.setBounds(headerRow.removeFromRight(52));
+    headerRow.removeFromRight(6);
+    headerLabel.setBounds(headerRow);
+
+    area.removeFromTop(8);
+
+    footerLabel.setBounds(area.removeFromBottom(18));
+    area.removeFromBottom(4);
+
+    treeView.setBounds(area);
+}
+
+bool FileBrowserPanelComponent::isSupportedAudioExtension(const juce::String& extLower)
+{
+    return extLower == ".wav" || extLower == ".aif" || extLower == ".aiff" || extLower == ".aifc"
+        || extLower == ".flac" || extLower == ".mp3" || extLower == ".ogg" || extLower == ".m4a"
+        || extLower == ".caf" || extLower == ".aac" || extLower == ".wma";
+}
+
+bool FileBrowserPanelComponent::isCompatibleOwmbExtension(const juce::String& extLower)
+{
+    return isSupportedAudioExtension(extLower)
+        || extLower == ".mid" || extLower == ".midi";
+}
+
+void FileBrowserPanelComponent::setRootDirectory(const juce::File& dir)
+{
+    if (!dir.isDirectory())
+        return;
+
+    currentRootDir = dir;
+    treeView.setRootItem(nullptr);
+    rootItem = std::make_unique<FolderTreeItem>(*this, dir);
+    treeView.setRootItem(rootItem.get());
+    rootItem->setOpen(true);
+    rootItem->setSelected(true, true);
+
+    selectFolder(dir);
+}
+
+void FileBrowserPanelComponent::refresh()
+{
+    if (rootItem != nullptr)
+        rootItem->refreshSubfolders();
+    if (selectedDir.isDirectory())
+        loadMediaForFolder(selectedDir);
+}
+
+void FileBrowserPanelComponent::selectFolder(const juce::File& dir)
+{
+    if (!dir.isDirectory())
+        return;
+
+    selectedDir = dir;
+    loadMediaForFolder(dir);
+}
+
+void FileBrowserPanelComponent::loadMediaForFolder(const juce::File& dir)
+{
+    currentMediaItems.clear();
+
+    if (!dir.isDirectory())
+    {
+        footerLabel.setText({}, juce::dontSendNotification);
+        emitDisplayedItems();
+        return;
+    }
+
+    // Fast lookup of already-indexed library metadata
+    std::map<juce::String, MediaItem> libraryLookup;
+    for (const auto& libItem : dbManager.getAllItems())
+        libraryLookup[libItem.filePath] = libItem;
+
+    juce::Array<juce::File> files;
+    dir.findChildFiles(files, juce::File::findFiles | juce::File::ignoreHiddenFiles, false);
+
+    for (const auto& f : files)
+    {
+        const auto extLower = f.getFileExtension().toLowerCase();
+        if (!isCompatibleOwmbExtension(extLower))
+            continue;
+
+        const auto fullPath = f.getFullPathName();
+        auto it = libraryLookup.find(fullPath);
+        if (it != libraryLookup.end())
+        {
+            currentMediaItems.push_back(it->second);
+        }
+        else
+        {
+            MediaItem item;
+            item.id = fullPath;
+            item.filePath = fullPath;
+            item.fileName = f.getFileName();
+            item.fileExtension = extLower;
+            item.fileSizeBytes = f.getSize();
+            item.dateAddedMs = f.getLastModificationTime().toMilliseconds();
+            currentMediaItems.push_back(std::move(item));
+        }
+    }
+
+    std::sort(currentMediaItems.begin(), currentMediaItems.end(),
+              [](const MediaItem& a, const MediaItem& b) {
+                  return a.fileName.compareIgnoreCase(b.fileName) < 0;
+              });
+
+    const int n = static_cast<int>(currentMediaItems.size());
+    const juce::String folderName = dir.getFileName().isNotEmpty() ? dir.getFileName() : dir.getFullPathName();
+    footerLabel.setText(folderName + "  ·  " + juce::String(n) + (n == 1 ? " item" : " items"),
+                        juce::dontSendNotification);
+    footerLabel.setTooltip(dir.getFullPathName());
+
+    emitDisplayedItems();
+}
+
+void FileBrowserPanelComponent::emitDisplayedItems()
+{
+    if (onDisplayedItemsChanged)
+        onDisplayedItemsChanged(currentMediaItems, selectedDir.getFullPathName());
+}
+
+void FileBrowserPanelComponent::libraryIndexUpdated()
+{
+    if (!currentRootDir.isDirectory())
+    {
+        for (const auto& path : dbManager.getScanFolders())
+        {
+            juce::File candidate(path);
+            if (candidate.isDirectory())
+            {
+                setRootDirectory(candidate);
+                break;
+            }
+        }
+    }
+}
+
+void FileBrowserPanelComponent::showPlacesMenu()
+{
+    juce::PopupMenu menu;
+    menu.addItem(1, "Choose Folder...");
+    menu.addSeparator();
+
+    const juce::File home = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
+    const juce::File desktop = juce::File::getSpecialLocation(juce::File::userDesktopDirectory);
+    const juce::File music = juce::File::getSpecialLocation(juce::File::userMusicDirectory);
+    const juce::File documents = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+    const juce::File downloads = home.getChildFile("Downloads");
+
+    struct QuickRoot { int id; juce::String name; juce::File dir; };
+    std::vector<QuickRoot> quickRoots = {
+        { 10, "Home", home },
+        { 11, "Desktop", desktop },
+        { 12, "Music", music },
+        { 13, "Documents", documents },
+        { 14, "Downloads", downloads },
+    };
+
+    menu.addSectionHeader("Places");
+    for (const auto& r : quickRoots)
+    {
+        if (r.dir.isDirectory())
+            menu.addItem(r.id, r.name, true, currentRootDir == r.dir);
+    }
+
+    const auto scanned = dbManager.getScanFolders();
+    if (!scanned.empty())
+    {
+        menu.addSeparator();
+        menu.addSectionHeader("Library Folders");
+        int nextId = 100;
+        for (const auto& path : scanned)
+        {
+            juce::File d(path);
+            if (d.isDirectory())
+                menu.addItem(nextId, d.getFileName().isNotEmpty() ? d.getFileName() : path,
+                             true, currentRootDir == d);
+            ++nextId;
+        }
+    }
+
+    menu.showMenuAsync(
+        juce::PopupMenu::Options()
+            .withTargetComponent(&placesButton)
+            .withPreferredPopupDirection(juce::PopupMenu::Options::PopupDirection::downwards),
+        [this, quickRoots, scanned](int result) {
+            if (result == 1)
+            {
+                folderChooser = std::make_unique<juce::FileChooser>(
+                    "Select Root Folder", currentRootDir, juce::String());
+                folderChooser->launchAsync(
+                    juce::FileBrowserComponent::openMode
+                        | juce::FileBrowserComponent::canSelectDirectories,
+                    [this](const juce::FileChooser& fc) {
+                        const auto chosen = fc.getResult();
+                        if (chosen.isDirectory())
+                            setRootDirectory(chosen);
+                    });
+                return;
+            }
+
+            if (result >= 10 && result < 100)
+            {
+                for (const auto& r : quickRoots)
+                {
+                    if (r.id == result && r.dir.isDirectory())
+                    {
+                        setRootDirectory(r.dir);
+                        return;
+                    }
+                }
+            }
+
+            if (result >= 100)
+            {
+                const int idx = result - 100;
+                if (idx >= 0 && idx < static_cast<int>(scanned.size()))
+                {
+                    juce::File d(scanned[static_cast<size_t>(idx)]);
+                    if (d.isDirectory())
+                        setRootDirectory(d);
+                }
+            }
+        });
+}
+
+void FileBrowserPanelComponent::showFolderContextMenu(const juce::File& folder)
+{
+    juce::PopupMenu menu;
+    menu.addItem(1, "Set as Root Folder");
+    menu.addItem(2, "Add Folder to Library Scanner");
+    menu.addSeparator();
+    menu.addItem(3, "Copy Path");
+    menu.addItem(4, "Reveal in Finder");
+
+    menu.showMenuAsync(juce::PopupMenu::Options(), [this, folder](int result) {
+        if (result == 1)
+        {
+            setRootDirectory(folder);
+        }
+        else if (result == 2)
+        {
+            if (onAddFolderToLibraryRequested)
+                onAddFolderToLibraryRequested(folder);
+            else
+            {
+                dbManager.addScanFolder(folder.getFullPathName());
+                ToastOverlay::show("Added folder to library: " + folder.getFileName());
+            }
+        }
+        else if (result == 3)
+        {
+            juce::SystemClipboard::copyTextToClipboard(folder.getFullPathName());
+            ToastOverlay::show("Copied path to clipboard");
+        }
+        else if (result == 4)
+        {
+            folder.revealToUser();
+        }
+    });
+}
+
+} // namespace openwav

@@ -185,6 +185,10 @@ public:
                       bool favoritesOnly,
                       SampleTypeFilter sampleTypeFilter = SampleTypeFilter::All);
 
+    void setExternalItems(const std::vector<MediaItem>& items, const juce::String& sourceLabel = {});
+    void clearExternalItems();
+    bool isShowingExternalItems() const { return usingExternalItems; }
+
     const std::vector<MediaItem>& getDisplayedItems() const { return allFilteredItems; }
 
     // juce::TableListBoxModel overrides
@@ -259,6 +263,7 @@ private:
     juce::String currentExtFilter { "All" };
     bool currentFavOnly { false };
     SampleTypeFilter currentSampleTypeFilter { SampleTypeFilter::All };
+    bool usingExternalItems { false };
 
     juce::ListenerList<SampleTableListener> listeners;
     bool isSynchronizingSelection { false };
