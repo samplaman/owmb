@@ -1449,8 +1449,8 @@ void OpenWavAudioProcessorEditor::settingsRequested() {
   menu.addSubMenu(TRANS("Language"), langMenu);
 
   juce::PopupMenu leftPanelMenu;
-  leftPanelMenu.addItem(50, TRANS("Tag Panel (Default)"), true, !useFileBrowserLeftPanel);
-  leftPanelMenu.addItem(51, TRANS("File Browser"), true, useFileBrowserLeftPanel);
+  leftPanelMenu.addItem(50, TRANS("Tag Panel"), true, !useFileBrowserLeftPanel);
+  leftPanelMenu.addItem(51, TRANS("File Browser (Default)"), true, useFileBrowserLeftPanel);
   menu.addSubMenu(TRANS("Left Panel"), leftPanelMenu);
   menu.addItem(52, TRANS("Reverse 3D Cloud Drag"), true, sampleCloud.isReverse3DDrag());
 

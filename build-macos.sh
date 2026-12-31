@@ -195,12 +195,18 @@ echo "==> Creating Native macOS PKG Installer: $DIST_NAME-Installer.pkg..."
 PKG_STAGING="build/pkg_root_$DIST_NAME"
 PKG_SCRIPTS="build/pkg_scripts_$DIST_NAME"
 PKG_COMPONENTS="build/pkg_build_$DIST_NAME"
-rm -rf "$PKG_STAGING" "$PKG_SCRIPTS" "$PKG_COMPONENTS"
+PKG_RESOURCES="build/pkg_resources_$DIST_NAME"
+rm -rf "$PKG_STAGING" "$PKG_SCRIPTS" "$PKG_COMPONENTS" "$PKG_RESOURCES"
 mkdir -p "$PKG_STAGING/Applications" \
          "$PKG_STAGING/Library/Audio/Plug-Ins/VST3" \
          "$PKG_STAGING/Library/Audio/Plug-Ins/Components" \
          "$PKG_SCRIPTS" \
-         "$PKG_COMPONENTS"
+         "$PKG_COMPONENTS" \
+         "$PKG_RESOURCES"
+
+if [ -f "rack_heavy_wear.jpg" ]; then
+    cp -f "rack_heavy_wear.jpg" "$PKG_RESOURCES/background.jpg"
+fi
 
 [ -d "dist/$DIST_NAME/OWMB.app" ] && cp -R "dist/$DIST_NAME/OWMB.app" "$PKG_STAGING/Applications/"
 [ -d "dist/$DIST_NAME/OWMB.vst3" ] && cp -R "dist/$DIST_NAME/OWMB.vst3" "$PKG_STAGING/Library/Audio/Plug-Ins/VST3/"
@@ -238,6 +244,8 @@ cat << EOF > "$PKG_COMPONENTS/Distribution.xml"
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
     <title>OWMB</title>
+    <background file="background.jpg" mime-type="image/jpeg" alignment="center" scaling="tofit"/>
+    <background-darkAqua file="background.jpg" mime-type="image/jpeg" alignment="center" scaling="tofit"/>
     <options customize="never" require-scripts="false" hostArchitectures="x86_64,arm64"/>
     <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
     <choices-outline>
@@ -258,12 +266,14 @@ if [ -n "$INSTALLER_SIGN_ID" ]; then
     echo "==> Auto-detected Developer ID Installer certificate: $INSTALLER_SIGN_ID"
     productbuild --distribution "$PKG_COMPONENTS/Distribution.xml" \
         --package-path "$PKG_COMPONENTS" \
+        --resources "$PKG_RESOURCES" \
         --sign "$INSTALLER_SIGN_ID" \
         "$DIST_NAME-Installer.pkg"
 else
     echo "==> Building PKG Product Archive (unsigned)..."
     productbuild --distribution "$PKG_COMPONENTS/Distribution.xml" \
         --package-path "$PKG_COMPONENTS" \
+        --resources "$PKG_RESOURCES" \
         "$DIST_NAME-Installer.pkg"
 fi
 
@@ -287,17 +297,68 @@ create_dmg_with_retry() {
     local volname="$1"
     local src="$2"
     local out="$3"
+    local temp_rw="build/${out%.dmg}-rw.dmg"
 
     detach_existing_volumes "$volname"
-    rm -f "$out"
+    rm -f "$out" "$temp_rw"
     sync
 
     local max_attempts=4
     for ((try_idx=1; try_idx<=max_attempts; try_idx++)); do
         echo "==> Creating DMG Disk Image ($out, attempt $try_idx/$max_attempts)..."
-        if hdiutil create -volname "$volname" -srcfolder "$src" -ov -format UDZO "$out"; then
-            echo "==> DMG successfully created: $out"
-            return 0
+        if hdiutil create -volname "$volname" -srcfolder "$src" -fs HFS+ -ov -format UDRW "$temp_rw"; then
+            local mount_dir=""
+            mount_dir=$(hdiutil attach -readwrite -noverify -noautoopen "$temp_rw" 2>/dev/null | awk '/\/Volumes\// {print substr($0, index($0, "/Volumes/"))}' | head -n 1 || true)
+            if [ -n "$mount_dir" ] && [ -f "$mount_dir/.background/background.jpg" ]; then
+                echo "==> Applying DMG background image (rack_heavy_wear.jpg) and Finder icon layout..."
+                osascript << APPLESCRIPT 2>/dev/null || echo "Note: Finder layout step skipped (headless environment)."
+tell application "Finder"
+    tell disk "$volname"
+        open
+        set current view of container window to icon view
+        set toolbar visible of container window to false
+        set statusbar visible of container window to false
+        set the bounds of container window to {200, 140, 960, 568}
+        set viewOptions to the icon view options of container window
+        set arrangement of viewOptions to not arranged
+        set icon size of viewOptions to 96
+        set text size of viewOptions to 12
+        set background picture of viewOptions to file ".background:background.jpg"
+        try
+            set position of item "OWMB.app" of container window to {160, 125}
+        end try
+        try
+            set position of item "Applications (Shortcut)" of container window to {160, 295}
+        end try
+        try
+            set position of item "OWMB.vst3" of container window to {380, 125}
+        end try
+        try
+            set position of item "VST3 Plugins (Shortcut)" of container window to {380, 295}
+        end try
+        try
+            set position of item "OWMB.component" of container window to {600, 125}
+        end try
+        try
+            set position of item "AU Plugins (Shortcut)" of container window to {600, 295}
+        end try
+        close
+        open
+        update without registering applications
+        delay 2
+    end tell
+end tell
+APPLESCRIPT
+                sync
+                hdiutil detach "$mount_dir" -quiet 2>/dev/null || hdiutil detach "$mount_dir" -force 2>/dev/null || true
+            fi
+
+            if hdiutil convert "$temp_rw" -format UDZO -imagekey zlib-level=9 -ov -o "$out"; then
+                rm -f "$temp_rw"
+                echo "==> DMG successfully created: $out"
+                return 0
+            fi
+            rm -f "$temp_rw"
         fi
         echo "Warning: hdiutil create failed (attempt $try_idx/$max_attempts). Detaching lingering mounts, waiting, and retrying..."
         detach_existing_volumes "$volname"
@@ -309,10 +370,15 @@ create_dmg_with_retry() {
     return 1
 }
 
-echo "==> Setting up DMG shortcuts & Volume Icon..."
+echo "==> Setting up DMG shortcuts, background & Volume Icon..."
 ln -sfn /Applications "dist/$DIST_NAME/Applications (Shortcut)"
 ln -sfn "/Library/Audio/Plug-Ins/VST3" "dist/$DIST_NAME/VST3 Plugins (Shortcut)"
 ln -sfn "/Library/Audio/Plug-Ins/Components" "dist/$DIST_NAME/AU Plugins (Shortcut)"
+
+if [ -f "rack_heavy_wear.jpg" ]; then
+    mkdir -p "dist/$DIST_NAME/.background"
+    cp -f "rack_heavy_wear.jpg" "dist/$DIST_NAME/.background/background.jpg"
+fi
 
 # Set DMG custom volume icon and folder icons
 cp -f "Mac/OWMB.icns" "dist/$DIST_NAME/.VolumeIcon.icns"

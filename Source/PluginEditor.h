@@ -132,7 +132,7 @@ private:
     VerticalNavRailComponent verticalNavRail;
     TagPanelComponent tagPanel;
     FileBrowserPanelComponent fileBrowserPanel;
-    bool useFileBrowserLeftPanel { false };
+    bool useFileBrowserLeftPanel { true };
 
     class LeftPanelResizerBar : public juce::Component
     {

@@ -137,7 +137,7 @@ private:
     juce::String primaryColourHex;
     float uiScale = 1.0f;
     juce::String languageCode { "en" };
-    bool leftPanelFileBrowser = false;
+    bool leftPanelFileBrowser = true;
     bool reverse3DDrag = false;
     juce::ListenerList<TagDatabaseListener> listeners;
     std::shared_ptr<std::atomic<bool>> aliveToken = std::make_shared<std::atomic<bool>>(true);
