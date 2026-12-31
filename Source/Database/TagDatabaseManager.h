@@ -117,6 +117,8 @@ public:
     void setLanguageCode(const juce::String& code);
     bool useFileBrowserLeftPanel() const;
     void setUseFileBrowserLeftPanel(bool useFileBrowser);
+    bool isReverse3DDrag() const;
+    void setReverse3DDrag(bool reverse);
 
 private:
     void timerCallback() override;
@@ -136,6 +138,7 @@ private:
     float uiScale = 1.0f;
     juce::String languageCode { "en" };
     bool leftPanelFileBrowser = false;
+    bool reverse3DDrag = false;
     juce::ListenerList<TagDatabaseListener> listeners;
     std::shared_ptr<std::atomic<bool>> aliveToken = std::make_shared<std::atomic<bool>>(true);
 };

@@ -2199,6 +2199,8 @@ void TagDatabaseManager::loadFromFile()
     }
     if (obj->hasProperty("leftPanelFileBrowser"))
         leftPanelFileBrowser = static_cast<bool>(obj->getProperty("leftPanelFileBrowser"));
+    if (obj->hasProperty("reverse3DDrag"))
+        reverse3DDrag = static_cast<bool>(obj->getProperty("reverse3DDrag"));
 
     if (obj->hasProperty("primaryColourHex"))
         primaryColourHex = obj->getProperty("primaryColourHex").toString();
@@ -2239,6 +2241,7 @@ void TagDatabaseManager::saveToFile()
         rootObj->setProperty("isDarkMode", darkThemeActive);
         rootObj->setProperty("languageCode", languageCode);
         rootObj->setProperty("leftPanelFileBrowser", leftPanelFileBrowser);
+        rootObj->setProperty("reverse3DDrag", reverse3DDrag);
         rootObj->setProperty("primaryColourHex", primaryColourHex);
         rootObj->setProperty("uiScale", static_cast<double>(uiScale));
         dbFile = getDatabaseFile();
@@ -2519,6 +2522,21 @@ void TagDatabaseManager::setUseFileBrowserLeftPanel(bool useFileBrowser)
     {
         const juce::ScopedLock sl(lock);
         leftPanelFileBrowser = useFileBrowser;
+    }
+    saveToFile();
+}
+
+bool TagDatabaseManager::isReverse3DDrag() const
+{
+    const juce::ScopedLock sl(lock);
+    return reverse3DDrag;
+}
+
+void TagDatabaseManager::setReverse3DDrag(bool reverse)
+{
+    {
+        const juce::ScopedLock sl(lock);
+        reverse3DDrag = reverse;
     }
     saveToFile();
 }

@@ -55,6 +55,7 @@ SampleCloudComponent::CloudOverlayComponent::CloudOverlayComponent(
   addAndMakeVisible(owner.viewModeButton);
   addAndMakeVisible(owner.autoRotateButton);
   addAndMakeVisible(owner.hoverPlayButton);
+  addAndMakeVisible(owner.axisModeButton);
 }
 
 void SampleCloudComponent::CloudOverlayComponent::paint(juce::Graphics &g) {
@@ -69,6 +70,7 @@ void SampleCloudComponent::CloudOverlayComponent::resized() {
   int dockBottom = b.getBottom() - 15;
 
   owner.hoverPlayButton.setBounds(15, 15, 36, 32);
+  owner.axisModeButton.setBounds(58, 15, 76, 32);
 
   owner.zoomInButton.setBounds(dockRight - 36, dockBottom - 145, 36, 36);
   owner.zoomOutButton.setBounds(dockRight - 36, dockBottom - 102, 36, 36);
@@ -162,6 +164,31 @@ SampleCloudComponent::SampleCloudComponent(TagDatabaseManager &db,
     hoverPlayEnabled = hoverPlayButton.getToggleState();
     hoverPlayButton.setButtonText(hoverPlayEnabled ? "Mouseover: On" : "Mouseover: Off");
     hoveredNodeIndex = -1;
+  };
+
+  axisModeButton.setClickingTogglesState(true);
+  axisModeButton.setToggleState(false, juce::dontSendNotification);
+  axisModeButton.setTooltip("3D Sound Cube Axes — X: Brightness, Y: Dynamics, Z: Space, Color: Instrument");
+  axisModeButton.onClick = [this] {
+    isAxis3DMode = axisModeButton.getToggleState();
+    if (isAxis3DMode && is2DMode) {
+      is2DMode = false;
+      targetRotX = saved3DRotX;
+      targetRotY = saved3DRotY;
+      autoRotateButton.setEnabled(true);
+      viewModeButton.setButtonText("2D");
+    }
+    if (isAxis3DMode)
+      computeAxis3DPositions();
+
+    // Keep currentPos and smoothly morph toward the new target positions
+    for (auto &n : nodes)
+      n.targetPos = is2DMode ? n.pos2D : (isAxis3DMode ? n.axisPos3D : n.pos3D);
+
+    isMorphingPositions = !nodes.empty();
+    resetZoomAndPan();
+    pushAnimatedVerticesToGpu();
+    overlayComponent.repaint();
   };
 
   OpenWavLookAndFeel::groupButtons({ &zoomInButton, &zoomOutButton }, true);
@@ -337,10 +364,213 @@ void SampleCloudComponent::runLayoutAsync(std::vector<MediaItem> items) {
   });
 }
 
+void SampleCloudComponent::computeAxis3DPositions() {
+  const size_t n = nodes.size();
+  if (n == 0)
+    return;
+
+  constexpr float kCubeHalf = 220.0f;
+
+  // Percentile ranks for each acoustic dimension so the cube fills evenly
+  // even for small or skewed folders.
+  std::vector<float> brightnessVals(n, 0.0f);
+  std::vector<float> dynamicsVals(n, 0.0f);
+  std::vector<float> spaceVals(n, 0.0f);
+  std::vector<bool> hasMetrics(n, false);
+
+  for (size_t i = 0; i < n; ++i) {
+    const auto &item = nodes[i].item;
+    const double hfr = std::isfinite(item.highFreqRatio) ? item.highFreqRatio : 0.0;
+    const double zcr = std::isfinite(item.zcr) ? item.zcr : 0.0;
+    const double crest = std::isfinite(item.crestFactor) ? item.crestFactor : 0.0;
+    const double decay = std::isfinite(item.decayRatio) ? item.decayRatio : 0.0;
+    const double dur = std::isfinite(item.durationSeconds) ? std::max(0.0, item.durationSeconds) : 0.0;
+
+    if (hfr > 0.0001 || zcr > 0.0001 || crest > 0.0001 || decay > 0.0001 || dur > 0.001) {
+      hasMetrics[i] = true;
+      brightnessVals[i] = static_cast<float>(hfr * 0.45 + zcr * 2.2);
+      dynamicsVals[i] = static_cast<float>(crest);
+      const float logDur = static_cast<float>(std::log1p(dur) / std::log1p(12.0));
+      spaceVals[i] = static_cast<float>(decay * 0.55 + std::min(1.0f, logDur) * 0.45);
+    }
+
+    // Deterministic slight jitter for unanalyzed / MIDI items so they don't stack.
+    const uint32_t h = static_cast<uint32_t>(item.id.hashCode());
+    const float jx = (static_cast<float>(h % 201) - 100.0f) * 0.16f;
+    const float jy = (static_cast<float>((h / 203) % 201) - 100.0f) * 0.16f;
+    const float jz = (static_cast<float>((h / 411) % 201) - 100.0f) * 0.16f;
+    nodes[i].axisPos3D = { jx, jy, jz };
+  }
+
+  auto assignAxisRanks = [&](const std::vector<float> &vals, int axis) {
+    std::vector<size_t> validIndices;
+    validIndices.reserve(n);
+    for (size_t i = 0; i < n; ++i)
+      if (hasMetrics[i])
+        validIndices.push_back(i);
+
+    std::sort(validIndices.begin(), validIndices.end(),
+              [&vals](size_t a, size_t b) { return vals[a] < vals[b]; });
+
+    const float denom = validIndices.size() > 1 ? static_cast<float>(validIndices.size() - 1) : 1.0f;
+    for (size_t r = 0; r < validIndices.size(); ++r) {
+      const float coord = ((static_cast<float>(r) / denom) * 2.0f - 1.0f) * kCubeHalf;
+      auto &pos = nodes[validIndices[r]].axisPos3D;
+      if (axis == 0) pos.x = coord;
+      else if (axis == 1) pos.y = coord;
+      else pos.z = coord;
+    }
+  };
+
+  assignAxisRanks(brightnessVals, 0);
+  assignAxisRanks(dynamicsVals, 1);
+  assignAxisRanks(spaceVals, 2);
+}
+
+void SampleCloudComponent::drawAxis3DOverlay(juce::Graphics &g, float halfW, float halfH) {
+  if (lastViewProjectionMatrix.mat[15] == 0.0f || axisOverlayAlpha <= 0.01f)
+    return;
+
+  const float aMul = juce::jlimit(0.0f, 1.0f, axisOverlayAlpha);
+
+  auto project = [&](float x, float y, float z, juce::Point<float> &out) -> bool {
+    const float *m = lastViewProjectionMatrix.mat;
+    const float w = m[3] * x + m[7] * y + m[11] * z + m[15];
+    if (w <= 0.001f)
+      return false;
+    const float spX = m[0] * x + m[4] * y + m[8] * z + m[12];
+    const float spY = m[1] * x + m[5] * y + m[9] * z + m[13];
+    const float spZ = m[2] * x + m[6] * y + m[10] * z + m[14];
+    if (spZ <= 0.0f)
+      return false;
+    out = { halfW + (spX / w) * halfW, halfH - (spY / w) * halfH };
+    return true;
+  };
+
+  constexpr float kC = 220.0f;
+  constexpr float kExt = 250.0f;
+
+  // Wireframe bounding cube
+  const float corners[8][3] = {
+      { -kC, -kC, -kC }, {  kC, -kC, -kC }, {  kC,  kC, -kC }, { -kC,  kC, -kC },
+      { -kC, -kC,  kC }, {  kC, -kC,  kC }, {  kC,  kC,  kC }, { -kC,  kC,  kC }
+  };
+  const int edges[12][2] = {
+      {0,1},{1,2},{2,3},{3,0},
+      {4,5},{5,6},{6,7},{7,4},
+      {0,4},{1,5},{2,6},{3,7}
+  };
+  g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.28f * aMul));
+  for (const auto &e : edges) {
+    juce::Point<float> p1, p2;
+    if (project(corners[e[0]][0], corners[e[0]][1], corners[e[0]][2], p1) &&
+        project(corners[e[1]][0], corners[e[1]][1], corners[e[1]][2], p2)) {
+      g.drawLine(p1.x, p1.y, p2.x, p2.y, 1.0f);
+    }
+  }
+
+  // Principal colored axes + endpoint pills
+  auto drawAxis = [&](float x1, float y1, float z1,
+                      float x2, float y2, float z2,
+                      juce::Colour col,
+                      const juce::String &negLabel,
+                      const juce::String &posLabel) {
+    juce::Point<float> a, b;
+    if (project(x1, y1, z1, a) && project(x2, y2, z2, b)) {
+      g.setColour(col.withAlpha(0.65f * aMul));
+      g.drawLine(a.x, a.y, b.x, b.y, 1.4f);
+
+      auto drawPill = [&](juce::Point<float> pt, const juce::String &txt) {
+        const juce::Font f(juce::FontOptions(9.5f).withStyle("Bold"));
+        juce::GlyphArrangement ga;
+        ga.addLineOfText(f, txt, 0.0f, 0.0f);
+        const float tw = std::ceil(ga.getBoundingBox(0, -1, false).getWidth());
+        const float pw = tw + 12.0f;
+        const float ph = 16.0f;
+        const auto rect = juce::Rectangle<float>(pt.x - pw * 0.5f, pt.y - ph * 0.5f, pw, ph);
+        g.setColour(OpenWavLookAndFeel::bgDark.withAlpha(0.84f * aMul));
+        g.fillRoundedRectangle(rect, 4.0f);
+        g.setColour(col.withAlpha(0.65f * aMul));
+        g.drawRoundedRectangle(rect, 4.0f, 0.9f);
+        g.setFont(f);
+        g.setColour(col.brighter(0.25f).withAlpha(aMul));
+        g.drawText(txt, rect, juce::Justification::centred, false);
+      };
+
+      drawPill(a, negLabel);
+      drawPill(b, posLabel);
+    }
+  };
+
+  drawAxis(-kExt, 0.0f, 0.0f,  kExt, 0.0f, 0.0f, juce::Colour(0xFFFFB347), "DARK", "BRIGHT");
+  drawAxis(0.0f, -kExt, 0.0f,  0.0f, kExt, 0.0f, juce::Colour(0xFF00E5FF), "DENSE", "PUNCHY");
+  drawAxis(0.0f, 0.0f, -kExt,  0.0f, 0.0f, kExt, juce::Colour(0xFFA78BFA), "TIGHT", "SPACIOUS");
+}
+
+void SampleCloudComponent::pushAnimatedVerticesToGpu() {
+#if !JUCE_MAC
+  std::lock_guard<std::mutex> lock(glDataMutex);
+#endif
+  vertexBuffer.clear();
+  vertexBuffer.reserve(nodes.size());
+  for (const auto &n : nodes) {
+    const float rad = is2DMode ? (n.radius * 1.15f)
+                               : (isAxis3DMode ? (n.radius * 1.1f) : n.radius);
+    vertexBuffer.push_back({
+        n.currentPos.x, n.currentPos.y, is2DMode ? 0.0f : n.currentPos.z,
+        n.colour.getFloatRed(), n.colour.getFloatGreen(),
+        n.colour.getFloatBlue(), n.colour.getFloatAlpha(),
+        rad
+    });
+  }
+
+  lineVertexBuffer.clear();
+  if (!isAxis3DMode && !is2DMode) {
+    for (const auto &edge : constellationEdges) {
+      if (edge.first < clusters.size() && edge.second < clusters.size()) {
+        const auto &c1 = clusters[edge.first];
+        const auto &c2 = clusters[edge.second];
+        lineVertexBuffer.push_back({
+            c1.centerPos3D.x, c1.centerPos3D.y, c1.centerPos3D.z,
+            c1.colour.getFloatRed(), c1.colour.getFloatGreen(),
+            c1.colour.getFloatBlue(), 0.55f
+        });
+        lineVertexBuffer.push_back({
+            c2.centerPos3D.x, c2.centerPos3D.y, c2.centerPos3D.z,
+            c2.colour.getFloatRed(), c2.colour.getFloatGreen(),
+            c2.colour.getFloatBlue(), 0.55f
+        });
+      }
+    }
+  }
+
+#if JUCE_MAC
+  if (metalView) {
+    std::vector<MetalVertex> mVerts;
+    mVerts.reserve(vertexBuffer.size());
+    for (const auto &v : vertexBuffer)
+      mVerts.push_back({v.x, v.y, v.z, v.r, v.g, v.b, v.a, v.radius});
+    metalView->updateVertices(mVerts);
+
+    std::vector<MetalLineVertex> mLines;
+    mLines.reserve(lineVertexBuffer.size());
+    for (const auto &lv : lineVertexBuffer)
+      mLines.push_back({lv.x, lv.y, lv.z, lv.r, lv.g, lv.b, lv.a});
+    metalView->updateLines(mLines);
+  }
+#else
+  vboNeedsUpdate = true;
+  lineVboNeedsUpdate = true;
+#endif
+}
+
 void SampleCloudComponent::rebuildGpuBuffers() {
 #if !JUCE_MAC
   std::lock_guard<std::mutex> lock(glDataMutex);
 #endif
+  if (isAxis3DMode && !is2DMode)
+    computeAxis3DPositions();
+
   vertexBuffer.clear();
   lineVertexBuffer.clear();
 
@@ -359,6 +589,15 @@ void SampleCloudComponent::rebuildGpuBuffers() {
           n.colour.getFloatBlue(), n.colour.getFloatAlpha(),
           n.radius * 1.15f
       });
+    } else if (isAxis3DMode) {
+      n.currentPos = n.axisPos3D;
+      n.targetPos = n.axisPos3D;
+      vertexBuffer.push_back({
+          n.axisPos3D.x, n.axisPos3D.y, n.axisPos3D.z,
+          n.colour.getFloatRed(), n.colour.getFloatGreen(),
+          n.colour.getFloatBlue(), n.colour.getFloatAlpha(),
+          n.radius * 1.1f
+      });
     } else {
       n.currentPos = n.pos3D;
       n.targetPos = n.pos3D;
@@ -371,6 +610,7 @@ void SampleCloudComponent::rebuildGpuBuffers() {
     }
   }
 
+  if (!isAxis3DMode) {
     for (const auto &edge : constellationEdges) {
       if (edge.first < clusters.size() && edge.second < clusters.size()) {
         const auto &c1 = clusters[edge.first];
@@ -387,6 +627,7 @@ void SampleCloudComponent::rebuildGpuBuffers() {
         });
       }
     }
+  }
 
 #if JUCE_MAC
   if (metalView) {
@@ -1445,6 +1686,11 @@ void SampleCloudComponent::paintOverlay(juce::Graphics &g) {
 
   const float renderScale = 1.0f;
 
+  // 0. 3D Sound Cube Axis Overlay (fades in/out smoothly with Axis 3D mode)
+  if (axisOverlayAlpha > 0.01f && !is2DMode && !nodes.empty()) {
+    drawAxis3DOverlay(g, halfW, halfH);
+  }
+
   // 1. Selected Node Starlight Beacon
   if (selectedNodeIndex >= 0 && selectedNodeIndex < (int)nodes.size()) {
     if (lastViewProjectionMatrix.mat[15] != 0.0f) {
@@ -2186,6 +2432,44 @@ void SampleCloudComponent::timerCallback() {
     needsRepaint = true;
   }
 
+  // Smooth fade for 3D Sound Cube wireframe & axis labels
+  const float targetAxisAlpha = (isAxis3DMode && !is2DMode) ? 1.0f : 0.0f;
+  if (std::abs(targetAxisAlpha - axisOverlayAlpha) > 0.015f) {
+    const float rate = (targetAxisAlpha > axisOverlayAlpha) ? 0.14f : 0.26f;
+    axisOverlayAlpha += (targetAxisAlpha - axisOverlayAlpha) * rate;
+    overlayComponent.repaint();
+    needsRepaint = true;
+  } else if (axisOverlayAlpha != targetAxisAlpha) {
+    axisOverlayAlpha = targetAxisAlpha;
+    overlayComponent.repaint();
+    needsRepaint = true;
+  }
+
+  // Smoothly morph node positions when toggling Axis 3D <-> Cluster view
+  if (isMorphingPositions) {
+    float maxDistSq = 0.0f;
+    for (auto &n : nodes) {
+      const float dx = n.targetPos.x - n.currentPos.x;
+      const float dy = n.targetPos.y - n.currentPos.y;
+      const float dz = n.targetPos.z - n.currentPos.z;
+      const float distSq = dx * dx + dy * dy + dz * dz;
+      if (distSq > maxDistSq)
+        maxDistSq = distSq;
+      n.currentPos.x += dx * 0.16f;
+      n.currentPos.y += dy * 0.16f;
+      n.currentPos.z += dz * 0.16f;
+    }
+
+    if (maxDistSq < 0.15f) {
+      for (auto &n : nodes)
+        n.currentPos = n.targetPos;
+      isMorphingPositions = false;
+    }
+
+    pushAnimatedVerticesToGpu();
+    needsRepaint = true;
+  }
+
   // Smooth ease for hover scale expansion (150% larger)
   if (std::abs(targetHoverScale - currentHoverScale) > 0.005f) {
     currentHoverScale += (targetHoverScale - currentHoverScale) * 0.22f;
@@ -2748,10 +3032,11 @@ void SampleCloudComponent::mouseDrag(const juce::MouseEvent &e) {
       cameraCenterPos = targetCameraCenterPos;
     }
   } else if (isRotating) {
-    targetRotY = dragStartRotY - (delta.x * 0.01f);
+    const float dir = reverse3DDrag ? 1.0f : -1.0f;
+    targetRotY = dragStartRotY + dir * (delta.x * 0.01f);
     targetRotX = juce::jlimit(-juce::MathConstants<float>::halfPi,
                               juce::MathConstants<float>::halfPi,
-                              dragStartRotX - (delta.y * 0.01f));
+                              dragStartRotX + dir * (delta.y * 0.01f));
   }
   overlayComponent.repaint();
   repaint();
@@ -3088,8 +3373,12 @@ void SampleCloudComponent::mouseWheelMove(
     }
 #endif
 
-    targetZoomScale = juce::jlimit(
-        0.20f, 3.5f, targetZoomScale * std::pow(1.15f, wheel.deltaY * 3.0f));
+    const float scrollDelta = (std::abs(wheel.deltaY) > 0.0001f) ? wheel.deltaY : 0.0f;
+    if (scrollDelta != 0.0f) {
+      const float zoomSensitivity = (wheel.isSmooth || wheel.isInertial) ? 3.0f : 5.5f;
+      targetZoomScale = juce::jlimit(
+          0.20f, 3.5f, targetZoomScale * std::pow(1.15f, scrollDelta * zoomSensitivity));
+    }
     overlayComponent.repaint();
     repaint();
   }

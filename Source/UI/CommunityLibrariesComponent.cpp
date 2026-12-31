@@ -132,6 +132,7 @@ public:
         const bool busy = item.isDownloading || item.isExtracting;
         primaryBtn.setVisible(!busy);
         rackBtn.setVisible(!busy);
+        rackBtn.setVisible(false);
         cancelBtn.setVisible(item.isDownloading);
 
         if (!busy)
@@ -462,7 +463,7 @@ public:
         // Preview button pinned bottom-right of cover image
         previewBtn.setBounds(bounds.getRight() - 66, bounds.getY() + 82, 58, 25);
 
-        // Footer action buttons (roomier hierarchy: Load to Rack primary, Sampler secondary)
+        // Footer action button (single Load to Rack primary button)
         auto footer = bounds.withTrimmedTop(bounds.getHeight() - 42).reduced(11, 5);
         if (snapshot.isDownloading)
         {
@@ -470,10 +471,7 @@ public:
         }
         else if (!snapshot.isExtracting)
         {
-            auto samplerArea = footer.removeFromRight(66);
-            footer.removeFromRight(6);
             primaryBtn.setBounds(footer);
-            rackBtn.setBounds(samplerArea);
         }
     }
 
@@ -1258,18 +1256,9 @@ void CommunityLibrariesComponent::resized()
     clearSearchButton.setBounds(searchEditor.getRight() - 25, searchEditor.getY() + 3, 22, 24);
     clearSearchButton.toFront(false);
 
-    // Main Split: Responsive Card Grid + Right Detail Inspector
-    const bool showInspector = (area.getWidth() >= 760 && !allLibraries.empty());
-    if (showInspector)
-    {
-        int inspectorW = juce::jlimit(280, 340, area.getWidth() / 3);
-        inspectorPanel->setVisible(true);
-        inspectorPanel->setBounds(area.removeFromRight(inspectorW));
-    }
-    else
-    {
+    // Full-width responsive card grid (right inspector preview removed)
+    if (inspectorPanel != nullptr)
         inspectorPanel->setVisible(false);
-    }
 
     cardsViewport.setBounds(area);
     if (cardsContainer != nullptr)

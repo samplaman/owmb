@@ -63,6 +63,7 @@ public:
         Vector3D currentPos;
         Vector3D targetPos;
         Vector3D pos3D;
+        Vector3D axisPos3D;
         Vector3D pos2D;
         float radius { 4.0f };
         juce::Colour colour;
@@ -86,6 +87,8 @@ public:
 
     void setItems(const std::vector<MediaItem>& items);
     void selectItemById(const juce::String& itemId);
+    void setReverse3DDrag(bool reverse) { reverse3DDrag = reverse; }
+    bool isReverse3DDrag() const { return reverse3DDrag; }
     void refreshView();
     float getEffectiveWidth() const;
     float getEffectiveHeight() const;
@@ -143,6 +146,9 @@ private:
     void runLayoutAsync(std::vector<MediaItem> items);
     std::pair<std::vector<TagCluster>, std::vector<std::pair<size_t, size_t>>> calculateClusterLayoutInternal(std::vector<CloudNode>& nodesCopy);
     void rebuildGpuBuffers();
+    void pushAnimatedVerticesToGpu();
+    void computeAxis3DPositions();
+    void drawAxis3DOverlay(juce::Graphics& g, float halfW, float halfH);
     void showContextMenuForNode(int nodeIndex);
     int findHitNodeAt(juce::Point<float> pos) const;
 
@@ -184,8 +190,13 @@ private:
     juce::TextButton viewModeButton  { "2D" };
     juce::TextButton autoRotateButton { "Stop Spin" };
     juce::TextButton hoverPlayButton { "Mouseover: Off" };
+    juce::TextButton axisModeButton { "Axis 3D" };
     bool autoRotate { true };
     bool hoverPlayEnabled { false };
+    bool reverse3DDrag { false };
+    bool isAxis3DMode { false };
+    bool isMorphingPositions { false };
+    float axisOverlayAlpha { 0.0f };
 
     juce::ListenerList<SampleCloudListener> listeners;
     float revealAlpha { 0.0f };
