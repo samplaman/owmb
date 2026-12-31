@@ -16,15 +16,10 @@ Explore thousands of samples in a 2D or 3D space grouped by how they sound. Spin
 
 ![OWMB 3D Cloud Constellation View](docs/screenshots/02-3d-cloud.png)
 
-### 3. Online Cloud Soundbank Library
-Browse, preview, and download soundbanks and sample packs from cloud storage directly into your local library.
+### 3. OWMB Community Libraries (owmbaudio.com)
+Discover, preview, download, and manage community-contributed sample packs and multi-sampled instruments directly inside OWMB in a clean grid layout, with one-click **Load to Rack**, category/format filtering, tags, and live loading progress indicators.
 
-![OWMB Online Soundbank Library View](docs/screenshots/03-online-library.png)
-
-### 3b. OWMB Community Libraries (owmbaudio.com)
-Discover, preview, download, and manage community-contributed sample packs and multi-sampled instruments directly inside OWMB, with one-click **Load to Rack** (or **Replace Current Sampler**), category/format filtering, tags, and a built-in detail inspector.
-
-![OWMB Community Libraries View](docs/screenshots/11-community-libraries.png)
+![OWMB Community Libraries View](docs/screenshots/03-community-libraries.png)
 
 ### 4. Multi-Lane Instrument Recorder, Projects & Chromatic Tuner
 Capture multi-take instrument sessions across independent scrollable lanes—each with its own playback transport, waveform trim handles (`S`/`E`), **ARM/Play/Edit/Dup/M/X** controls, and inline **Root / Auto Pitch / Key Range / Velocity Range / RR** Sample Map assignment. Includes `.owmbrec` **New / Open / Save / Save As** project persistence, live stereo input meters, count-in metronome, and a built-in real-time **YIN Chromatic Tuner** with one-click **Use Root**.
@@ -39,9 +34,6 @@ Inspect any sample's acoustic traits with a radar chart showing Zero Crossing Ra
 ### 6. Waveform & Spectral Audio Editor
 Edit files explicitly sent to the Editor with an **independent Play / Stop / Loop transport**, multi-step **Undo/Redo** (`Cmd/Ctrl+Z`), Peak dBFS & RMS readouts, zoom/scroll, zero-crossing snapping, **Delete Selection** (ripple delete), **Drag Sel** (drag time selections straight to Recall Pads, Sample Map, or your DAW), **Loop Seam** auditioning, crop/reverse/normalize/trim, **Send to Recorder** round-trip editing, and **Save to Library** or **Send to Sample Map**. Switch to **Spectral View** to draw, move, or resize Box, Time, Frequency, Lasso, and Oval selections to heal, denoise, de-click, de-clip, de-plosive, de-ess, de-bleed, isolate, boost, or remove frequencies.
 
-![OWMB Waveform Editor & Slicer View](docs/screenshots/06-waveform-editor.png)
-![OWMB Spectral Audio Editor View](docs/screenshots/07-spectral-editor.png)
-
 ### 7. Sample Mapper & Instrument Builder
 Turn samples into playable instruments (pianos, drum kits, synths, pads) with MIDI input, sustain pedal, and pitch bend support:
 - **Key & Velocity Mapping**: Drag, resize, auto-pitch, auto-chromatic map, auto-velocity spread, and set Round Robin (RR) layers on an interactive keybed.
@@ -50,9 +42,14 @@ Turn samples into playable instruments (pianos, drum kits, synths, pads) with MI
 - **URL & GitHub Instrument Download**: Download `.zip`, `.sfz`, `.owmap`, `.samplemap`, or `.xml` instruments from any web link, Dropbox, Google Drive, or GitHub repo (`owner/repo`).
 - **VST3 / AU Auto-Sampler**: Automatically sample any external VST3/AU plugin across keys, velocities, and round robins—including optional **Note-Off (Release)** capture—and export ready-to-play `.sfz` and Sample Map instruments.
 
-![OWMB Sample Map Editor View](docs/screenshots/08-sample-map.png)
+![OWMB Sample Map Editor View](docs/screenshots/06-sample-map.png)
 
-### 8. 30-Effect Modular Rack & WaveScript Live DSP
+### 8. Multi-Instrument Sampler Rack
+Load and layer multiple instruments simultaneously across independent MIDI channels and stereo output buses, with per-slot Gain, Pan, Transpose, Attack/Release, Mute/Solo, and direct **Edit Map** access.
+
+![OWMB Sampler Rack Multi-Instrument View](docs/screenshots/07-sampler-rack.png)
+
+### 9. 30-Effect Modular Rack & WaveScript Live DSP
 Shape your sampler instruments in real time with a reorderable effects rack featuring **30 DSP modules**, **36 multi-unit rack chains**, and **100 WaveScript DSP examples**:
 - **WaveScript Live DSP (User Code Module)**: Write real-time `@init`, `@block`, and `@sample` audio DSP algorithms in the built-in IDE (`Cmd/Ctrl + Enter` lock-free hot-swap) or browse **100 factory scripts** across 10 categories.
 - **Lo-Fi & Creative**: **Live Granulator** (with Freeze mode, grain size, density, pitch, spray, and stereo spread), **Tape Wow & Flutter**, and **Vintage Bitcrusher**.
@@ -61,20 +58,14 @@ Shape your sampler instruments in real time with a reorderable effects rack feat
 - **Modulation & Pitch**: **Stereo Chorus**, **Analog Phaser**, **Pitch Harmonizer**, **Tremolo & Auto-Panner**, and **Metallic Ring Modulator**.
 - **Synth & MIDI Modules**: **Wavetable Synth**, **DaisySP Synth**, **TinySoundFont (SF2)**, **Convolution Reverb**, **SFX Generator**, and MIDI **Chord Progression**, **MIDI LFO**, and **Arpeggiator**.
 
-![OWMB Effects Rack View](docs/screenshots/09-effects-rack.png)
+![OWMB Effects Rack View](docs/screenshots/08-effects-rack.png)
 
-### 8b. Multi-Instrument Sampler Rack
-Load and layer multiple instruments simultaneously across independent MIDI channels and stereo output buses, with per-slot Gain, Pan, Transpose, Attack/Release, Mute/Solo, and direct **Edit Map** access.
-
-![OWMB Sampler Rack Multi-Instrument View](docs/screenshots/12-sampler-rack.png)
-![OWMB Sampler Rack Single Instrument View](docs/screenshots/12-sampler-rack-single.png)
-
-### 8c. Multi-Out & 8-Bus Stereo Mixer
+### 10. Multi-Out & 8-Bus Stereo Mixer
 Route rack instruments across 8 independent stereo output buses (`OUT 1-2` through `OUT 15-16`) with dedicated faders, pan knobs, Mute/Solo, **Sum Inactive** toggle, **Auto-Route**, and Master metering.
 
-![OWMB Multi-Out & 8-Bus Mixer View](docs/screenshots/13-multi-out-mixer.png)
+![OWMB Multi-Out & 8-Bus Mixer View](docs/screenshots/09-multi-out-mixer.png)
 
-### 9. Cue Sheet (Used Samples Spreadsheet)
+### 11. Cue Sheet (Used Samples Spreadsheet)
 Keep track of every sample and trimmed region used in your project for post-production documentation. Automatically logs samples sent to the Sample Map, auto-sliced, or saved from the Editor; lets you edit **Scene / Track** and **Notes** inline, audition cues, and export a **CSV** spreadsheet.
 
 ![OWMB Cue Sheet & Used Samples View](docs/screenshots/10-cue-sheet.png)
@@ -289,18 +280,14 @@ owmb/
 │   └── screenshots/            # High-resolution screenshots of all workspaces
 │       ├── 01-list-browser.png
 │       ├── 02-3d-cloud.png
-│       ├── 03-online-library.png
+│       ├── 03-community-libraries.png
 │       ├── 04-recorder-eq.png
 │       ├── 05-acoustic-analysis.png
-│       ├── 06-waveform-editor.png
-│       ├── 07-spectral-editor.png
-│       ├── 08-sample-map.png
-│       ├── 09-effects-rack.png
-│       ├── 10-cue-sheet.png
-│       ├── 11-community-libraries.png
-│       ├── 12-sampler-rack-single.png
-│       ├── 12-sampler-rack.png
-│       └── 13-multi-out-mixer.png
+│       ├── 06-sample-map.png
+│       ├── 07-sampler-rack.png
+│       ├── 08-effects-rack.png
+│       ├── 09-multi-out-mixer.png
+│       └── 10-cue-sheet.png
 ├── tests/                      # Headless unit tests (see "Running the Tests")
 │   ├── TestFramework.h         # Assertion & test-registry macros
 │   ├── README.md               # Harness conventions & what is covered
