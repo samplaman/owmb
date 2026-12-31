@@ -9,6 +9,7 @@
 #include "PluginProcessor.h"
 #include "UI/OpenWavLookAndFeel.h"
 #include "UI/HeaderBarComponent.h"
+#include "UI/VerticalNavRailComponent.h"
 #include "UI/TagPanelComponent.h"
 #include "UI/FileBrowserPanelComponent.h"
 #include "UI/SampleTableComponent.h"
@@ -128,6 +129,7 @@ private:
     OpenWavLookAndFeel lookAndFeel;
 
     HeaderBarComponent headerBar;
+    VerticalNavRailComponent verticalNavRail;
     TagPanelComponent tagPanel;
     FileBrowserPanelComponent fileBrowserPanel;
     bool useFileBrowserLeftPanel { false };

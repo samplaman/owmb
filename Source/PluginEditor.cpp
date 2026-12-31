@@ -84,7 +84,16 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
   folderBrowser.addListener(this);
   sampleCloud.addListener(this);
 
+  headerBar.setCompactTopBarMode(true);
   addAndMakeVisible(headerBar);
+  addAndMakeVisible(verticalNavRail);
+  verticalNavRail.onViewModeSelected = [this](ViewMode mode) {
+    headerBar.setViewMode(mode);
+  };
+  verticalNavRail.onPanicRequested = [this] { panicRequested(); };
+  verticalNavRail.onAddFolderRequested = [this] { addFolderRequested(); };
+  verticalNavRail.onRescanRequested = [this] { rescanRequested(); };
+  verticalNavRail.onSettingsRequested = [this] { settingsRequested(); };
   useFileBrowserLeftPanel =
       audioProcessor.getDatabaseManager().useFileBrowserLeftPanel();
   addChildComponent(tagPanel);
@@ -290,14 +299,10 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
     }
   };
   fileBrowserPanel.onDisplayedItemsChanged =
-      [this](const std::vector<MediaItem>& items, const juce::String& folderPath) {
+      [this](const std::vector<MediaItem>& /*items*/, const juce::String& /*folderPath*/) {
         if (!useFileBrowserLeftPanel)
           return;
-        sampleTable.setExternalItems(items, folderPath);
-        if (headerBar.getCurrentViewMode() == ViewMode::Cloud)
-          sampleCloud.setItems(items);
-        else if (headerBar.getCurrentViewMode() == ViewMode::Folders)
-          folderBrowser.setFilteredItems(items, headerBar.getSearchText(), false);
+        triggerFilterUpdate();
       };
   fileBrowserPanel.onFileSelected = [this](const MediaItem& item) {
     sampleTable.selectItemById(item.id, false);
@@ -692,6 +697,7 @@ OpenWavAudioProcessorEditor::OpenWavAudioProcessorEditor(
   }
 
   headerBar.setVisible(true);
+  verticalNavRail.setVisible(true);
   tagPanel.setVisible(!useFileBrowserLeftPanel);
   fileBrowserPanel.setVisible(useFileBrowserLeftPanel);
   leftPanelResizer.setVisible(true);
@@ -1158,6 +1164,7 @@ void OpenWavAudioProcessorEditor::paintOverChildren(juce::Graphics &g) {
 void OpenWavAudioProcessorEditor::resized() {
   if (!uiReady) {
     headerBar.setVisible(false);
+    verticalNavRail.setVisible(false);
     tagPanel.setVisible(false);
     fileBrowserPanel.setVisible(false);
     leftPanelResizer.setVisible(false);
@@ -1178,6 +1185,8 @@ void OpenWavAudioProcessorEditor::resized() {
   auto area = getLocalBounds();
 
   headerBar.setBounds(area.removeFromTop(54));
+  verticalNavRail.setVisible(true);
+  verticalNavRail.setBounds(area.removeFromLeft(VerticalNavRailComponent::RailWidth));
   auto mode = headerBar.getCurrentViewMode();
   const bool showMasterKeyboard =
       (mode == ViewMode::SamplerRack || mode == ViewMode::Performance || mode == ViewMode::Mixer);
@@ -1485,8 +1494,8 @@ void OpenWavAudioProcessorEditor::settingsRequested() {
 
   menu.showMenuAsync(
       juce::PopupMenu::Options()
-          .withTargetComponent(&headerBar.getSettingsButton())
-          .withPreferredPopupDirection(juce::PopupMenu::Options::PopupDirection::downwards)
+          .withTargetComponent(&verticalNavRail.getSettingsButton())
+          .withPreferredPopupDirection(juce::PopupMenu::Options::PopupDirection::upwards)
           .withStandardItemHeight(28),
       [this, midiInputs, midiOutputs](int result) {
     auto applyColour = [this](juce::Colour c, const juce::String &hexStr) {
@@ -1864,6 +1873,7 @@ void OpenWavAudioProcessorEditor::filesDropped(const juce::StringArray &files,
 }
 
 void OpenWavAudioProcessorEditor::viewModeChanged(ViewMode mode) {
+  verticalNavRail.setViewMode(mode);
   resized();
   if (mode != ViewMode::Edit && editComponent.hasAudioToEdit()) {
     editComponent.clearEditorTarget();
@@ -1993,7 +2003,64 @@ void OpenWavAudioProcessorEditor::cloudSampleDoubleClicked(
 }
 
 void OpenWavAudioProcessorEditor::triggerFilterUpdate() {
-  if (useFileBrowserLeftPanel && sampleTable.isShowingExternalItems()) {
+  if (useFileBrowserLeftPanel) {
+    const auto query = headerBar.getSearchText().trim().toLowerCase();
+    const auto fmt = headerBar.getSelectedFormat().toLowerCase();
+    const auto typeFilter = headerBar.getSelectedSampleType();
+    const auto& sourceItems = fileBrowserPanel.getMediaItems();
+
+    std::vector<MediaItem> filtered;
+    filtered.reserve(sourceItems.size());
+
+    for (const auto& item : sourceItems) {
+      if (query.isNotEmpty()) {
+        bool match = item.fileName.toLowerCase().contains(query)
+                  || item.filePath.toLowerCase().contains(query);
+        if (!match) {
+          for (const auto& tag : item.tags) {
+            if (tag.toLowerCase().contains(query)) {
+              match = true;
+              break;
+            }
+          }
+        }
+        if (!match)
+          continue;
+      }
+
+      if (fmt != "all") {
+        const auto ext = item.fileExtension.toLowerCase();
+        bool extMatch = (ext == fmt);
+        if (!extMatch && fmt == ".aiff")
+          extMatch = (ext == ".aif" || ext == ".aifc");
+        if (!extMatch && fmt == ".m4a")
+          extMatch = (ext == ".caf");
+        if (!extMatch && fmt == ".mid")
+          extMatch = (ext == ".midi");
+        if (!extMatch)
+          continue;
+      }
+
+      if (typeFilter != SampleTypeFilter::All) {
+        bool isLoop = false;
+        bool isOneShot = false;
+        for (const auto& tag : item.tags) {
+          const auto t = tag.toLowerCase();
+          if (t == "loop" || t == "loops") isLoop = true;
+          if (t == "one-shot" || t == "oneshot" || t == "1-shot") isOneShot = true;
+        }
+        if (typeFilter == SampleTypeFilter::Loops && !isLoop) continue;
+        if (typeFilter == SampleTypeFilter::OneShots && !isOneShot) continue;
+      }
+
+      filtered.push_back(item);
+    }
+
+    sampleTable.setExternalItems(filtered, fileBrowserPanel.getRootDirectory().getFullPathName());
+    if (headerBar.getCurrentViewMode() == ViewMode::Cloud)
+      sampleCloud.setItems(filtered);
+    else if (headerBar.getCurrentViewMode() == ViewMode::Folders)
+      folderBrowser.setFilteredItems(filtered, headerBar.getSearchText(), false);
     return;
   }
 

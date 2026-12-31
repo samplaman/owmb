@@ -32,6 +32,7 @@ public:
     juce::File getRootDirectory() const { return currentRootDir; }
     void refresh();
     void emitDisplayedItems();
+    const std::vector<MediaItem>& getMediaItems() const { return currentMediaItems; }
 
     // TagDatabaseListener callbacks
     void libraryIndexUpdated() override;

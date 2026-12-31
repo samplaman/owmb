@@ -72,11 +72,11 @@ AboutDialog::AboutDialog()
     addAndMakeVisible(descriptionLabel);
 
     // License Button
-    licenseButton.setTooltip("https://opensource.org/licenses/MIT");
+    licenseButton.setTooltip("https://www.gnu.org/licenses/agpl-3.0.html");
     licenseButton.setColour(juce::TextButton::buttonColourId, juce::Colour(0xFF1E293B));
     licenseButton.setColour(juce::TextButton::textColourOffId, OpenWavLookAndFeel::accentCyan);
     licenseButton.onClick = [] {
-        juce::URL("https://opensource.org/licenses/MIT").launchInDefaultBrowser();
+        juce::URL("https://www.gnu.org/licenses/agpl-3.0.html").launchInDefaultBrowser();
     };
     addAndMakeVisible(licenseButton);
 
@@ -110,7 +110,7 @@ AboutDialog::AboutDialog()
     };
     addAndMakeVisible(closeButton);
 
-    setSize(480, 350);
+    setSize(380, 320);
     lookAndFeelChanged();
 }
 
@@ -131,11 +131,11 @@ void AboutDialog::lookAndFeelChanged()
 void AboutDialog::showDialog()
 {
     lookAndFeelChanged();
-    setSize(480, 420);
+    setSize(380, 320);
     
     if (dialogWindow == nullptr)
     {
-        setSize(480, 420);
+        setSize(380, 320);
         juce::DialogWindow::LaunchOptions opts;
         opts.content.setNonOwned(this);
         opts.dialogTitle = "About OWMB";
@@ -178,7 +178,7 @@ void AboutDialog::paint(juce::Graphics& g)
     // Separator line above buttons
     auto bounds = getLocalBounds();
     g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.6f));
-    g.drawHorizontalLine(static_cast<int>(bounds.getBottom() - 56.0f), 20.0f, bounds.getRight() - 20.0f);
+    g.drawHorizontalLine(static_cast<int>(bounds.getBottom() - 48.0f), 16.0f, bounds.getRight() - 16.0f);
 }
 
 void AboutDialog::resized()
@@ -189,35 +189,35 @@ void AboutDialog::resized()
     int cy = bounds.getY();
     int cw = bounds.getWidth();
 
-    int curY = cy + 16;
+    int curY = cy + 14;
     
     if (logoComponent.getImage().isValid())
     {
-        logoComponent.setBounds(cx + (cw - 64) / 2, curY, 64, 64);
-        curY += 76;
+        logoComponent.setBounds(cx + (cw - 52) / 2, curY, 52, 52);
+        curY += 60;
     }
 
-    titleLabel.setBounds(cx, curY, cw, 30);
-    curY += 28;
-    subtitleLabel.setBounds(cx, curY, cw, 24);
+    titleLabel.setBounds(cx, curY, cw, 26);
     curY += 24;
-    versionLabel.setBounds(cx, curY, cw, 20);
-    curY += 32;
+    subtitleLabel.setBounds(cx, curY, cw, 20);
+    curY += 20;
+    versionLabel.setBounds(cx, curY, cw, 18);
+    curY += 24;
 
-    descriptionLabel.setBounds(cx + 20, curY, cw - 40, 40);
-    curY += 48;
+    descriptionLabel.setBounds(cx + 18, curY, cw - 36, 36);
+    curY += 42;
 
-    licenseButton.setBounds(cx + (cw - 200) / 2, curY, 200, 24);
-    curY += 32;
+    licenseButton.setBounds(cx + (cw - 210) / 2, curY, 210, 24);
+    curY += 30;
 
-    copyrightLabel.setBounds(cx, curY, cw, 20);
+    copyrightLabel.setBounds(cx, curY, cw, 18);
     
     // Bottom Buttons Row
-    int btnWidth = 100;
-    int gap = 16;
+    int btnWidth = 104;
+    int gap = 10;
     int totalWidth = btnWidth * 3 + gap * 2;
     int startX = cx + (cw - totalWidth) / 2;
-    int btnY = bounds.getBottom() - 44;
+    int btnY = bounds.getBottom() - 38;
 
     githubButton.setBounds(startX, btnY, btnWidth, 28);
     websiteButton.setBounds(startX + btnWidth + gap, btnY, btnWidth, 28);

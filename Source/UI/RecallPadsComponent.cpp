@@ -305,13 +305,8 @@ void RecallPadsComponent::PadsGrid::mouseWheelMove(const juce::MouseEvent&, cons
 RecallPadsComponent::RecallPadsComponent(AudioEngine& engine)
     : audioEngine(engine), grid(*this)
 {
-    scrollLeftBtn.setTooltip("Scroll Recall Pads Left");
-    scrollLeftBtn.onClick = [this] { scrollPadsBy(-248); };
-    addAndMakeVisible(scrollLeftBtn);
-
-    scrollRightBtn.setTooltip("Scroll Recall Pads Right");
-    scrollRightBtn.onClick = [this] { scrollPadsBy(248); };
-    addAndMakeVisible(scrollRightBtn);
+    scrollLeftBtn.setVisible(false);
+    scrollRightBtn.setVisible(false);
 
     viewport.setScrollBarsShown(false, true, false, false);
     viewport.setViewedComponent(&grid, false);
@@ -349,25 +344,13 @@ void RecallPadsComponent::paint(juce::Graphics& g)
     // Subtle top border separating Recall Pads from the main transport bar
     g.setColour(OpenWavLookAndFeel::borderColour);
     g.drawHorizontalLine(0, 0.0f, static_cast<float>(getWidth()));
-
-    // Left vertical label strip ("RECALL PADS")
-    auto labelArea = juce::Rectangle<float>(8.0f, 0.0f, 44.0f, static_cast<float>(getHeight()));
-    g.setFont(OpenWavLookAndFeel::getSectionHeaderFont(9.0f));
-    g.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.78f));
-    g.drawFittedText("RECALL\nPADS", labelArea.toNearestInt(), juce::Justification::centred, 2);
 }
 
 void RecallPadsComponent::resized()
 {
     auto area = getLocalBounds();
     area.removeFromTop(1);
-    area.removeFromLeft(56);
-    area.reduce(4, 2);
-
-    scrollLeftBtn.setBounds(area.removeFromLeft(22).withSizeKeepingCentre(22, 42));
-    area.removeFromLeft(4);
-    scrollRightBtn.setBounds(area.removeFromRight(22).withSizeKeepingCentre(22, 42));
-    area.removeFromRight(4);
+    area.reduce(6, 2);
 
     viewport.setBounds(area);
 

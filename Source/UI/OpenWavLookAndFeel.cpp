@@ -296,7 +296,9 @@ void OpenWavLookAndFeel::drawButtonBackground(
   const juce::Colour onFill = toggleBase.interpolatedWith(toggleHover, anim.hover);
   juce::Colour fillColour = offFill.interpolatedWith(onFill, anim.toggle);
 
-  if (isTagBtn) {
+  if (static_cast<bool>(button.getProperties().getWithDefault("roundNavBtn", false))) {
+      cornerRadius = std::min(bounds.getWidth(), bounds.getHeight()) * 0.5f;
+  } else if (isTagBtn) {
       cornerRadius = 4.0f;
   } else if (isIconOnly) {
       cornerRadius = 6.0f;

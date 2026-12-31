@@ -75,6 +75,8 @@ public:
     void scanProgress(int filesProcessed, int totalFiles, const juce::String& currentFile) override;
     void scanFinished(int totalFilesDiscovered) override;
     void setViewMode(ViewMode mode);
+    void setCompactTopBarMode(bool compact);
+    bool isCompactTopBarMode() const { return compactTopBarMode; }
 
 private:
     bool keyPressed(const juce::KeyPress& key, juce::Component* originatingComponent) override;
@@ -117,6 +119,7 @@ private:
     juce::String activeFormat { "All" };
     SampleTypeFilter activeSampleType { SampleTypeFilter::All };
     ViewMode currentViewMode { ViewMode::List };
+    bool compactTopBarMode { false };
     juce::ListenerList<HeaderBarListener> listeners;
 };
 

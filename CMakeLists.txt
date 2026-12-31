@@ -262,6 +262,8 @@ target_sources(OpenWav PRIVATE
     Source/UI/OpenWavLookAndFeel.cpp
     Source/UI/HeaderBarComponent.h
     Source/UI/HeaderBarComponent.cpp
+    Source/UI/VerticalNavRailComponent.h
+    Source/UI/VerticalNavRailComponent.cpp
     Source/UI/TagPanelComponent.h
     Source/UI/TagPanelComponent.cpp
     Source/UI/FileBrowserPanelComponent.h

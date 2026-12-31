@@ -163,12 +163,90 @@ void HeaderBarComponent::paint(juce::Graphics& g)
     }
 }
 
+void HeaderBarComponent::setCompactTopBarMode(bool compact)
+{
+    compactTopBarMode = compact;
+
+    const bool showNav = !compact;
+    panicButton.setVisible(showNav);
+    addFolderButton.setVisible(showNav);
+    rescanButton.setVisible(showNav);
+    settingsButton.setVisible(showNav);
+
+    btnListView.setVisible(showNav);
+    btnFoldersView.setVisible(showNav);
+    btnCloudView.setVisible(showNav);
+    btnLibrariesView.setVisible(showNav);
+    btnCommunityView.setVisible(showNav);
+    btnRecordView.setVisible(showNav);
+    btnAnalysisView.setVisible(showNav);
+    btnEditView.setVisible(showNav);
+    btnSampleMapView.setVisible(showNav);
+    btnSamplerRackView.setVisible(showNav);
+    btnPerformanceView.setVisible(showNav);
+    btnMixerView.setVisible(showNav);
+    btnCueSheetView.setVisible(showNav);
+
+    if (compact)
+    {
+        viewPillBounds = {};
+        viewDivider1 = {};
+        viewDivider2 = {};
+    }
+
+    resized();
+    repaint();
+}
+
 void HeaderBarComponent::resized()
 {
     auto area = getLocalBounds().reduced(12, 11);
     int barHeight = 32;
     int innerBtnH = 28;
     int gap = 4;
+
+    if (compactTopBarMode)
+    {
+        viewPillBounds = {};
+        viewDivider1 = {};
+        viewDivider2 = {};
+
+        // Left: Logo / Title
+        if (logoComponent.isVisible())
+            logoComponent.setBounds(area.removeFromLeft(135).withHeight(barHeight));
+        else
+            titleLabel.setBounds(area.removeFromLeft(85).withHeight(barHeight));
+        area.removeFromLeft(16);
+
+        // Right: Format & Sample Type dropdowns
+        if (area.getWidth() >= 220)
+        {
+            formatFilterBox.setVisible(true);
+            formatFilterBox.setBounds(area.removeFromRight(104).withHeight(barHeight));
+            area.removeFromRight(6);
+        }
+        else
+        {
+            formatFilterBox.setVisible(false);
+        }
+
+        if (area.getWidth() >= 250)
+        {
+            typeFilterBox.setVisible(true);
+            typeFilterBox.setBounds(area.removeFromRight(104).withHeight(barHeight));
+            area.removeFromRight(8);
+        }
+        else
+        {
+            typeFilterBox.setVisible(false);
+        }
+
+        // Center: Spacious Search Editor
+        searchEditor.setBounds(area.withHeight(barHeight));
+        clearSearchButton.setBounds(searchEditor.getRight() - 26, searchEditor.getY() + 4, 22, 24);
+        clearSearchButton.toFront(false);
+        return;
+    }
 
     // 1. Far Right Actions: Settings, Rescan, Add Folder, Panic (28px buttons -> 32px outer group pill)
     auto utilArea = area.removeFromRight(4 * 32 + 3 * gap + 6).withHeight(barHeight);

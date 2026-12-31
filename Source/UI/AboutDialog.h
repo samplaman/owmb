@@ -27,7 +27,7 @@ private:
   juce::Label subtitleLabel { {}, "OpenWav Media Browser" };
   juce::Label versionLabel { {}, "Version 1.0.0" };
   juce::Label descriptionLabel;
-  juce::TextButton licenseButton { "License: MIT (Open Source)" };
+  juce::TextButton licenseButton { "License: AGPL-3.0-or-later" };
   juce::Label copyrightLabel { {}, "Copyright \xc2\xa9 2026 OWMB Contributors" };
 
   juce::TextButton githubButton{"GitHub Repo"};
