@@ -12,6 +12,7 @@
 
 #include <functional>
 #include <memory>
+#include <set>
 #include <vector>
 
 namespace openwav
@@ -53,6 +54,10 @@ private:
     static bool isCompatibleOwmbExtension(const juce::String& extLower);
 
     void selectFolder(const juce::File& dir);
+    void toggleFolderInSelection(const juce::File& dir);
+    void clearMultiSelection();
+    bool isFolderSelected(const juce::File& dir) const;
+    void loadMediaForSelectedFolders();
     void loadMediaForFolder(const juce::File& dir);
     void showPlacesMenu();
     void showFolderContextMenu(const juce::File& folder);
@@ -72,6 +77,7 @@ private:
 
     juce::File currentRootDir;
     juce::File selectedDir;
+    std::set<juce::String> multiSelectedPaths;
     std::vector<MediaItem> currentMediaItems;
 
     std::unique_ptr<juce::FileChooser> folderChooser;

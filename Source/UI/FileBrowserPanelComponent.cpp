@@ -72,24 +72,32 @@ public:
             owner.showFolderContextMenu(folder);
             return;
         }
+        if (e.mods.isCommandDown() || e.mods.isCtrlDown())
+        {
+            owner.toggleFolderInSelection(folder);
+            return;
+        }
         owner.selectFolder(folder);
     }
 
-    void itemDoubleClicked(const juce::MouseEvent&) override
+    void itemDoubleClicked(const juce::MouseEvent& e) override
     {
+        if (e.mods.isCommandDown() || e.mods.isCtrlDown())
+            return;
         if (mightContainSubItems())
             setOpen(!isOpen());
     }
 
-    void itemSelectionChanged(bool isNowSelected) override
+    void itemSelectionChanged(bool /*isNowSelected*/) override
     {
-        if (isNowSelected && owner.selectedDir != folder)
-            owner.selectFolder(folder);
+        // Selection is driven explicitly in itemClicked so JUCE's single-row
+        // TreeView selection never clears multiSelectedPaths on right-click
+        // or Cmd/Ctrl+click.
     }
 
     void paintItem(juce::Graphics& g, int width, int height) override
     {
-        const bool selected = isSelected();
+        const bool selected = owner.isFolderSelected(folder);
         if (selected)
         {
             g.setColour(OpenWavLookAndFeel::accentCyan.withAlpha(0.14f));
@@ -300,8 +308,15 @@ void FileBrowserPanelComponent::refresh()
 {
     if (rootItem != nullptr)
         rootItem->refreshSubfolders();
-    if (selectedDir.isDirectory())
-        loadMediaForFolder(selectedDir);
+    loadMediaForSelectedFolders();
+}
+
+bool FileBrowserPanelComponent::isFolderSelected(const juce::File& dir) const
+{
+    const auto path = dir.getFullPathName();
+    if (!multiSelectedPaths.empty())
+        return multiSelectedPaths.find(path) != multiSelectedPaths.end();
+    return selectedDir == dir;
 }
 
 void FileBrowserPanelComponent::selectFolder(const juce::File& dir)
@@ -309,15 +324,74 @@ void FileBrowserPanelComponent::selectFolder(const juce::File& dir)
     if (!dir.isDirectory())
         return;
 
+    multiSelectedPaths.clear();
     selectedDir = dir;
+    treeView.repaint();
     loadMediaForFolder(dir);
+}
+
+void FileBrowserPanelComponent::toggleFolderInSelection(const juce::File& dir)
+{
+    if (!dir.isDirectory())
+        return;
+
+    const auto path = dir.getFullPathName();
+
+    // Seed multi-selection with the previously active single folder on first toggle.
+    if (multiSelectedPaths.empty() && selectedDir.isDirectory())
+        multiSelectedPaths.insert(selectedDir.getFullPathName());
+
+    auto it = multiSelectedPaths.find(path);
+    if (it != multiSelectedPaths.end())
+    {
+        if (multiSelectedPaths.size() > 1)
+            multiSelectedPaths.erase(it);
+    }
+    else
+    {
+        multiSelectedPaths.insert(path);
+        selectedDir = dir;
+    }
+
+    treeView.repaint();
+    loadMediaForSelectedFolders();
+}
+
+void FileBrowserPanelComponent::clearMultiSelection()
+{
+    multiSelectedPaths.clear();
+    if (selectedDir.isDirectory())
+        loadMediaForFolder(selectedDir);
+    treeView.repaint();
 }
 
 void FileBrowserPanelComponent::loadMediaForFolder(const juce::File& dir)
 {
+    multiSelectedPaths.clear();
+    selectedDir = dir;
+    loadMediaForSelectedFolders();
+}
+
+void FileBrowserPanelComponent::loadMediaForSelectedFolders()
+{
     currentMediaItems.clear();
 
-    if (!dir.isDirectory())
+    std::vector<juce::File> dirsToLoad;
+    if (!multiSelectedPaths.empty())
+    {
+        for (const auto& p : multiSelectedPaths)
+        {
+            juce::File d(p);
+            if (d.isDirectory())
+                dirsToLoad.push_back(d);
+        }
+    }
+    else if (selectedDir.isDirectory())
+    {
+        dirsToLoad.push_back(selectedDir);
+    }
+
+    if (dirsToLoad.empty())
     {
         footerLabel.setText({}, juce::dontSendNotification);
         emitDisplayedItems();
@@ -329,31 +403,38 @@ void FileBrowserPanelComponent::loadMediaForFolder(const juce::File& dir)
     for (const auto& libItem : dbManager.getAllItems())
         libraryLookup[libItem.filePath] = libItem;
 
-    juce::Array<juce::File> files;
-    dir.findChildFiles(files, juce::File::findFiles | juce::File::ignoreHiddenFiles, false);
-
-    for (const auto& f : files)
+    std::set<juce::String> seenPaths;
+    for (const auto& dir : dirsToLoad)
     {
-        const auto extLower = f.getFileExtension().toLowerCase();
-        if (!isCompatibleOwmbExtension(extLower))
-            continue;
+        juce::Array<juce::File> files;
+        dir.findChildFiles(files, juce::File::findFiles | juce::File::ignoreHiddenFiles, false);
 
-        const auto fullPath = f.getFullPathName();
-        auto it = libraryLookup.find(fullPath);
-        if (it != libraryLookup.end())
+        for (const auto& f : files)
         {
-            currentMediaItems.push_back(it->second);
-        }
-        else
-        {
-            MediaItem item;
-            item.id = fullPath;
-            item.filePath = fullPath;
-            item.fileName = f.getFileName();
-            item.fileExtension = extLower;
-            item.fileSizeBytes = f.getSize();
-            item.dateAddedMs = f.getLastModificationTime().toMilliseconds();
-            currentMediaItems.push_back(std::move(item));
+            const auto extLower = f.getFileExtension().toLowerCase();
+            if (!isCompatibleOwmbExtension(extLower))
+                continue;
+
+            const auto fullPath = f.getFullPathName();
+            if (!seenPaths.insert(fullPath).second)
+                continue;
+
+            auto it = libraryLookup.find(fullPath);
+            if (it != libraryLookup.end())
+            {
+                currentMediaItems.push_back(it->second);
+            }
+            else
+            {
+                MediaItem item;
+                item.id = fullPath;
+                item.filePath = fullPath;
+                item.fileName = f.getFileName();
+                item.fileExtension = extLower;
+                item.fileSizeBytes = f.getSize();
+                item.dateAddedMs = f.getLastModificationTime().toMilliseconds();
+                currentMediaItems.push_back(std::move(item));
+            }
         }
     }
 
@@ -363,10 +444,21 @@ void FileBrowserPanelComponent::loadMediaForFolder(const juce::File& dir)
               });
 
     const int n = static_cast<int>(currentMediaItems.size());
-    const juce::String folderName = dir.getFileName().isNotEmpty() ? dir.getFileName() : dir.getFullPathName();
-    footerLabel.setText(folderName + "  ·  " + juce::String(n) + (n == 1 ? " item" : " items"),
-                        juce::dontSendNotification);
-    footerLabel.setTooltip(dir.getFullPathName());
+    if (dirsToLoad.size() > 1)
+    {
+        footerLabel.setText(juce::String(dirsToLoad.size()) + " folders selected  ·  "
+                                + juce::String(n) + (n == 1 ? " item" : " items"),
+                            juce::dontSendNotification);
+        footerLabel.setTooltip("Showing combined media from " + juce::String(dirsToLoad.size()) + " selected folders");
+    }
+    else
+    {
+        const auto& dir = dirsToLoad.front();
+        const juce::String folderName = dir.getFileName().isNotEmpty() ? dir.getFileName() : dir.getFullPathName();
+        footerLabel.setText(folderName + "  ·  " + juce::String(n) + (n == 1 ? " item" : " items"),
+                            juce::dontSendNotification);
+        footerLabel.setTooltip(dir.getFullPathName());
+    }
 
     emitDisplayedItems();
 }
@@ -484,7 +576,14 @@ void FileBrowserPanelComponent::showPlacesMenu()
 
 void FileBrowserPanelComponent::showFolderContextMenu(const juce::File& folder)
 {
+    const bool alreadyInMulti = isFolderSelected(folder) && multiSelectedPaths.size() > 1;
+    const bool isInActiveSelection = isFolderSelected(folder);
+
     juce::PopupMenu menu;
+    menu.addItem(10, alreadyInMulti ? "Remove from Selection" : "Add to Selection", true, isInActiveSelection);
+    if (multiSelectedPaths.size() > 1)
+        menu.addItem(11, "Clear Multi-Selection (" + juce::String(multiSelectedPaths.size()) + " folders)");
+    menu.addSeparator();
     menu.addItem(1, "Set as Root Folder");
     menu.addItem(2, "Add Folder to Library Scanner");
     menu.addSeparator();
@@ -492,7 +591,15 @@ void FileBrowserPanelComponent::showFolderContextMenu(const juce::File& folder)
     menu.addItem(4, "Reveal in Finder");
 
     menu.showMenuAsync(juce::PopupMenu::Options(), [this, folder](int result) {
-        if (result == 1)
+        if (result == 10)
+        {
+            toggleFolderInSelection(folder);
+        }
+        else if (result == 11)
+        {
+            clearMultiSelection();
+        }
+        else if (result == 1)
         {
             setRootDirectory(folder);
         }
