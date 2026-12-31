@@ -301,7 +301,7 @@ void FileBrowserPanelComponent::resized()
     auto headerRow = area.removeFromTop(22);
     refreshButton.setBounds(headerRow.removeFromRight(24));
     headerRow.removeFromRight(3);
-    placesButton.setBounds(headerRow.removeFromRight(52));
+    placesButton.setBounds(headerRow.removeFromRight(24));
     headerRow.removeFromRight(3);
     newFolderButton.setBounds(headerRow.removeFromRight(24));
     headerRow.removeFromRight(6);
@@ -656,11 +656,104 @@ void FileBrowserPanelComponent::promptCreateNewFolder(const juce::File& parentDi
         }), true);
 }
 
+void FileBrowserPanelComponent::promptRenameFolder(const juce::File& folder)
+{
+    if (!folder.isDirectory() || folder == currentRootDir)
+        return;
+
+    const auto oldName = folder.getFileName();
+    auto* aw = new juce::AlertWindow("Rename Folder",
+                                     "Enter a new name for \"" + oldName + "\":",
+                                     juce::MessageBoxIconType::NoIcon);
+    aw->addTextEditor("folderName", oldName, "New name:");
+    aw->addButton("Rename", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<FileBrowserPanelComponent> safeThis(this);
+    aw->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safeThis, aw, folder, oldName](int result) {
+            if (safeThis == nullptr || result != 1)
+                return;
+
+            const auto rawName = aw->getTextEditorContents("folderName").trim();
+            if (rawName.isEmpty() || rawName == oldName)
+                return;
+
+            const auto safeName = juce::File::createLegalFileName(rawName);
+            const juce::File newDir = folder.getParentDirectory().getChildFile(safeName);
+            if (newDir.exists())
+            {
+                ToastOverlay::show("A folder named \"" + safeName + "\" already exists", true);
+                return;
+            }
+
+            if (folder.moveFileTo(newDir))
+            {
+                const auto oldPath = folder.getFullPathName();
+                const auto newPath = newDir.getFullPathName();
+                if (safeThis->multiSelectedPaths.erase(oldPath) > 0)
+                    safeThis->multiSelectedPaths.insert(newPath);
+                if (safeThis->selectedDir == folder)
+                    safeThis->selectedDir = newDir;
+
+                ToastOverlay::show("Renamed folder to: " + safeName);
+                safeThis->refresh();
+            }
+            else
+            {
+                ToastOverlay::show("Failed to rename folder: " + oldName, true);
+            }
+        }), true);
+}
+
+void FileBrowserPanelComponent::promptDeleteFolder(const juce::File& folder)
+{
+    if (!folder.isDirectory() || folder == currentRootDir)
+        return;
+
+    const auto name = folder.getFileName();
+    juce::Component::SafePointer<FileBrowserPanelComponent> safeThis(this);
+
+    juce::AlertWindow::showAsync(
+        juce::MessageBoxOptions()
+            .withIconType(juce::MessageBoxIconType::WarningIcon)
+            .withTitle("Delete Folder")
+            .withMessage("Are you sure you want to delete \"" + name + "\" and its contents?\nThe folder will be moved to the Trash.")
+            .withButton("Delete")
+            .withButton("Cancel"),
+        [safeThis, folder, name](int result) {
+            if (safeThis == nullptr || result != 1)
+                return;
+
+            const auto parentDir = folder.getParentDirectory();
+            const auto oldPath = folder.getFullPathName();
+
+            if (folder.moveToTrash())
+            {
+                safeThis->multiSelectedPaths.erase(oldPath);
+                if (safeThis->selectedDir == folder)
+                    safeThis->selectedDir = parentDir.isDirectory() ? parentDir : safeThis->currentRootDir;
+
+                ToastOverlay::show("Moved \"" + name + "\" to Trash");
+                safeThis->refresh();
+            }
+            else
+            {
+                ToastOverlay::show("Failed to delete folder: " + name, true);
+            }
+        });
+}
+
 void FileBrowserPanelComponent::moveFilesToFolder(const juce::StringArray& filePaths, const juce::File& targetDir)
 {
     if (!targetDir.isDirectory() || filePaths.isEmpty())
         return;
 
+    std::map<juce::String, MediaItem> libraryLookup;
+    for (const auto& libItem : dbManager.getAllItems())
+        libraryLookup[libItem.filePath] = libItem;
+
+    std::vector<MediaItem> clonedItems;
     int movedCount = 0;
     int skippedCount = 0;
     for (const auto& path : filePaths)
@@ -691,25 +784,45 @@ void FileBrowserPanelComponent::moveFilesToFolder(const juce::StringArray& fileP
             }
         }
 
-        if (src.moveFileTo(dest))
+        if (src.copyFileTo(dest))
+        {
             ++movedCount;
+
+            auto it = libraryLookup.find(src.getFullPathName());
+            if (it != libraryLookup.end())
+            {
+                MediaItem clone = it->second;
+                const auto destPath = dest.getFullPathName();
+                clone.id = juce::String::toHexString(destPath.hashCode64());
+                clone.filePath = destPath;
+                clone.fileName = dest.getFileName();
+                clone.fileExtension = dest.getFileExtension().toLowerCase();
+                clone.fileSizeBytes = dest.getSize();
+                clone.dateAddedMs = juce::Time::currentTimeMillis();
+                clone.precomputeCachedStrings();
+                clonedItems.push_back(std::move(clone));
+            }
+        }
         else
             ++skippedCount;
     }
+
+    if (!clonedItems.empty())
+        dbManager.addItems(clonedItems, true, true);
 
     if (movedCount > 0)
     {
         const juce::String folderName = targetDir.getFileName().isNotEmpty()
             ? targetDir.getFileName()
             : targetDir.getFullPathName();
-        ToastOverlay::show("Moved " + juce::String(movedCount)
+        ToastOverlay::show("Copied " + juce::String(movedCount)
                            + (movedCount == 1 ? " sample to " : " samples to ") + folderName);
         loadMediaForSelectedFolders();
         treeView.repaint();
     }
     else if (skippedCount > 0)
     {
-        ToastOverlay::show("No samples moved (already in target folder)");
+        ToastOverlay::show("No samples copied (already in target folder)");
     }
 }
 
@@ -722,8 +835,11 @@ void FileBrowserPanelComponent::showFolderContextMenu(const juce::File& folder)
     menu.addItem(10, alreadyInMulti ? "Remove from Selection" : "Add to Selection", true, isInActiveSelection);
     if (multiSelectedPaths.size() > 1)
         menu.addItem(11, "Clear Multi-Selection (" + juce::String(multiSelectedPaths.size()) + " folders)");
+    const bool canModify = (folder != currentRootDir);
     menu.addSeparator();
     menu.addItem(12, "New Folder...");
+    menu.addItem(13, "Rename Folder...", canModify);
+    menu.addItem(14, "Delete Folder...", canModify);
     menu.addItem(1, "Set as Root Folder");
     menu.addItem(2, "Add Folder to Library Scanner");
     menu.addSeparator();
@@ -742,6 +858,14 @@ void FileBrowserPanelComponent::showFolderContextMenu(const juce::File& folder)
         else if (result == 12)
         {
             promptCreateNewFolder(folder);
+        }
+        else if (result == 13)
+        {
+            promptRenameFolder(folder);
+        }
+        else if (result == 14)
+        {
+            promptDeleteFolder(folder);
         }
         else if (result == 1)
         {

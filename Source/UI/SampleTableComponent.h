@@ -244,6 +244,7 @@ private:
     SmoothTableListBox table;
     std::vector<MediaItem> allFilteredItems;
     int renderedItemCount { InitialRenderChunk };
+    int selectionAnchorRow { -1 };
     juce::String currentSelectedItemId;
     bool shouldAutoPlayOnSelection { true };
 

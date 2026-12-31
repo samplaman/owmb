@@ -60,6 +60,8 @@ private:
     void loadMediaForSelectedFolders();
     void loadMediaForFolder(const juce::File& dir);
     void promptCreateNewFolder(const juce::File& parentDir);
+    void promptRenameFolder(const juce::File& folder);
+    void promptDeleteFolder(const juce::File& folder);
     void moveFilesToFolder(const juce::StringArray& filePaths, const juce::File& targetDir);
     void showPlacesMenu();
     void showFolderContextMenu(const juce::File& folder);
@@ -70,8 +72,8 @@ private:
 
     juce::Label headerLabel { {}, "FOLDERS" };
     juce::TextButton newFolderButton { "+" };
-    juce::TextButton placesButton { "Places" };
-    juce::TextButton refreshButton { "↻" };
+    juce::TextButton placesButton { "Folder" };
+    juce::TextButton refreshButton { "Refresh" };
 
     juce::TreeView treeView;
     std::unique_ptr<FolderTreeItem> rootItem;

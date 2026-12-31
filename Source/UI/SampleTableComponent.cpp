@@ -110,6 +110,13 @@ void SampleTableComponent::sampleLoaded(const juce::String& filePath)
         return;
     }
 
+    // Never collapse an active multi-selection when a sample finishes loading.
+    if (table.getNumSelectedRows() > 1)
+    {
+        table.repaint();
+        return;
+    }
+
     for (size_t i = 0; i < allFilteredItems.size(); ++i)
     {
         if (allFilteredItems[i].filePath == filePath)
@@ -507,7 +514,7 @@ void SampleTableComponent::updateFilter(const juce::String& searchKeyword,
     table.updateContent();
     table.repaint();
 
-    if (currentSelectedItemId.isNotEmpty())
+    if (currentSelectedItemId.isNotEmpty() && table.getNumSelectedRows() <= 1)
     {
         for (size_t i = 0; i < allFilteredItems.size(); ++i)
         {
@@ -924,6 +931,31 @@ void SampleTableComponent::cellClicked(int rowNumber, int columnId, const juce::
         return;
     }
 
+    // Shift+click: explicitly select contiguous range from anchor row to clicked row.
+    if (e.mods.isShiftDown())
+    {
+        const int anchor = (selectionAnchorRow >= 0 && selectionAnchorRow < getNumRows())
+            ? selectionAnchorRow
+            : (table.getSelectedRow() >= 0 ? table.getSelectedRow() : rowNumber);
+        const int lo = std::min(anchor, rowNumber);
+        const int hi = std::max(anchor, rowNumber);
+        isSynchronizingSelection = true;
+        table.deselectAllRows();
+        table.selectRangeOfRows(lo, hi, true);
+        isSynchronizingSelection = false;
+        table.repaint();
+        return;
+    }
+
+    // Preserve native Cmd/Ctrl multi-selection toggle handled by TableListBox.
+    if (e.mods.isCommandDown() || e.mods.isCtrlDown())
+    {
+        selectionAnchorRow = rowNumber;
+        return;
+    }
+
+    selectionAnchorRow = rowNumber;
+
     if (table.getSelectedRow() == rowNumber)
     {
         if (clickedFile.existsAsFile())
@@ -953,6 +985,10 @@ void SampleTableComponent::cellClicked(int rowNumber, int columnId, const juce::
 void SampleTableComponent::selectedRowsChanged(int lastRowSelected)
 {
     if (isSynchronizingSelection)
+        return;
+
+    const auto mods = juce::ModifierKeys::getCurrentModifiersRealtime();
+    if (table.getNumSelectedRows() > 1 || mods.isShiftDown() || mods.isCommandDown() || mods.isCtrlDown())
         return;
 
     if (lastRowSelected >= 0 && lastRowSelected < static_cast<int>(allFilteredItems.size()))
@@ -1004,6 +1040,13 @@ void SampleTableComponent::selectItemById(const juce::String& itemId, bool trigg
         return;
 
     currentSelectedItemId = itemId;
+
+    // Never collapse an active multi-selection when a sample finishes loading.
+    if (table.getNumSelectedRows() > 1)
+    {
+        table.repaint();
+        return;
+    }
 
     for (size_t i = 0; i < allFilteredItems.size(); ++i)
     {
@@ -1289,7 +1332,7 @@ void SampleTableComponent::libraryIndexUpdated()
 {
     juce::Component::SafePointer<SampleTableComponent> safeThis(this);
     juce::MessageManager::callAsync([safeThis] {
-        if (safeThis != nullptr)
+        if (safeThis != nullptr && !safeThis->usingExternalItems)
             safeThis->updateFilter(safeThis->currentKeyword, safeThis->currentSelectedTags, safeThis->currentMatchAll, safeThis->currentExtFilter, safeThis->currentFavOnly, safeThis->currentSampleTypeFilter);
     });
 }
