@@ -480,9 +480,27 @@ void RecallPadsComponent::filesDropped(const juce::StringArray& files, int x, in
     grid.repaint();
 }
 
+namespace
+{
+juce::String extractSingleDraggedFilePath(const juce::String& desc)
+{
+    if (desc.startsWith("OWMB_MOVE:"))
+    {
+        juce::StringArray paths;
+        paths.addLines(desc.substring(10));
+        paths.removeEmptyStrings();
+        return (paths.size() == 1) ? paths[0] : juce::String();
+    }
+    return desc;
+}
+} // namespace
+
 bool RecallPadsComponent::isInterestedInDragSource(const juce::DragAndDropTarget::SourceDetails& details)
 {
-    const juce::File f(details.description.toString());
+    const auto path = extractSingleDraggedFilePath(details.description.toString());
+    if (path.isEmpty())
+        return false;
+    const juce::File f(path);
     return isSupportedAudioFile(f);
 }
 
@@ -507,11 +525,12 @@ void RecallPadsComponent::itemDragExit(const juce::DragAndDropTarget::SourceDeta
 
 void RecallPadsComponent::itemDropped(const juce::DragAndDropTarget::SourceDetails& details)
 {
-    const juce::File f(details.description.toString());
+    const auto path = extractSingleDraggedFilePath(details.description.toString());
+    const juce::File f(path);
     int idx = padIndexFromParentPos(details.localPosition.x, details.localPosition.y);
     dragOverPad = -1;
 
-    if (!isSupportedAudioFile(f))
+    if (path.isEmpty() || !isSupportedAudioFile(f))
     {
         grid.repaint();
         return;

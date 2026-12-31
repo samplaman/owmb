@@ -204,7 +204,9 @@ mkdir -p "$PKG_STAGING/Applications" \
          "$PKG_COMPONENTS" \
          "$PKG_RESOURCES"
 
-if [ -f "rack_heavy_wear.jpg" ]; then
+if [ -f "Mac/pkg_background.jpg" ]; then
+    cp -f "Mac/pkg_background.jpg" "$PKG_RESOURCES/background.jpg"
+elif [ -f "rack_heavy_wear.jpg" ]; then
     cp -f "rack_heavy_wear.jpg" "$PKG_RESOURCES/background.jpg"
 fi
 
@@ -375,7 +377,10 @@ ln -sfn /Applications "dist/$DIST_NAME/Applications (Shortcut)"
 ln -sfn "/Library/Audio/Plug-Ins/VST3" "dist/$DIST_NAME/VST3 Plugins (Shortcut)"
 ln -sfn "/Library/Audio/Plug-Ins/Components" "dist/$DIST_NAME/AU Plugins (Shortcut)"
 
-if [ -f "rack_heavy_wear.jpg" ]; then
+if [ -f "Mac/dmg_background.jpg" ]; then
+    mkdir -p "dist/$DIST_NAME/.background"
+    cp -f "Mac/dmg_background.jpg" "dist/$DIST_NAME/.background/background.jpg"
+elif [ -f "rack_heavy_wear.jpg" ]; then
     mkdir -p "dist/$DIST_NAME/.background"
     cp -f "rack_heavy_wear.jpg" "dist/$DIST_NAME/.background/background.jpg"
 fi

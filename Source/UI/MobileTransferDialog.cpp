@@ -146,7 +146,7 @@ MobileTransferDialog::MobileTransferDialog(AudioEngine& engine, TagDatabaseManag
     closeButton.onClick = [this] { hideDialog(); };
     addAndMakeVisible(closeButton);
 
-    setSize(520, 440);
+    setSize(430, 360);
     lookAndFeelChanged();
 }
 
@@ -214,7 +214,7 @@ void MobileTransferDialog::showDialog()
     subtitleLabel.setText(sub, juce::dontSendNotification);
 
     lookAndFeelChanged();
-    setSize(520, 440);
+    setSize(430, 360);
     refreshPeersList();
     updateSendButtonStates();
 
@@ -273,6 +273,7 @@ void MobileTransferDialog::localSendFileReceived(const juce::File& file, const j
                                juce::dontSendNotification);
 
     currentProgress = 1.0;
+    progressBar.setVisible(true);
     progressBar.repaint();
     transferStatusLabel.setText("Received: " + file.getFileName(), juce::dontSendNotification);
     transferStatusLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
@@ -705,104 +706,97 @@ void MobileTransferDialog::importFileToDatabase(const juce::File& file, const ju
 
 void MobileTransferDialog::paint(juce::Graphics& g)
 {
-    g.fillAll(OpenWavLookAndFeel::bgDark);
-    auto bounds = getLocalBounds().toFloat().reduced(14.0f);
+    g.fillAll(OpenWavLookAndFeel::bgCard);
 
-    // Header Card
-    auto headerCard = bounds.removeFromTop(56.0f);
-    g.setColour(OpenWavLookAndFeel::bgHeader);
-    g.fillRoundedRectangle(headerCard, 8.0f);
-    g.setColour(OpenWavLookAndFeel::borderColour);
-    g.drawRoundedRectangle(headerCard, 8.0f, 1.0f);
-
-    bounds.removeFromTop(10.0f);
-
-    // Bottom Bar Card
-    auto bottomCard = bounds.removeFromBottom(44.0f);
-    g.setColour(OpenWavLookAndFeel::bgCard);
-    g.fillRoundedRectangle(bottomCard, 8.0f);
-    g.setColour(OpenWavLookAndFeel::borderColour);
-    g.drawRoundedRectangle(bottomCard, 8.0f, 1.0f);
-
-    bounds.removeFromBottom(8.0f);
-
-    // Main Card
-    g.setColour(OpenWavLookAndFeel::bgCard);
-    g.fillRoundedRectangle(bounds, 8.0f);
-    g.setColour(OpenWavLookAndFeel::borderColour);
-    g.drawRoundedRectangle(bounds, 8.0f, 1.0f);
-
-    auto topAccent = bounds.removeFromTop(2.0f).reduced(20.0f, 0.0f);
+    // Flat top accent bar
     g.setColour(OpenWavLookAndFeel::accentCyan);
-    g.fillRect(topAccent);
+    g.fillRect(0, 0, getWidth(), 2);
+
+    // Subtle live status dot beside header subtitle
+    const juce::Colour dotCol = localSendManager.isRunning()
+        ? OpenWavLookAndFeel::accentCyan
+        : OpenWavLookAndFeel::favoriteRed;
+    g.setColour(dotCol);
+    g.fillEllipse(18.0f, 40.0f, 6.0f, 6.0f);
+
+    // Clean horizontal dividers
+    g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.65f));
+    g.drawHorizontalLine(58, 16.0f, static_cast<float>(getWidth() - 16));
+    g.drawHorizontalLine(getHeight() - 48, 16.0f, static_cast<float>(getWidth() - 16));
+
+    // Empty-state hint centered inside the peers list
+    if (displayedPeers.empty())
+    {
+        auto listArea = peersListBox.getBounds();
+        g.setColour(OpenWavLookAndFeel::textSecondary.withAlpha(0.7f));
+        g.setFont(OpenWavLookAndFeel::getBodyFont(11.5f));
+        g.drawFittedText("Searching local Wi-Fi...\nOpen LocalSend on your phone or PC.",
+                         listArea.reduced(16, 12), juce::Justification::centred, 2);
+    }
 }
 
 void MobileTransferDialog::resized()
 {
-    auto bounds = getLocalBounds().reduced(14);
+    auto area = getLocalBounds();
 
-    // Header Card (56px)
-    auto headerArea = bounds.removeFromTop(56).reduced(14, 8);
-    titleLabel.setBounds(headerArea.removeFromTop(22));
-    subtitleLabel.setBounds(headerArea.removeFromTop(16));
+    // Header (58px)
+    auto header = area.removeFromTop(58).reduced(18, 10);
+    scanButton.setBounds(header.removeFromRight(62).withSizeKeepingCentre(62, 26));
+    header.removeFromRight(8);
+    titleLabel.setBounds(header.removeFromTop(20));
+    auto subRow = header.removeFromTop(16);
+    subRow.removeFromLeft(12); // room for status dot
+    subtitleLabel.setBounds(subRow);
 
-    bounds.removeFromTop(10);
+    // Footer (48px)
+    auto footer = area.removeFromBottom(48).reduced(16, 10);
+    openFolderButton.setBounds(footer.removeFromLeft(112).withHeight(28));
+    closeButton.setBounds(footer.removeFromRight(76).withHeight(28));
+    receivedCountLabel.setBounds(footer.reduced(6, 0));
 
-    // Bottom Bar Card (44px)
-    auto bottomArea = bounds.removeFromBottom(44).reduced(12, 7);
-    openFolderButton.setBounds(bottomArea.removeFromLeft(136).withHeight(28));
-    closeButton.setBounds(bottomArea.removeFromRight(84).withHeight(28));
+    // Main body
+    auto content = area.reduced(16, 12);
 
-    bounds.removeFromBottom(8);
+    // Hide redundant section labels for a cleaner single-view layout
+    devicesSectionLabel.setVisible(false);
+    sendSectionLabel.setVisible(false);
+    pinLabel.setVisible(false);
+    fileDetailLabel.setVisible(false);
 
-    // Main Content Card
-    auto content = bounds.reduced(16, 12);
-
-    // Discovery header + Scan
-    auto discHeader = content.removeFromTop(22);
-    scanButton.setBounds(discHeader.removeFromRight(64));
-    devicesSectionLabel.setBounds(discHeader);
-    content.removeFromTop(6);
-
-    // Manual IP row
-    auto ipRow = content.removeFromTop(26);
-    addIpButton.setBounds(ipRow.removeFromRight(76));
-    ipRow.removeFromRight(6);
-    manualIpEditor.setBounds(ipRow);
+    // Peers List
+    peersListBox.setBounds(content.removeFromTop(118));
     content.removeFromTop(8);
 
-    // Peers ListBox
-    peersListBox.setBounds(content.removeFromTop(108));
+    // Compact inline IP + Connect + optional PIN row
+    auto optRow = content.removeFromTop(26);
+    pinEditor.setBounds(optRow.removeFromRight(82));
+    optRow.removeFromRight(6);
+    addIpButton.setBounds(optRow.removeFromRight(68));
+    optRow.removeFromRight(6);
+    manualIpEditor.setBounds(optRow);
     content.removeFromTop(10);
 
-    // Send header + optional PIN
-    auto sendHeader = content.removeFromTop(22);
-    pinEditor.setBounds(sendHeader.removeFromRight(90));
-    sendHeader.removeFromRight(4);
-    pinLabel.setBounds(sendHeader.removeFromRight(32));
-    sendSectionLabel.setBounds(sendHeader);
-    content.removeFromTop(6);
-
-    // Send buttons
-    auto sendBtnRow = content.removeFromTop(32);
-    int halfW = (sendBtnRow.getWidth() - 8) / 2;
+    // Primary Send buttons side-by-side
+    auto sendBtnRow = content.removeFromTop(34);
+    const int halfW = (sendBtnRow.getWidth() - 8) / 2;
     sendLoadedButton.setBounds(sendBtnRow.removeFromLeft(halfW));
     sendBtnRow.removeFromLeft(8);
     browseSendButton.setBounds(sendBtnRow);
-    content.removeFromTop(10);
-
-    // Receive toggle + received count
-    auto recvRow = content.removeFromTop(24);
-    receivedCountLabel.setBounds(recvRow.removeFromRight(104));
-    autoAcceptToggle.setBounds(recvRow);
     content.removeFromTop(8);
 
-    // Progress bar + status text
-    progressBar.setBounds(content.removeFromTop(12));
+    // Auto-accept toggle
+    autoAcceptToggle.setBounds(content.removeFromTop(22));
     content.removeFromTop(6);
+
+    // Compact status line (+ progress bar only when active)
+    const bool showBar = isTransferring || currentProgress > 0.0;
+    progressBar.setVisible(showBar);
+    if (showBar)
+    {
+        progressBar.setBounds(content.removeFromTop(6));
+        content.removeFromTop(4);
+    }
     transferStatusLabel.setBounds(content.removeFromTop(18));
-    content.removeFromTop(2);
-    fileDetailLabel.setBounds(content.removeFromTop(16));
 }
 
 } // namespace openwav
