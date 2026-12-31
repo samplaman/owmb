@@ -13,13 +13,15 @@
 namespace openwav
 {
 
-class VerticalNavRailComponent : public juce::Component
+class VerticalNavRailComponent : public juce::Component,
+                                 private juce::Timer
 {
 public:
     VerticalNavRailComponent();
-    ~VerticalNavRailComponent() override = default;
+    ~VerticalNavRailComponent() override;
 
     void paint(juce::Graphics& g) override;
+    void paintOverChildren(juce::Graphics& g) override;
     void resized() override;
     void lookAndFeelChanged() override;
 
@@ -40,6 +42,9 @@ private:
                          const juce::String& tooltip, ViewMode mode);
     void setupUtilButton(juce::TextButton& btn, const juce::String& name,
                          const juce::String& tooltip, std::function<void()> cb);
+    void triggerPressAnimation(juce::TextButton& btn, bool isDanger = false);
+    void timerCallback() override;
+    juce::TextButton* buttonForMode(ViewMode mode);
 
     ViewMode currentMode { ViewMode::List };
 
@@ -68,6 +73,20 @@ private:
     int divider2Y { -1 };
     int bottomDividerY { -1 };
     juce::Rectangle<int> activeIndicatorBounds;
+
+    // Sliding active indicator bar state
+    float indicatorY { -1.0f };
+    float indicatorTargetY { -1.0f };
+    float indicatorHeight { 0.0f };
+
+    // Brief press pop + expanding ripple ring state
+    struct PressAnim
+    {
+        juce::TextButton* button { nullptr };
+        float progress { 1.0f }; // 0.0 -> 1.0
+        bool isDanger { false };
+    };
+    PressAnim pressAnim;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(VerticalNavRailComponent)
 };

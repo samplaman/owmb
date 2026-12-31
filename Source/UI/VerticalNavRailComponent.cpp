@@ -36,6 +36,13 @@ VerticalNavRailComponent::VerticalNavRailComponent()
     setViewMode(ViewMode::List);
 }
 
+VerticalNavRailComponent::~VerticalNavRailComponent()
+{
+    stopTimer();
+    if (pressAnim.button != nullptr)
+        pressAnim.button->setTransform(juce::AffineTransform());
+}
+
 void VerticalNavRailComponent::setupViewButton(juce::TextButton& btn,
                                                const juce::String& name,
                                                const juce::String& tooltip,
@@ -46,7 +53,8 @@ void VerticalNavRailComponent::setupViewButton(juce::TextButton& btn,
     btn.setName(name);
     btn.setButtonText(name);
     btn.setTooltip(tooltip);
-    btn.onClick = [this, mode] {
+    btn.onClick = [this, &btn, mode] {
+        triggerPressAnimation(btn, false);
         setViewMode(mode);
         if (onViewModeSelected)
             onViewModeSelected(mode);
@@ -64,8 +72,117 @@ void VerticalNavRailComponent::setupUtilButton(juce::TextButton& btn,
     btn.setName(name);
     btn.setButtonText(name);
     btn.setTooltip(tooltip);
-    btn.onClick = std::move(cb);
+    const bool isDanger = (name == "Panic");
+    btn.onClick = [this, &btn, isDanger, callback = std::move(cb)] {
+        triggerPressAnimation(btn, isDanger);
+        if (callback)
+            callback();
+    };
     addAndMakeVisible(btn);
+}
+
+juce::TextButton* VerticalNavRailComponent::buttonForMode(ViewMode mode)
+{
+    switch (mode)
+    {
+        case ViewMode::List:        return &btnListView;
+        case ViewMode::Folders:     return &btnListView;
+        case ViewMode::Cloud:       return &btnCloudView;
+        case ViewMode::Libraries:   return &btnCommunityView;
+        case ViewMode::Community:   return &btnCommunityView;
+        case ViewMode::Record:      return &btnRecordView;
+        case ViewMode::Analysis:    return &btnAnalysisView;
+        case ViewMode::Edit:        return &btnEditView;
+        case ViewMode::SampleMap:   return &btnSampleMapView;
+        case ViewMode::SamplerRack: return &btnSamplerRackView;
+        case ViewMode::Performance: return &btnPerformanceView;
+        case ViewMode::Mixer:       return &btnMixerView;
+        case ViewMode::CueSheet:    return &btnCueSheetView;
+    }
+    return &btnListView;
+}
+
+void VerticalNavRailComponent::triggerPressAnimation(juce::TextButton& btn, bool isDanger)
+{
+    if (pressAnim.button != nullptr && pressAnim.button != &btn)
+        pressAnim.button->setTransform(juce::AffineTransform());
+
+    pressAnim.button = &btn;
+    pressAnim.progress = 0.0f;
+    pressAnim.isDanger = isDanger;
+
+    if (!isTimerRunning())
+        startTimerHz(60);
+    repaint();
+}
+
+void VerticalNavRailComponent::timerCallback()
+{
+    bool keepRunning = false;
+
+    // 1. Brief spring pop + ripple ring (~220 ms)
+    if (pressAnim.button != nullptr)
+    {
+        pressAnim.progress += 0.075f;
+        if (pressAnim.progress >= 1.0f)
+        {
+            pressAnim.button->setTransform(juce::AffineTransform());
+            pressAnim.button = nullptr;
+            pressAnim.progress = 1.0f;
+        }
+        else
+        {
+            const float t = pressAnim.progress;
+            float scale = 1.0f;
+            if (t < 0.28f)
+            {
+                // Quick squash down: 1.0 -> 0.86
+                const float u = t / 0.28f;
+                scale = 1.0f - 0.14f * (u * u);
+            }
+            else if (t < 0.65f)
+            {
+                // Rebound overshoot: 0.86 -> 1.07
+                const float u = (t - 0.28f) / 0.37f;
+                const float ease = 1.0f - (1.0f - u) * (1.0f - u);
+                scale = 0.86f + 0.21f * ease;
+            }
+            else
+            {
+                // Settle back: 1.07 -> 1.0
+                const float u = (t - 0.65f) / 0.35f;
+                const float ease = u * (2.0f - u);
+                scale = 1.07f - 0.07f * ease;
+            }
+
+            const auto b = pressAnim.button->getBounds().toFloat();
+            pressAnim.button->setTransform(
+                juce::AffineTransform::scale(scale, scale, b.getCentreX(), b.getCentreY()));
+            keepRunning = true;
+        }
+    }
+
+    // 2. Smoothly slide active indicator bar toward target Y
+    if (indicatorTargetY >= 0.0f)
+    {
+        if (indicatorY < 0.0f)
+            indicatorY = indicatorTargetY;
+
+        const float diff = indicatorTargetY - indicatorY;
+        if (std::abs(diff) > 0.35f)
+        {
+            indicatorY += diff * 0.32f;
+            keepRunning = true;
+        }
+        else
+        {
+            indicatorY = indicatorTargetY;
+        }
+    }
+
+    repaint();
+    if (!keepRunning)
+        stopTimer();
 }
 
 void VerticalNavRailComponent::setViewMode(ViewMode mode)
@@ -84,25 +201,22 @@ void VerticalNavRailComponent::setViewMode(ViewMode mode)
     btnMixerView.setToggleState(mode == ViewMode::Mixer, juce::dontSendNotification);
     btnCueSheetView.setToggleState(mode == ViewMode::CueSheet, juce::dontSendNotification);
 
-    juce::TextButton* activeBtn = &btnListView;
-    switch (mode)
+    juce::TextButton* activeBtn = buttonForMode(mode);
+    const float targetY = static_cast<float>(activeBtn->getY() + 4);
+    const float targetH = static_cast<float>(juce::jmax(0, activeBtn->getHeight() - 8));
+    activeIndicatorBounds = juce::Rectangle<int>(0, activeBtn->getY() + 4, 2, activeBtn->getHeight() - 8);
+    indicatorTargetY = targetY;
+    indicatorHeight = targetH;
+
+    if (indicatorY < 0.0f || targetH <= 0.0f)
     {
-        case ViewMode::List:        activeBtn = &btnListView; break;
-        case ViewMode::Folders:     activeBtn = &btnListView; break;
-        case ViewMode::Cloud:       activeBtn = &btnCloudView; break;
-        case ViewMode::Libraries:   activeBtn = &btnCommunityView; break;
-        case ViewMode::Community:   activeBtn = &btnCommunityView; break;
-        case ViewMode::Record:      activeBtn = &btnRecordView; break;
-        case ViewMode::Analysis:    activeBtn = &btnAnalysisView; break;
-        case ViewMode::Edit:        activeBtn = &btnEditView; break;
-        case ViewMode::SampleMap:   activeBtn = &btnSampleMapView; break;
-        case ViewMode::SamplerRack: activeBtn = &btnSamplerRackView; break;
-        case ViewMode::Performance: activeBtn = &btnPerformanceView; break;
-        case ViewMode::Mixer:       activeBtn = &btnMixerView; break;
-        case ViewMode::CueSheet:    activeBtn = &btnCueSheetView; break;
+        indicatorY = targetY;
+    }
+    else if (std::abs(indicatorTargetY - indicatorY) > 0.35f && !isTimerRunning())
+    {
+        startTimerHz(60);
     }
 
-    activeIndicatorBounds = juce::Rectangle<int>(0, activeBtn->getY() + 4, 2, activeBtn->getHeight() - 8);
     repaint();
 }
 
@@ -128,12 +242,40 @@ void VerticalNavRailComponent::paint(juce::Graphics& g)
     if (bottomDividerY > 0)
         g.drawHorizontalLine(bottomDividerY, 10.0f, static_cast<float>(getWidth() - 10));
 
-    // Active view left accent bar
-    if (!activeIndicatorBounds.isEmpty())
+    // Sliding active view left accent bar
+    if (indicatorHeight > 0.0f && indicatorY >= 0.0f)
+    {
+        g.setColour(OpenWavLookAndFeel::accentCyan);
+        g.fillRoundedRectangle(0.0f, indicatorY, 2.0f, indicatorHeight, 1.0f);
+    }
+    else if (!activeIndicatorBounds.isEmpty())
     {
         g.setColour(OpenWavLookAndFeel::accentCyan);
         g.fillRoundedRectangle(activeIndicatorBounds.toFloat(), 1.0f);
     }
+}
+
+void VerticalNavRailComponent::paintOverChildren(juce::Graphics& g)
+{
+    if (pressAnim.button == nullptr || pressAnim.progress >= 1.0f)
+        return;
+
+    const float t = pressAnim.progress;
+    const float easeOut = 1.0f - (1.0f - t) * (1.0f - t);
+    const auto b = pressAnim.button->getBounds().toFloat();
+    const float cx = b.getCentreX();
+    const float cy = b.getCentreY();
+    const float baseR = std::min(b.getWidth(), b.getHeight()) * 0.48f;
+    const float r = baseR + easeOut * 8.0f;
+    const float alpha = (1.0f - easeOut) * 0.60f;
+    const float strokeW = 2.0f * (1.0f - easeOut * 0.55f);
+
+    const auto ringCol = pressAnim.isDanger
+        ? OpenWavLookAndFeel::favoriteRed
+        : OpenWavLookAndFeel::accentCyan;
+
+    g.setColour(ringCol.withAlpha(alpha));
+    g.drawEllipse(cx - r, cy - r, r * 2.0f, r * 2.0f, strokeW);
 }
 
 void VerticalNavRailComponent::resized()
