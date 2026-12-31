@@ -246,8 +246,8 @@ cat << EOF > "$PKG_COMPONENTS/Distribution.xml"
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
     <title>OWMB</title>
-    <background file="background.jpg" mime-type="image/jpeg" alignment="center" scaling="tofit"/>
-    <background-darkAqua file="background.jpg" mime-type="image/jpeg" alignment="center" scaling="tofit"/>
+    <background file="background.jpg" alignment="center" scaling="proportional"/>
+    <background-darkAqua file="background.jpg" alignment="center" scaling="proportional"/>
     <options customize="never" require-scripts="false" hostArchitectures="x86_64,arm64"/>
     <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
     <choices-outline>
@@ -310,12 +310,16 @@ create_dmg_with_retry() {
         echo "==> Creating DMG Disk Image ($out, attempt $try_idx/$max_attempts)..."
         if hdiutil create -volname "$volname" -srcfolder "$src" -fs HFS+ -ov -format UDRW "$temp_rw"; then
             local mount_dir=""
-            mount_dir=$(hdiutil attach -readwrite -noverify -noautoopen "$temp_rw" 2>/dev/null | awk '/\/Volumes\// {print substr($0, index($0, "/Volumes/"))}' | head -n 1 || true)
+            mount_dir=$(hdiutil attach -readwrite -noverify -noautoopen "$temp_rw" | awk '/\/Volumes\// {sub(/^.*\t/, ""); print}' | head -n 1 | sed 's/[[:space:]]*$//' || true)
             if [ -n "$mount_dir" ] && [ -f "$mount_dir/.background/background.jpg" ]; then
-                echo "==> Applying DMG background image (rack_heavy_wear.jpg) and Finder icon layout..."
-                osascript << APPLESCRIPT 2>/dev/null || echo "Note: Finder layout step skipped (headless environment)."
+                echo "==> Applying DMG background image at $mount_dir..."
+                local bg_posix="$mount_dir/.background/background.jpg"
+                local vol_disk_name
+                vol_disk_name=$(basename "$mount_dir")
+                chmod 644 "$bg_posix" 2>/dev/null || true
+                osascript << APPLESCRIPT || echo "Warning: Finder layout step failed (headless or permission denied)."
 tell application "Finder"
-    tell disk "$volname"
+    tell disk "$vol_disk_name"
         open
         set current view of container window to icon view
         set toolbar visible of container window to false
@@ -325,24 +329,24 @@ tell application "Finder"
         set arrangement of viewOptions to not arranged
         set icon size of viewOptions to 96
         set text size of viewOptions to 12
-        set background picture of viewOptions to file ".background:background.jpg"
+        set background picture of viewOptions to (POSIX file "$bg_posix" as alias)
         try
-            set position of item "OWMB.app" of container window to {160, 125}
+            set position of item "OWMB.app" of container window to {160, 112}
         end try
         try
-            set position of item "Applications (Shortcut)" of container window to {160, 295}
+            set position of item "Applications (Shortcut)" of container window to {160, 308}
         end try
         try
-            set position of item "OWMB.vst3" of container window to {380, 125}
+            set position of item "OWMB.vst3" of container window to {380, 112}
         end try
         try
-            set position of item "VST3 Plugins (Shortcut)" of container window to {380, 295}
+            set position of item "VST3 Plugins (Shortcut)" of container window to {380, 308}
         end try
         try
-            set position of item "OWMB.component" of container window to {600, 125}
+            set position of item "OWMB.component" of container window to {600, 112}
         end try
         try
-            set position of item "AU Plugins (Shortcut)" of container window to {600, 295}
+            set position of item "AU Plugins (Shortcut)" of container window to {600, 308}
         end try
         close
         open
@@ -352,6 +356,7 @@ tell application "Finder"
 end tell
 APPLESCRIPT
                 sync
+                sleep 1
                 hdiutil detach "$mount_dir" -quiet 2>/dev/null || hdiutil detach "$mount_dir" -force 2>/dev/null || true
             fi
 
