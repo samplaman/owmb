@@ -797,7 +797,9 @@ bool OpenWavAudioProcessorEditor::MasterKeyboardBar::ClickableDarkKeyboard::mous
   activeMouseNote = midiNoteNumber;
   if (onMouseNoteOn)
     onMouseNoteOn(midiNoteNumber, clickVel);
-  return true;
+  // Return false so JUCE does not double-fire state.noteOn / premature state.noteOff
+  // on top of handleNoteOn -> triggerNoteOnInternal (which already updates keyboardState).
+  return false;
 }
 
 bool OpenWavAudioProcessorEditor::MasterKeyboardBar::ClickableDarkKeyboard::mouseDraggedToKey(
@@ -812,7 +814,7 @@ bool OpenWavAudioProcessorEditor::MasterKeyboardBar::ClickableDarkKeyboard::mous
     if (activeMouseNote >= 0 && onMouseNoteOn)
       onMouseNoteOn(activeMouseNote, clickVel);
   }
-  return true;
+  return false;
 }
 
 void OpenWavAudioProcessorEditor::MasterKeyboardBar::ClickableDarkKeyboard::mouseUpOnKey(

@@ -1420,9 +1420,7 @@ void AudioEngine::processNextAudioBlock(juce::AudioBuffer<float>& outputBuffer,
         currentPositionAtomic.store(stoppedPositionSecs.load(std::memory_order_relaxed), std::memory_order_relaxed);
     }
 
-    // 6. Process Reverb & Performance Effects Rack on Main Bus (Bus 0) if enabled
-    if (busSendToFxRackAtomic[0].load(std::memory_order_relaxed))
-    // Render external in-memory sampler instances (e.g. TinySoundFont SF2 rack slots)
+    // 6. Render external in-memory sampler instances (e.g. TinySoundFont SF2 / sfizz rack slots)
     // BEFORE sampler reverb, Performance/FX Rack, and 8-bus mixer strips.
     if (onRenderPreFxInstruments)
     {
@@ -1430,6 +1428,8 @@ void AudioEngine::processNextAudioBlock(juce::AudioBuffer<float>& outputBuffer,
             busHasVoices[0] = true;
     }
 
+    // Process Reverb & Performance Effects Rack on Main Bus (Bus 0) if enabled
+    if (busSendToFxRackAtomic[0].load(std::memory_order_relaxed))
     {
         float revAmount = samplerReverbAmount.load(std::memory_order_relaxed);
         if (revAmount > 0.001f && busBuffers[0].getNumChannels() >= 2 && busHasVoices[0])

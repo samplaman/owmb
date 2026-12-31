@@ -952,6 +952,14 @@ void OpenWavAudioProcessor::handleNoteOn(juce::MidiKeyboardState*, int midiChann
     kbMidi.addEvent(juce::MidiMessage::noteOn(effCh, midiNoteNumber, velocity), 0);
     audioEngine.getPerformanceRack().processMidiBlock(kbMidi, 0, 120.0, false);
 
+    if (kbMidi.isEmpty())
+    {
+        // Keep Master Keyboard notes responsive even if a MIDI FX module (e.g. Arpeggiator)
+        // returned an empty buffer when called with numSamples == 0 from the UI thread.
+        triggerNoteOnInternal(effCh, midiNoteNumber, velocity, false);
+        return;
+    }
+
     for (const auto metadata : kbMidi)
     {
         const auto msg = metadata.getMessage();
@@ -1581,6 +1589,12 @@ void OpenWavAudioProcessor::handleNoteOff(juce::MidiKeyboardState*, int midiChan
     const int effCh = juce::jlimit(1, 16, midiChannel);
     kbMidi.addEvent(juce::MidiMessage::noteOff(effCh, midiNoteNumber, velocity), 0);
     audioEngine.getPerformanceRack().processMidiBlock(kbMidi, 0, 120.0, false);
+
+    if (kbMidi.isEmpty())
+    {
+        triggerNoteOffInternal(effCh, midiNoteNumber, velocity, false);
+        return;
+    }
 
     for (const auto metadata : kbMidi)
     {
