@@ -1173,18 +1173,48 @@ void SampleTableComponent::showContextMenuForRow(int rowNumber)
         menu.addSubMenu("Set Sample Type", sampleTypeMenu);
     }
 
+    const auto selectedRows = table.getSelectedRows();
+    const bool isMultiSelection = selectedRows.size() > 1 && selectedRows.contains(rowNumber);
+    std::vector<int> targetRows;
+    std::vector<juce::String> targetIds;
+    std::set<juce::String> removableTags;
+
+    if (isMultiSelection)
+    {
+        for (int i = 0; i < selectedRows.size(); ++i)
+        {
+            const int r = selectedRows[i];
+            if (r >= 0 && r < static_cast<int>(allFilteredItems.size()))
+            {
+                targetRows.push_back(r);
+                const auto& selItem = allFilteredItems[static_cast<size_t>(r)];
+                targetIds.push_back(selItem.id);
+                for (const auto& t : selItem.tags)
+                    removableTags.insert(t);
+            }
+        }
+    }
+    else
+    {
+        targetRows.push_back(rowNumber);
+        targetIds.push_back(item.id);
+        removableTags = item.tags;
+    }
+
     menu.addSeparator();
-    menu.addItem(2, "Add Custom Tag...");
+    menu.addItem(2, isMultiSelection
+        ? ("Add Custom Tag to " + juce::String(targetIds.size()) + " Selected...")
+        : "Add Custom Tag...");
     
     juce::PopupMenu removeTagMenu;
     int tagIdx = 100;
-    for (const auto& tag : item.tags)
+    for (const auto& tag : removableTags)
     {
         removeTagMenu.addItem(tagIdx++, "Remove " + tag);
     }
-    if (!item.tags.empty())
+    if (!removableTags.empty())
     {
-        menu.addSubMenu("Remove Tag", removeTagMenu);
+        menu.addSubMenu(isMultiSelection ? "Remove Tag from Selected" : "Remove Tag", removeTagMenu);
     }
 
     menu.addSeparator();
@@ -1198,7 +1228,7 @@ void SampleTableComponent::showContextMenuForRow(int rowNumber)
     menu.addItem(8, "Edit Sample in Editor");
 
     menu.showMenuAsync(juce::PopupMenu::Options().withMousePosition(),
-                       [this, item, rowNumber](int result) {
+                       [this, item, rowNumber, isMultiSelection, targetRows, targetIds, removableTags](int result) {
         if (result == 1) // Toggle Favorite
         {
             allFilteredItems[static_cast<size_t>(rowNumber)].isFavorite = !item.isFavorite;
@@ -1215,8 +1245,13 @@ void SampleTableComponent::showContextMenuForRow(int rowNumber)
         }
         else if (result == 2) // Add Tag
         {
-            auto alert = std::make_shared<juce::AlertWindow>("Add Custom Tag", "Enter a new custom tag for " + item.fileName + ":", juce::AlertWindow::QuestionIcon);
-            alert->addTextEditor("tagInput", "", "Tag (e.g. Kick, #Sub, Vocal)");
+            auto promptText = isMultiSelection
+                ? ("Enter a tag for " + juce::String(targetIds.size()) + " selected samples:")
+                : ("Enter a new custom tag for " + item.fileName + ":");
+            auto alert = std::make_shared<juce::AlertWindow>("Add Custom Tag", promptText, juce::AlertWindow::QuestionIcon);
+            alert->addTextEditor("tagInput", "", "Tag (e.g. #Piano, #Kick, #Vocal)");
+            if (isMultiSelection)
+                alert->addComboBox("mode", { "Replace category tag (e.g. #Synth, #Clap)", "Keep existing tags (add tag)" }, "Mode");
             if (auto* ed = alert->getTextEditor("tagInput"))
             {
                 ed->setJustification(juce::Justification::centredLeft);
@@ -1225,13 +1260,41 @@ void SampleTableComponent::showContextMenuForRow(int rowNumber)
             alert->addButton("Add Tag", 1, juce::KeyPress(juce::KeyPress::returnKey));
             alert->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
 
-            alert->enterModalState(true, juce::ModalCallbackFunction::create([this, alert, item](int btnResult) {
+            alert->enterModalState(true, juce::ModalCallbackFunction::create([this, alert, isMultiSelection, targetRows, targetIds](int btnResult) {
                 if (btnResult == 1)
                 {
                     auto newTag = alert->getTextEditorContents("tagInput").trim();
                     if (newTag.isNotEmpty())
                     {
-                        dbManager.addTagToItem(item.id, newTag);
+                        if (!newTag.startsWith("#"))
+                            newTag = "#" + newTag;
+                        const bool replaceCategory = isMultiSelection
+                            && alert->getComboBoxComponent("mode") != nullptr
+                            && alert->getComboBoxComponent("mode")->getSelectedItemIndex() == 0;
+                        for (int r : targetRows)
+                        {
+                            if (r >= 0 && r < static_cast<int>(allFilteredItems.size()))
+                            {
+                                auto& localItem = allFilteredItems[static_cast<size_t>(r)];
+                                if (replaceCategory)
+                                {
+                                    for (auto tagIt = localItem.tags.begin(); tagIt != localItem.tags.end(); )
+                                    {
+                                        if (*tagIt != newTag && TagDatabaseManager::hasSemanticCategoryTag({ *tagIt }))
+                                            tagIt = localItem.tags.erase(tagIt);
+                                        else
+                                            ++tagIt;
+                                    }
+                                }
+                                localItem.tags.insert(newTag);
+                                localItem.precomputeCachedStrings();
+                                table.repaintRow(r);
+                            }
+                        }
+                        if (isMultiSelection)
+                            dbManager.addTagToItems(targetIds, newTag, replaceCategory);
+                        else
+                            dbManager.addTagToItem(targetIds.front(), newTag);
                     }
                 }
             }));
@@ -1239,11 +1302,25 @@ void SampleTableComponent::showContextMenuForRow(int rowNumber)
         else if (result >= 100) // Remove Tag
         {
             int idx = result - 100;
-            if (idx >= 0 && idx < static_cast<int>(item.tags.size()))
+            if (idx >= 0 && idx < static_cast<int>(removableTags.size()))
             {
-                auto it = item.tags.begin();
+                auto it = removableTags.begin();
                 std::advance(it, idx);
-                dbManager.removeTagFromItem(item.id, *it);
+                const auto tagToRemove = *it;
+                for (int r : targetRows)
+                {
+                    if (r >= 0 && r < static_cast<int>(allFilteredItems.size()))
+                    {
+                        auto& localItem = allFilteredItems[static_cast<size_t>(r)];
+                        localItem.tags.erase(tagToRemove);
+                        localItem.precomputeCachedStrings();
+                        table.repaintRow(r);
+                    }
+                }
+                if (isMultiSelection)
+                    dbManager.removeTagFromItems(targetIds, tagToRemove);
+                else
+                    dbManager.removeTagFromItem(targetIds.front(), tagToRemove);
             }
         }
         else if (result >= 20 && result <= 22) // Set Sample Type (Auto / Loop / One-Shot)
@@ -1341,7 +1418,7 @@ void SampleTableComponent::tagsUpdated()
 {
     juce::Component::SafePointer<SampleTableComponent> safeThis(this);
     juce::MessageManager::callAsync([safeThis] {
-        if (safeThis != nullptr)
+        if (safeThis != nullptr && !safeThis->usingExternalItems)
             safeThis->updateFilter(safeThis->currentKeyword, safeThis->currentSelectedTags, safeThis->currentMatchAll, safeThis->currentExtFilter, safeThis->currentFavOnly, safeThis->currentSampleTypeFilter);
     });
 }

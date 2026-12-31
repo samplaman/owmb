@@ -19,25 +19,29 @@ namespace openwav
 {
 
 class FileBrowserPanelComponent : public juce::Component,
-                                  public TagDatabaseListener
+                                  public TagDatabaseListener,
+                                  private juce::Timer
 {
 public:
     FileBrowserPanelComponent(TagDatabaseManager& db, AudioEngine& engine);
     ~FileBrowserPanelComponent() override;
 
     void paint(juce::Graphics& g) override;
+    void paintOverChildren(juce::Graphics& g) override;
     void resized() override;
     void lookAndFeelChanged() override;
 
     void setRootDirectory(const juce::File& dir);
     juce::File getRootDirectory() const { return currentRootDir; }
+    void showAllLibraryMedia();
+    bool isShowingAllLibraryMedia() const { return showingAllLibraryMedia; }
     void refresh();
     void emitDisplayedItems();
     const std::vector<MediaItem>& getMediaItems() const { return currentMediaItems; }
 
     // TagDatabaseListener callbacks
     void libraryIndexUpdated() override;
-    void tagsUpdated() override {}
+    void tagsUpdated() override;
 
     // Callbacks wired to OpenWavAudioProcessorEditor
     std::function<void(const MediaItem&)> onEditSampleRequested;
@@ -59,13 +63,16 @@ private:
     bool isFolderSelected(const juce::File& dir) const;
     void loadMediaForSelectedFolders();
     void loadMediaForFolder(const juce::File& dir);
+    void loadAllLibraryMedia();
     void promptCreateNewFolder(const juce::File& parentDir);
     void promptRenameFolder(const juce::File& folder);
     void promptDeleteFolder(const juce::File& folder);
+    void promptTagFolderSamples(const juce::File& folder);
     void moveFilesToFolder(const juce::StringArray& filePaths, const juce::File& targetDir);
     void showPlacesMenu();
     void showFolderContextMenu(const juce::File& folder);
     void updateColours();
+    void timerCallback() override;
 
     TagDatabaseManager& dbManager;
     AudioEngine& audioEngine;
@@ -73,7 +80,11 @@ private:
     juce::Label headerLabel { {}, "FOLDERS" };
     juce::TextButton newFolderButton { "+" };
     juce::TextButton placesButton { "Folder" };
+    juce::TextButton autoTagButton { "Auto-Tag Library" };
     juce::TextButton refreshButton { "Refresh" };
+    juce::TextButton allLibraryButton { "All Scanned Media" };
+    bool isAutoTagging { false };
+    float spinnerAngle { 0.0f };
 
     juce::TreeView treeView;
     std::unique_ptr<FolderTreeItem> rootItem;
@@ -84,6 +95,7 @@ private:
     juce::File selectedDir;
     std::set<juce::String> multiSelectedPaths;
     std::vector<MediaItem> currentMediaItems;
+    bool showingAllLibraryMedia { false };
 
     std::unique_ptr<juce::FileChooser> folderChooser;
 

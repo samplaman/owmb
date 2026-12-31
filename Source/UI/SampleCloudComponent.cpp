@@ -276,6 +276,12 @@ void SampleCloudComponent::setItems(const std::vector<MediaItem> &items) {
   for (const auto &item : items) {
     newHash ^= static_cast<uint64_t>(item.id.hashCode());
     newHash = (newHash << 5) | (newHash >> 59);
+    for (const auto &tag : item.tags) {
+      newHash ^= static_cast<uint64_t>(tag.hashCode());
+      newHash = (newHash << 7) | (newHash >> 57);
+    }
+    newHash ^= static_cast<uint64_t>(item.isFavorite ? 1 : 0);
+    newHash ^= static_cast<uint64_t>(item.rating) << 2;
   }
   if (newHash == currentDataHash && !nodes.empty())
     return;
@@ -3516,10 +3522,21 @@ void SampleCloudComponent::showContextMenuForNode(int nodeIndex) {
           alert->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
 
           alert->enterModalState(
-              true, juce::ModalCallbackFunction::create([this, alert, item](int btnResult) {
+              true, juce::ModalCallbackFunction::create([this, alert, item, nodeIndex](int btnResult) {
                 if (btnResult == 1) {
                   auto newTag = alert->getTextEditorContents("tagInput").trim();
                   if (newTag.isNotEmpty()) {
+                    if (!newTag.startsWith("#"))
+                      newTag = "#" + newTag;
+                    if (nodeIndex >= 0 && nodeIndex < static_cast<int>(nodes.size())
+                        && nodes[static_cast<size_t>(nodeIndex)].item.id == item.id) {
+                      auto &node = nodes[static_cast<size_t>(nodeIndex)];
+                      node.item.tags.insert(newTag);
+                      node.item.precomputeCachedStrings();
+                      node.primaryTag = getPrimaryCategoryTag(node.item.tags);
+                      overlayComponent.repaint();
+                      repaint();
+                    }
                     dbManager.addTagToItem(item.id, newTag);
                   }
                 }
@@ -3529,7 +3546,17 @@ void SampleCloudComponent::showContextMenuForNode(int nodeIndex) {
           if (idx >= 0 && idx < static_cast<int>(item.tags.size())) {
             auto it = item.tags.begin();
             std::advance(it, idx);
-            dbManager.removeTagFromItem(item.id, *it);
+            const auto tagToRemove = *it;
+            if (nodeIndex >= 0 && nodeIndex < static_cast<int>(nodes.size())
+                && nodes[static_cast<size_t>(nodeIndex)].item.id == item.id) {
+              auto &node = nodes[static_cast<size_t>(nodeIndex)];
+              node.item.tags.erase(tagToRemove);
+              node.item.precomputeCachedStrings();
+              node.primaryTag = getPrimaryCategoryTag(node.item.tags);
+              overlayComponent.repaint();
+              repaint();
+            }
+            dbManager.removeTagFromItem(item.id, tagToRemove);
           }
         } else if (result == 4) {
           juce::File f(item.filePath);

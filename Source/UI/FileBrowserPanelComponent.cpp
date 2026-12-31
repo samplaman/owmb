@@ -216,6 +216,53 @@ FileBrowserPanelComponent::FileBrowserPanelComponent(TagDatabaseManager& db, Aud
     refreshButton.onClick = [this] { refresh(); };
     addAndMakeVisible(refreshButton);
 
+    autoTagButton.setComponentID("iconOnlyBtn");
+    autoTagButton.setTooltip("Auto-Tag Library");
+    autoTagButton.onClick = [this] {
+        if (isAutoTagging)
+            return;
+
+        isAutoTagging = true;
+        spinnerAngle = 0.0f;
+        autoTagButton.setEnabled(false);
+        autoTagButton.setAlpha(0.0f);
+        autoTagButton.setTooltip("Auto-Tagging (0%)...");
+        startTimerHz(30);
+        repaint(autoTagButton.getBounds());
+
+        juce::Component::SafePointer<FileBrowserPanelComponent> safeThis(this);
+        dbManager.reTagAllItems(
+            [safeThis](float progress, int /*processed*/, int /*total*/) {
+                if (safeThis == nullptr)
+                    return;
+                const int pct = juce::roundToInt(progress * 100.0f);
+                safeThis->autoTagButton.setTooltip("Auto-Tagging (" + juce::String(pct) + "%)...");
+            },
+            [safeThis] {
+                if (safeThis == nullptr)
+                    return;
+                safeThis->stopTimer();
+                safeThis->isAutoTagging = false;
+                safeThis->autoTagButton.setAlpha(1.0f);
+                safeThis->autoTagButton.setEnabled(true);
+                safeThis->autoTagButton.setTooltip("Auto-Tag Library");
+                safeThis->repaint(safeThis->autoTagButton.getBounds());
+                if (safeThis->showingAllLibraryMedia)
+                    safeThis->loadAllLibraryMedia();
+                else if (safeThis->selectedDir.isDirectory() || !safeThis->multiSelectedPaths.empty())
+                    safeThis->loadMediaForSelectedFolders();
+                ToastOverlay::show("Library auto-tagging complete");
+            });
+    };
+    addAndMakeVisible(autoTagButton);
+
+    OpenWavLookAndFeel::groupButtons({ &newFolderButton, &placesButton, &autoTagButton, &refreshButton });
+
+    allLibraryButton.setTooltip("Show all scanned media in your library");
+    allLibraryButton.setClickingTogglesState(false);
+    allLibraryButton.onClick = [this] { showAllLibraryMedia(); };
+    addAndMakeVisible(allLibraryButton);
+
     treeView.setIndentSize(14);
     treeView.setDefaultOpenness(false);
     treeView.setMultiSelectEnabled(false);
@@ -251,15 +298,58 @@ FileBrowserPanelComponent::FileBrowserPanelComponent(TagDatabaseManager& db, Aud
 
 FileBrowserPanelComponent::~FileBrowserPanelComponent()
 {
+    stopTimer();
     dbManager.removeListener(this);
     treeView.setRootItem(nullptr);
     rootItem.reset();
+}
+
+void FileBrowserPanelComponent::timerCallback()
+{
+    if (!isAutoTagging)
+    {
+        stopTimer();
+        return;
+    }
+    spinnerAngle += 0.22f;
+    if (spinnerAngle >= juce::MathConstants<float>::twoPi)
+        spinnerAngle -= juce::MathConstants<float>::twoPi;
+    repaint(autoTagButton.getBounds());
+}
+
+void FileBrowserPanelComponent::paintOverChildren(juce::Graphics& g)
+{
+    if (!isAutoTagging)
+        return;
+
+    const auto b = autoTagButton.getBounds().toFloat();
+    const float cx = b.getCentreX();
+    const float cy = b.getCentreY();
+    const float r = std::min(b.getWidth(), b.getHeight()) * 0.30f;
+
+    // Subtle track circle
+    g.setColour(OpenWavLookAndFeel::accentCyan.withAlpha(0.22f));
+    g.drawEllipse(cx - r, cy - r, r * 2.0f, r * 2.0f, 1.8f);
+
+    // Spinning arc
+    juce::Path arc;
+    arc.addCentredArc(cx, cy, r, r, spinnerAngle, 0.0f, juce::MathConstants<float>::pi * 1.35f, true);
+    g.setColour(OpenWavLookAndFeel::accentCyan);
+    g.strokePath(arc, juce::PathStrokeType(1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 }
 
 void FileBrowserPanelComponent::updateColours()
 {
     headerLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
     footerLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::textSecondary);
+    allLibraryButton.setColour(juce::TextButton::buttonColourId,
+                               showingAllLibraryMedia
+                                   ? OpenWavLookAndFeel::accentCyan.withAlpha(0.18f)
+                                   : OpenWavLookAndFeel::bgDark.withAlpha(0.45f));
+    allLibraryButton.setColour(juce::TextButton::textColourOffId,
+                               showingAllLibraryMedia
+                                   ? OpenWavLookAndFeel::accentCyan
+                                   : OpenWavLookAndFeel::textPrimary);
     treeView.setColour(juce::TreeView::backgroundColourId, OpenWavLookAndFeel::bgCard);
     treeView.setColour(juce::TreeView::linesColourId, OpenWavLookAndFeel::borderColour.withAlpha(0.28f));
     treeView.setColour(juce::TreeView::selectedItemBackgroundColourId, juce::Colours::transparentBlack);
@@ -279,10 +369,10 @@ void FileBrowserPanelComponent::paint(juce::Graphics& g)
     g.setColour(OpenWavLookAndFeel::borderColour);
     g.drawRect(getLocalBounds().removeFromRight(1));
 
-    OpenWavLookAndFeel::drawButtonGroup(g, { &newFolderButton, &placesButton, &refreshButton });
+    OpenWavLookAndFeel::drawButtonGroup(g, { &newFolderButton, &placesButton, &autoTagButton, &refreshButton });
 
     // Subtle header divider
-    const int headerRuleY = treeView.getY() - 2;
+    const int headerRuleY = allLibraryButton.getY() - 3;
     g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.55f));
     g.drawHorizontalLine(headerRuleY, 8.0f, static_cast<float>(getWidth() - 8));
 
@@ -301,6 +391,8 @@ void FileBrowserPanelComponent::resized()
     auto headerRow = area.removeFromTop(22);
     refreshButton.setBounds(headerRow.removeFromRight(24));
     headerRow.removeFromRight(3);
+    autoTagButton.setBounds(headerRow.removeFromRight(24));
+    headerRow.removeFromRight(3);
     placesButton.setBounds(headerRow.removeFromRight(24));
     headerRow.removeFromRight(3);
     newFolderButton.setBounds(headerRow.removeFromRight(24));
@@ -308,6 +400,9 @@ void FileBrowserPanelComponent::resized()
     headerLabel.setBounds(headerRow);
 
     area.removeFromTop(8);
+
+    allLibraryButton.setBounds(area.removeFromTop(24));
+    area.removeFromTop(5);
 
     footerLabel.setBounds(area.removeFromBottom(18));
     area.removeFromBottom(4);
@@ -333,6 +428,8 @@ void FileBrowserPanelComponent::setRootDirectory(const juce::File& dir)
     if (!dir.isDirectory())
         return;
 
+    showingAllLibraryMedia = false;
+    updateColours();
     currentRootDir = dir;
     treeView.setRootItem(nullptr);
     rootItem = std::make_unique<FolderTreeItem>(*this, dir);
@@ -352,6 +449,8 @@ void FileBrowserPanelComponent::refresh()
 
 bool FileBrowserPanelComponent::isFolderSelected(const juce::File& dir) const
 {
+    if (showingAllLibraryMedia)
+        return false;
     const auto path = dir.getFullPathName();
     if (!multiSelectedPaths.empty())
         return multiSelectedPaths.find(path) != multiSelectedPaths.end();
@@ -363,10 +462,36 @@ void FileBrowserPanelComponent::selectFolder(const juce::File& dir)
     if (!dir.isDirectory())
         return;
 
+    showingAllLibraryMedia = false;
     multiSelectedPaths.clear();
     selectedDir = dir;
+    updateColours();
     treeView.repaint();
     loadMediaForFolder(dir);
+}
+
+void FileBrowserPanelComponent::showAllLibraryMedia()
+{
+    showingAllLibraryMedia = true;
+    multiSelectedPaths.clear();
+    updateColours();
+    treeView.repaint();
+    loadAllLibraryMedia();
+}
+
+void FileBrowserPanelComponent::loadAllLibraryMedia()
+{
+    currentMediaItems = dbManager.getAllItems();
+    std::sort(currentMediaItems.begin(), currentMediaItems.end(),
+              [](const MediaItem& a, const MediaItem& b) {
+                  return a.fileName.compareIgnoreCase(b.fileName) < 0;
+              });
+
+    const int n = static_cast<int>(currentMediaItems.size());
+    footerLabel.setText("All Library Media  ·  " + juce::String(n) + (n == 1 ? " item" : " items"),
+                        juce::dontSendNotification);
+    footerLabel.setTooltip("Showing all scanned media from your OWMB library");
+    emitDisplayedItems();
 }
 
 void FileBrowserPanelComponent::toggleFolderInSelection(const juce::File& dir)
@@ -374,6 +499,8 @@ void FileBrowserPanelComponent::toggleFolderInSelection(const juce::File& dir)
     if (!dir.isDirectory())
         return;
 
+    showingAllLibraryMedia = false;
+    updateColours();
     const auto path = dir.getFullPathName();
 
     // Seed multi-selection with the previously active single folder on first toggle.
@@ -442,9 +569,27 @@ void FileBrowserPanelComponent::loadMediaForSelectedFolders()
     for (const auto& libItem : dbManager.getAllItems())
         libraryLookup[libItem.filePath] = libItem;
 
+    std::map<juce::String, std::vector<juce::String>> autoUpgrades;
     std::set<juce::String> seenPaths;
+    auto folderHasInstrumentMap = [](const juce::File& dir) {
+        if (!dir.isDirectory())
+            return false;
+        juce::Array<juce::File> mapFiles;
+        dir.findChildFiles(mapFiles, juce::File::findFiles | juce::File::ignoreHiddenFiles, false);
+        for (const auto& mf : mapFiles)
+        {
+            const auto e = mf.getFileExtension().toLowerCase();
+            if (e == ".sfz" || e == ".owmap" || e == ".samplemap" || e == ".dspreset" || e == ".xpm")
+                return true;
+        }
+        return false;
+    };
+
     for (const auto& dir : dirsToLoad)
     {
+        const bool isInstrumentPackFolder = folderHasInstrumentMap(dir)
+            || folderHasInstrumentMap(dir.getParentDirectory());
+
         juce::Array<juce::File> files;
         dir.findChildFiles(files, juce::File::findFiles | juce::File::ignoreHiddenFiles, false);
 
@@ -461,7 +606,42 @@ void FileBrowserPanelComponent::loadMediaForSelectedFolders()
             auto it = libraryLookup.find(fullPath);
             if (it != libraryLookup.end())
             {
-                currentMediaItems.push_back(it->second);
+                MediaItem item = it->second;
+                bool itemModified = false;
+                const auto pathTags = TagDatabaseManager::inferTagsFromPath(item.filePath, item.durationSeconds, item.numChannels);
+                if (TagDatabaseManager::hasSemanticCategoryTag(pathTags))
+                {
+                    const auto pathCategory = TagDatabaseManager::getPrimaryCategoryTag(pathTags);
+                    const bool hasSpecificExisting = TagDatabaseManager::hasSemanticCategoryTag(item.tags)
+                        && !TagDatabaseManager::isGenericFallbackCategoryTag(TagDatabaseManager::getPrimaryCategoryTag(item.tags));
+                    if (pathCategory.startsWith("#")
+                        && !TagDatabaseManager::isGenericFallbackCategoryTag(pathCategory)
+                        && !hasSpecificExisting
+                        && item.tags.find(pathCategory) == item.tags.end())
+                    {
+                        for (auto tagIt = item.tags.begin(); tagIt != item.tags.end(); )
+                        {
+                            if (TagDatabaseManager::hasSemanticCategoryTag({ *tagIt })
+                                && TagDatabaseManager::isGenericFallbackCategoryTag(*tagIt))
+                                tagIt = item.tags.erase(tagIt);
+                            else
+                                ++tagIt;
+                        }
+                        item.tags.insert(pathCategory);
+                        itemModified = true;
+                        autoUpgrades[pathCategory].push_back(item.id);
+                    }
+                }
+                if ((isInstrumentPackFolder || pathTags.count("#MultiSample") > 0)
+                    && item.tags.find("#MultiSample") == item.tags.end())
+                {
+                    item.tags.insert("#MultiSample");
+                    itemModified = true;
+                    autoUpgrades["#MultiSample"].push_back(item.id);
+                }
+                if (itemModified)
+                    item.precomputeCachedStrings();
+                currentMediaItems.push_back(std::move(item));
             }
             else
             {
@@ -472,9 +652,18 @@ void FileBrowserPanelComponent::loadMediaForSelectedFolders()
                 item.fileExtension = extLower;
                 item.fileSizeBytes = f.getSize();
                 item.dateAddedMs = f.getLastModificationTime().toMilliseconds();
+                item.tags = TagDatabaseManager::inferTagsFromPath(fullPath, 0.0, 0);
+                if (isInstrumentPackFolder)
+                    item.tags.insert("#MultiSample");
+                item.precomputeCachedStrings();
                 currentMediaItems.push_back(std::move(item));
             }
         }
+    }
+
+    for (const auto& [newTag, ids] : autoUpgrades)
+    {
+        dbManager.addTagToItems(ids, newTag, newTag != "#MultiSample");
     }
 
     std::sort(currentMediaItems.begin(), currentMediaItems.end(),
@@ -510,6 +699,16 @@ void FileBrowserPanelComponent::emitDisplayedItems()
 
 void FileBrowserPanelComponent::libraryIndexUpdated()
 {
+    if (showingAllLibraryMedia)
+    {
+        juce::Component::SafePointer<FileBrowserPanelComponent> safeThis(this);
+        juce::MessageManager::callAsync([safeThis] {
+            if (safeThis != nullptr && safeThis->showingAllLibraryMedia)
+                safeThis->loadAllLibraryMedia();
+        });
+        return;
+    }
+
     if (!currentRootDir.isDirectory())
     {
         for (const auto& path : dbManager.getScanFolders())
@@ -524,9 +723,23 @@ void FileBrowserPanelComponent::libraryIndexUpdated()
     }
 }
 
+void FileBrowserPanelComponent::tagsUpdated()
+{
+    juce::Component::SafePointer<FileBrowserPanelComponent> safeThis(this);
+    juce::MessageManager::callAsync([safeThis] {
+        if (safeThis == nullptr)
+            return;
+        if (safeThis->showingAllLibraryMedia)
+            safeThis->loadAllLibraryMedia();
+        else if (safeThis->selectedDir.isDirectory() || !safeThis->multiSelectedPaths.empty())
+            safeThis->loadMediaForSelectedFolders();
+    });
+}
+
 void FileBrowserPanelComponent::showPlacesMenu()
 {
     juce::PopupMenu menu;
+    menu.addItem(5, "All Scanned Media", true, showingAllLibraryMedia);
     menu.addItem(1, "Choose Folder...");
     menu.addSeparator();
 
@@ -573,6 +786,11 @@ void FileBrowserPanelComponent::showPlacesMenu()
             .withTargetComponent(&placesButton)
             .withPreferredPopupDirection(juce::PopupMenu::Options::PopupDirection::downwards),
         [this, quickRoots, scanned](int result) {
+            if (result == 5)
+            {
+                showAllLibraryMedia();
+                return;
+            }
             if (result == 1)
             {
                 folderChooser = std::make_unique<juce::FileChooser>(
@@ -842,6 +1060,7 @@ void FileBrowserPanelComponent::showFolderContextMenu(const juce::File& folder)
     menu.addItem(14, "Delete Folder...", canModify);
     menu.addItem(1, "Set as Root Folder");
     menu.addItem(2, "Add Folder to Library Scanner");
+    menu.addItem(15, "Tag All Samples in Folder...");
     menu.addSeparator();
     menu.addItem(3, "Copy Path");
     menu.addItem(4, "Reveal in Finder");
@@ -881,6 +1100,10 @@ void FileBrowserPanelComponent::showFolderContextMenu(const juce::File& folder)
                 ToastOverlay::show("Added folder to library: " + folder.getFileName());
             }
         }
+        else if (result == 15)
+        {
+            promptTagFolderSamples(folder);
+        }
         else if (result == 3)
         {
             juce::SystemClipboard::copyTextToClipboard(folder.getFullPathName());
@@ -891,6 +1114,90 @@ void FileBrowserPanelComponent::showFolderContextMenu(const juce::File& folder)
             folder.revealToUser();
         }
     });
+}
+
+void FileBrowserPanelComponent::promptTagFolderSamples(const juce::File& folder)
+{
+    if (!folder.isDirectory())
+        return;
+
+    auto alert = std::make_shared<juce::AlertWindow>(
+        "Tag All Samples in Folder",
+        "Apply a tag to all compatible media files inside \"" + folder.getFileName() + "\" (including subfolders):",
+        juce::AlertWindow::QuestionIcon);
+    alert->addTextEditor("tagInput", "", "Tag (e.g. #Piano, #Kick, #Strings)");
+    alert->addComboBox("mode", { "Replace category tag (e.g. #Synth, #Clap)", "Keep existing tags (add tag)" }, "Mode");
+    if (auto* ed = alert->getTextEditor("tagInput"))
+    {
+        ed->setJustification(juce::Justification::centredLeft);
+        ed->setIndents(4, 0);
+    }
+    alert->addButton("Apply Tag", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    alert->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<FileBrowserPanelComponent> safeThis(this);
+    alert->enterModalState(true, juce::ModalCallbackFunction::create([safeThis, alert, folder](int btnResult) {
+        if (safeThis == nullptr || btnResult != 1)
+            return;
+
+        auto newTag = alert->getTextEditorContents("tagInput").trim();
+        if (newTag.isEmpty())
+            return;
+        if (!newTag.startsWith("#"))
+            newTag = "#" + newTag;
+
+        const bool replaceCategory = (alert->getComboBoxComponent("mode") != nullptr
+                                      && alert->getComboBoxComponent("mode")->getSelectedItemIndex() == 0);
+
+        juce::Array<juce::File> files;
+        folder.findChildFiles(files, juce::File::findFiles | juce::File::ignoreHiddenFiles, true);
+
+        std::map<juce::String, juce::String> existingPathToId;
+        for (const auto& libItem : safeThis->dbManager.getAllItems())
+            existingPathToId[libItem.filePath] = libItem.id;
+
+        std::vector<MediaItem> newItems;
+        std::vector<juce::String> targetIds;
+
+        for (const auto& f : files)
+        {
+            const auto extLower = f.getFileExtension().toLowerCase();
+            if (!isCompatibleOwmbExtension(extLower))
+                continue;
+
+            const auto fullPath = f.getFullPathName();
+            auto it = existingPathToId.find(fullPath);
+            if (it != existingPathToId.end())
+            {
+                targetIds.push_back(it->second);
+            }
+            else
+            {
+                MediaItem item;
+                item.id = fullPath;
+                item.filePath = fullPath;
+                item.fileName = f.getFileName();
+                item.fileExtension = extLower;
+                item.fileSizeBytes = f.getSize();
+                item.dateAddedMs = f.getLastModificationTime().toMilliseconds();
+                item.precomputeCachedStrings();
+                newItems.push_back(item);
+                targetIds.push_back(item.id);
+            }
+        }
+
+        if (targetIds.empty())
+        {
+            ToastOverlay::show("No compatible media files found in " + folder.getFileName());
+            return;
+        }
+
+        if (!newItems.empty())
+            safeThis->dbManager.addItems(newItems, false, false);
+
+        safeThis->dbManager.addTagToItems(targetIds, newTag, replaceCategory);
+        ToastOverlay::show("Tagged " + juce::String(targetIds.size()) + " samples with " + newTag);
+    }));
 }
 
 } // namespace openwav

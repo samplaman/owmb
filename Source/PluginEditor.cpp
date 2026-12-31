@@ -1453,6 +1453,7 @@ void OpenWavAudioProcessorEditor::settingsRequested() {
   leftPanelMenu.addItem(51, TRANS("File Browser (Default)"), true, useFileBrowserLeftPanel);
   menu.addSubMenu(TRANS("Left Panel"), leftPanelMenu);
   menu.addItem(52, TRANS("Reverse 3D Cloud Drag"), true, sampleCloud.isReverse3DDrag());
+  menu.addItem(53, TRANS("Re-check Path Tags"));
 
   menu.addSeparator();
   menu.addItem(22, TRANS("Quick Command Palette... (Cmd/Ctrl+K)"));
@@ -1625,6 +1626,12 @@ void OpenWavAudioProcessorEditor::settingsRequested() {
       sampleCloud.setReverse3DDrag(nextVal);
       audioProcessor.getDatabaseManager().setReverse3DDrag(nextVal);
       ToastOverlay::show(nextVal ? "3D Cloud Drag: Reversed" : "3D Cloud Drag: Normal");
+    } else if (result == 53) // Re-check Path Tags
+    {
+      const int updated = audioProcessor.getDatabaseManager().recheckPathTagsForDatabase();
+      ToastOverlay::show(updated > 0
+          ? ("Updated tags on " + juce::String(updated) + " samples")
+          : "All path tags are already up to date");
     } else if (result == 3) // Audio/MIDI Settings
     {
       if (juce::JUCEApplicationBase::isStandaloneApp()) {

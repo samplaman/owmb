@@ -78,3 +78,36 @@ OW_TEST("TagDatabase", itemSurvivesJsonRoundTrip)
     OW_CHECK_NEAR(restored.embedding[0], 0.5f, 1e-6f);
     return true;
 }
+
+OW_TEST("TagDatabase", camelCaseGrandPianoPathAndMultiSample)
+{
+    const auto tags = openwav::TagDatabaseManager::inferTagsFromPath(
+        "/Users/test/Downloads/SalamanderGrandPiano/Samples/A0v1.flac", 0.0, 0);
+    OW_CHECK(tags.count("#FLAC") == 1);
+    OW_CHECK(tags.count("#Piano") == 1);
+    OW_CHECK(tags.count("#MultiSample") == 1);
+    return true;
+}
+
+OW_TEST("TagDatabase", deepParentFolderMatching)
+{
+    const auto tags = openwav::TagDatabaseManager::inferTagsFromPath(
+        "/Users/test/Downloads/SalamanderGrandPiano/v3/audio/48k/samples/C4v8.flac", 0.0, 0);
+    OW_CHECK(tags.count("#Piano") == 1);
+    OW_CHECK(tags.count("#MultiSample") == 1);
+    return true;
+}
+
+OW_TEST("TagDatabase", multiSampleFilenameDetection)
+{
+    OW_CHECK(openwav::TagDatabaseManager::looksLikeMultiSampleFilename("A0v1"));
+    OW_CHECK(openwav::TagDatabaseManager::looksLikeMultiSampleFilename("C#4_v12"));
+    OW_CHECK(openwav::TagDatabaseManager::looksLikeMultiSampleFilename("Eb2-vel3"));
+    OW_CHECK(openwav::TagDatabaseManager::looksLikeMultiSampleFilename("Fs3v4"));
+    OW_CHECK(openwav::TagDatabaseManager::looksLikeMultiSampleFilename("Salamander_G#1v6"));
+
+    OW_CHECK(!openwav::TagDatabaseManager::looksLikeMultiSampleFilename("kick_01"));
+    OW_CHECK(!openwav::TagDatabaseManager::looksLikeMultiSampleFilename("loop_128bpm"));
+    OW_CHECK(!openwav::TagDatabaseManager::looksLikeMultiSampleFilename("snare_hit"));
+    return true;
+}

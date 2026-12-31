@@ -52,6 +52,9 @@ public:
     void addItems(const std::vector<MediaItem>& items, bool saveNow = true, bool notifyListeners = true);
     void addTagToItem(const juce::String& itemId, const juce::String& tag);
     void removeTagFromItem(const juce::String& itemId, const juce::String& tag);
+    void addTagToItems(const std::vector<juce::String>& itemIds, const juce::String& tag, bool replaceCategoryTag = false);
+    void removeTagFromItems(const std::vector<juce::String>& itemIds, const juce::String& tag);
+    int recheckPathTagsForDatabase();
     void toggleFavorite(const juce::String& itemId);
     void setRating(const juce::String& itemId, int rating);
     void setComment(const juce::String& itemId, const juce::String& comment);
@@ -72,6 +75,8 @@ public:
     static void sanitizeItem(MediaItem& item);
     static bool isTechnicalOrModifierTag(const juce::String& tag);
     static bool hasSemanticCategoryTag(const std::set<juce::String>& tags);
+    static bool isGenericFallbackCategoryTag(const juce::String& tag);
+    static bool looksLikeMultiSampleFilename(const juce::String& fileNameNoExt);
     static juce::String getPrimaryCategoryTag(const std::set<juce::String>& tags);
     static juce::String getCanonicalCategory(const juce::String& tag);
     static juce::String getCanonicalCategoryForItem(const MediaItem& item);

@@ -313,6 +313,7 @@ void TagDatabaseManager::addTagToItem(const juce::String& itemId, const juce::St
         if (it != itemsMap.end())
         {
             it->second.tags.insert(cleanedTag);
+            it->second.precomputeCachedStrings();
             searchIndex.upsert(it->second);
         }
     }
@@ -329,12 +330,212 @@ void TagDatabaseManager::removeTagFromItem(const juce::String& itemId, const juc
         if (it != itemsMap.end())
         {
             it->second.tags.erase(tag);
+            it->second.precomputeCachedStrings();
             searchIndex.upsert(it->second);
         }
     }
     notifyIndexUpdated();
     notifyTagsUpdated();
     saveToFile();
+}
+
+void TagDatabaseManager::addTagToItems(const std::vector<juce::String>& itemIds, const juce::String& tag, bool replaceCategoryTag)
+{
+    if (itemIds.empty()) return;
+
+    auto cleanedTag = tag.trim();
+    if (cleanedTag.isEmpty()) return;
+
+    if (!cleanedTag.startsWith("#"))
+        cleanedTag = "#" + cleanedTag;
+
+    bool changed = false;
+    {
+        const juce::ScopedLock sl(lock);
+        for (const auto& itemId : itemIds)
+        {
+            auto it = itemsMap.find(itemId);
+            if (it == itemsMap.end())
+                continue;
+
+            if (replaceCategoryTag)
+            {
+                for (auto tagIt = it->second.tags.begin(); tagIt != it->second.tags.end(); )
+                {
+                    if (*tagIt != cleanedTag && hasSemanticCategoryTag({ *tagIt }))
+                        tagIt = it->second.tags.erase(tagIt);
+                    else
+                        ++tagIt;
+                }
+            }
+
+            it->second.tags.insert(cleanedTag);
+            it->second.precomputeCachedStrings();
+            searchIndex.upsert(it->second);
+            changed = true;
+        }
+    }
+
+    if (changed)
+    {
+        notifyIndexUpdated();
+        notifyTagsUpdated();
+        saveToFile();
+    }
+}
+
+void TagDatabaseManager::removeTagFromItems(const std::vector<juce::String>& itemIds, const juce::String& tag)
+{
+    if (itemIds.empty() || tag.isEmpty()) return;
+
+    bool changed = false;
+    {
+        const juce::ScopedLock sl(lock);
+        for (const auto& itemId : itemIds)
+        {
+            auto it = itemsMap.find(itemId);
+            if (it == itemsMap.end())
+                continue;
+
+            if (it->second.tags.erase(tag) > 0)
+            {
+                it->second.precomputeCachedStrings();
+                searchIndex.upsert(it->second);
+                changed = true;
+            }
+        }
+    }
+
+    if (changed)
+    {
+        notifyIndexUpdated();
+        notifyTagsUpdated();
+        saveToFile();
+    }
+}
+
+bool TagDatabaseManager::isGenericFallbackCategoryTag(const juce::String& tag)
+{
+    return tag == "#Synth" || tag == "#Clap" || tag == "#Pluck" || tag == "#Pad"
+        || tag == "#FX" || tag == "#Percussion" || tag == "#MelodicLoop";
+}
+
+bool TagDatabaseManager::looksLikeMultiSampleFilename(const juce::String& fileNameNoExt)
+{
+    const juce::String s = fileNameNoExt.trim();
+    const int n = s.length();
+    if (n < 4)
+        return false;
+
+    for (int i = 0; i < n; ++i)
+    {
+        // Must start at beginning or after a non-alphanumeric separator
+        if (i > 0 && juce::CharacterFunctions::isLetterOrDigit(s[i - 1]))
+            continue;
+
+        const juce::juce_wchar note = juce::CharacterFunctions::toUpperCase(s[i]);
+        if (note < 'A' || note > 'G')
+            continue;
+
+        int pos = i + 1;
+        // Optional sharp/flat: #, b, or 's' (e.g. Fs3v4)
+        if (pos < n && (s[pos] == '#' || s[pos] == 'b' || s[pos] == 'B' || s[pos] == 's' || s[pos] == 'S'))
+            ++pos;
+
+        // Required octave digit 0..8
+        if (pos >= n || s[pos] < '0' || s[pos] > '8')
+            continue;
+        ++pos;
+
+        // Optional separator before velocity token
+        if (pos < n && (s[pos] == '_' || s[pos] == '-' || s[pos] == ' '))
+            ++pos;
+
+        // Velocity marker: "v" or "vel" (case-insensitive) followed by 1-3 digits
+        if (pos >= n || juce::CharacterFunctions::toLowerCase(s[pos]) != 'v')
+            continue;
+        ++pos;
+
+        if (pos + 1 < n
+            && juce::CharacterFunctions::toLowerCase(s[pos]) == 'e'
+            && juce::CharacterFunctions::toLowerCase(s[pos + 1]) == 'l')
+        {
+            pos += 2;
+        }
+
+        int digits = 0;
+        while (pos < n && juce::CharacterFunctions::isDigit(s[pos]))
+        {
+            ++pos;
+            ++digits;
+        }
+
+        if (digits >= 1 && digits <= 3)
+        {
+            // End of string or followed by a non-letter separator (e.g. ".flac", "_rr1", "-rel")
+            if (pos >= n || !juce::CharacterFunctions::isLetterOrDigit(s[pos]))
+                return true;
+        }
+    }
+
+    return false;
+}
+
+int TagDatabaseManager::recheckPathTagsForDatabase()
+{
+    int updatedCount = 0;
+    {
+        const juce::ScopedLock sl(lock);
+        for (auto& [id, item] : itemsMap)
+        {
+            bool changed = false;
+            const auto pathTags = inferTagsFromPath(item.filePath, item.durationSeconds, item.numChannels);
+
+            if (hasSemanticCategoryTag(pathTags))
+            {
+                const auto pathCategory = getPrimaryCategoryTag(pathTags);
+                const bool hasSpecificExisting = hasSemanticCategoryTag(item.tags)
+                    && !isGenericFallbackCategoryTag(getPrimaryCategoryTag(item.tags));
+                if (pathCategory.startsWith("#")
+                    && !isGenericFallbackCategoryTag(pathCategory)
+                    && !hasSpecificExisting
+                    && item.tags.find(pathCategory) == item.tags.end())
+                {
+                    for (auto tagIt = item.tags.begin(); tagIt != item.tags.end(); )
+                    {
+                        if (hasSemanticCategoryTag({ *tagIt }) && isGenericFallbackCategoryTag(*tagIt))
+                            tagIt = item.tags.erase(tagIt);
+                        else
+                            ++tagIt;
+                    }
+                    item.tags.insert(pathCategory);
+                    changed = true;
+                }
+            }
+
+            if (pathTags.count("#MultiSample") > 0 && item.tags.find("#MultiSample") == item.tags.end())
+            {
+                item.tags.insert("#MultiSample");
+                changed = true;
+            }
+
+            if (changed)
+            {
+                item.precomputeCachedStrings();
+                searchIndex.upsert(item);
+                ++updatedCount;
+            }
+        }
+    }
+
+    if (updatedCount > 0)
+    {
+        notifyIndexUpdated();
+        notifyTagsUpdated();
+        saveToFile();
+    }
+
+    return updatedCount;
 }
 
 void TagDatabaseManager::toggleFavorite(const juce::String& itemId)
@@ -1686,12 +1887,34 @@ static bool hasStandaloneSubKeyword(const juce::String& textLower)
     return isKeywordMatch(cleaned, "sub");
 }
 
+static juce::String splitCamelCaseLower(const juce::String& raw)
+{
+    juce::String out;
+    out.preallocateBytes(static_cast<size_t>(raw.length()) + 16);
+    const int len = raw.length();
+    for (int i = 0; i < len; ++i)
+    {
+        const juce::juce_wchar ch = raw[i];
+        if (i > 0 && juce::CharacterFunctions::isUpperCase(ch))
+        {
+            const juce::juce_wchar prev = raw[i - 1];
+            const bool prevIsLowerOrDigit = juce::CharacterFunctions::isLowerCase(prev)
+                                         || juce::CharacterFunctions::isDigit(prev);
+            const bool nextIsLower = (i + 1 < len) && juce::CharacterFunctions::isLowerCase(raw[i + 1]);
+            if (prevIsLowerOrDigit || (juce::CharacterFunctions::isUpperCase(prev) && nextIsLower))
+                out << ' ';
+        }
+        out << juce::CharacterFunctions::toLowerCase(ch);
+    }
+    return out;
+}
+
 std::set<juce::String> TagDatabaseManager::inferTagsFromPath(const juce::String& filePath, double durationSeconds, int numChannels)
 {
     std::set<juce::String> tags;
     juce::File file(filePath);
     juce::String fileNameNoExt = file.getFileNameWithoutExtension();
-    juce::String fileNameLower = fileNameNoExt.toLowerCase();
+    juce::String fileNameLower = splitCamelCaseLower(fileNameNoExt);
     juce::String extLower = file.getFileExtension().toLowerCase();
 
     // 1. File extension tag
@@ -1710,6 +1933,10 @@ std::set<juce::String> TagDatabaseManager::inferTagsFromPath(const juce::String&
         if (durationSeconds < 0.4) tags.insert("#Short");
         else if (durationSeconds > 5.0) tags.insert("#Long");
     }
+
+    // 2b. Multi-sample note+velocity pattern detection (e.g. A0v1, C#4_v12, Eb2-vel3)
+    if (looksLikeMultiSampleFilename(fileNameNoExt))
+        tags.insert("#MultiSample");
 
     // 3. Musical Key Detection
     juce::String keyTag = extractKeyFromFilename(fileNameNoExt);
@@ -2021,9 +2248,9 @@ std::set<juce::String> TagDatabaseManager::inferTagsFromPath(const juce::String&
 
     // Inspect directory hierarchy level-by-level starting from the immediate parent
     juce::File currentDir = file.getParentDirectory();
-    for (int depth = 0; depth < 3 && currentDir != juce::File() && currentDir.getFullPathName().isNotEmpty(); ++depth)
+    for (int depth = 0; depth < 5 && currentDir != juce::File() && currentDir.getFullPathName().isNotEmpty(); ++depth)
     {
-        juce::String dirNameLower = currentDir.getFileName().toLowerCase();
+        juce::String dirNameLower = splitCamelCaseLower(currentDir.getFileName());
         if (dirNameLower.isEmpty() || dirNameLower == "desktop" || dirNameLower == "documents" ||
             dirNameLower == "downloads" || dirNameLower == "users" || dirNameLower == "volumes" ||
             currentDir.isRoot())
@@ -2211,6 +2438,8 @@ void TagDatabaseManager::loadFromFile()
         if (s >= 0.70 && s <= 2.0)
             uiScale = static_cast<float>(s);
     }
+
+    recheckPathTagsForDatabase();
 }
 
 void TagDatabaseManager::saveToFile()
