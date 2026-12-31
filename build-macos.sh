@@ -195,20 +195,12 @@ echo "==> Creating Native macOS PKG Installer: $DIST_NAME-Installer.pkg..."
 PKG_STAGING="build/pkg_root_$DIST_NAME"
 PKG_SCRIPTS="build/pkg_scripts_$DIST_NAME"
 PKG_COMPONENTS="build/pkg_build_$DIST_NAME"
-PKG_RESOURCES="build/pkg_resources_$DIST_NAME"
-rm -rf "$PKG_STAGING" "$PKG_SCRIPTS" "$PKG_COMPONENTS" "$PKG_RESOURCES"
+rm -rf "$PKG_STAGING" "$PKG_SCRIPTS" "$PKG_COMPONENTS"
 mkdir -p "$PKG_STAGING/Applications" \
          "$PKG_STAGING/Library/Audio/Plug-Ins/VST3" \
          "$PKG_STAGING/Library/Audio/Plug-Ins/Components" \
          "$PKG_SCRIPTS" \
-         "$PKG_COMPONENTS" \
-         "$PKG_RESOURCES"
-
-if [ -f "Mac/pkg_background.jpg" ]; then
-    cp -f "Mac/pkg_background.jpg" "$PKG_RESOURCES/background.jpg"
-elif [ -f "rack_heavy_wear.jpg" ]; then
-    cp -f "rack_heavy_wear.jpg" "$PKG_RESOURCES/background.jpg"
-fi
+         "$PKG_COMPONENTS"
 
 [ -d "dist/$DIST_NAME/OWMB.app" ] && cp -R "dist/$DIST_NAME/OWMB.app" "$PKG_STAGING/Applications/"
 [ -d "dist/$DIST_NAME/OWMB.vst3" ] && cp -R "dist/$DIST_NAME/OWMB.vst3" "$PKG_STAGING/Library/Audio/Plug-Ins/VST3/"
@@ -246,8 +238,6 @@ cat << EOF > "$PKG_COMPONENTS/Distribution.xml"
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
     <title>OWMB</title>
-    <background file="background.jpg" alignment="center" scaling="proportional"/>
-    <background-darkAqua file="background.jpg" alignment="center" scaling="proportional"/>
     <options customize="never" require-scripts="false" hostArchitectures="x86_64,arm64"/>
     <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
     <choices-outline>
@@ -268,14 +258,12 @@ if [ -n "$INSTALLER_SIGN_ID" ]; then
     echo "==> Auto-detected Developer ID Installer certificate: $INSTALLER_SIGN_ID"
     productbuild --distribution "$PKG_COMPONENTS/Distribution.xml" \
         --package-path "$PKG_COMPONENTS" \
-        --resources "$PKG_RESOURCES" \
         --sign "$INSTALLER_SIGN_ID" \
         "$DIST_NAME-Installer.pkg"
 else
     echo "==> Building PKG Product Archive (unsigned)..."
     productbuild --distribution "$PKG_COMPONENTS/Distribution.xml" \
         --package-path "$PKG_COMPONENTS" \
-        --resources "$PKG_RESOURCES" \
         "$DIST_NAME-Installer.pkg"
 fi
 
