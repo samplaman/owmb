@@ -95,6 +95,36 @@ public:
         // or Cmd/Ctrl+click.
     }
 
+    bool isInterestedInDragSource(const juce::DragAndDropTarget::SourceDetails& dragSourceDetails) override
+    {
+        const auto desc = dragSourceDetails.description.toString();
+        return desc.startsWith("OWMB_MOVE:");
+    }
+
+    void itemDropped(const juce::DragAndDropTarget::SourceDetails& dragSourceDetails, int /*insertIndex*/) override
+    {
+        const auto desc = dragSourceDetails.description.toString();
+        if (!desc.startsWith("OWMB_MOVE:"))
+            return;
+
+        juce::StringArray paths;
+        paths.addLines(desc.substring(10));
+        paths.removeEmptyStrings();
+        if (!paths.isEmpty())
+            owner.moveFilesToFolder(paths, folder);
+    }
+
+    bool isInterestedInFileDrag(const juce::StringArray& files) override
+    {
+        return !files.isEmpty();
+    }
+
+    void filesDropped(const juce::StringArray& files, int /*insertIndex*/) override
+    {
+        if (!files.isEmpty())
+            owner.moveFilesToFolder(files, folder);
+    }
+
     void paintItem(juce::Graphics& g, int width, int height) override
     {
         const bool selected = owner.isFolderSelected(folder);
@@ -169,6 +199,13 @@ FileBrowserPanelComponent::FileBrowserPanelComponent(TagDatabaseManager& db, Aud
     headerLabel.setColour(juce::Label::textColourId, OpenWavLookAndFeel::accentCyan);
     addAndMakeVisible(headerLabel);
 
+    newFolderButton.setComponentID("iconOnlyBtn");
+    newFolderButton.setTooltip("Create a new folder inside the selected folder");
+    newFolderButton.onClick = [this] {
+        promptCreateNewFolder(selectedDir.isDirectory() ? selectedDir : currentRootDir);
+    };
+    addAndMakeVisible(newFolderButton);
+
     placesButton.setComponentID("iconOnlyBtn");
     placesButton.setTooltip("Choose root folder or jump to a place");
     placesButton.onClick = [this] { showPlacesMenu(); };
@@ -242,7 +279,7 @@ void FileBrowserPanelComponent::paint(juce::Graphics& g)
     g.setColour(OpenWavLookAndFeel::borderColour);
     g.drawRect(getLocalBounds().removeFromRight(1));
 
-    OpenWavLookAndFeel::drawButtonGroup(g, { &placesButton, &refreshButton });
+    OpenWavLookAndFeel::drawButtonGroup(g, { &newFolderButton, &placesButton, &refreshButton });
 
     // Subtle header divider
     const int headerRuleY = treeView.getY() - 2;
@@ -265,6 +302,8 @@ void FileBrowserPanelComponent::resized()
     refreshButton.setBounds(headerRow.removeFromRight(24));
     headerRow.removeFromRight(3);
     placesButton.setBounds(headerRow.removeFromRight(52));
+    headerRow.removeFromRight(3);
+    newFolderButton.setBounds(headerRow.removeFromRight(24));
     headerRow.removeFromRight(6);
     headerLabel.setBounds(headerRow);
 
@@ -574,6 +613,106 @@ void FileBrowserPanelComponent::showPlacesMenu()
         });
 }
 
+void FileBrowserPanelComponent::promptCreateNewFolder(const juce::File& parentDir)
+{
+    if (!parentDir.isDirectory())
+        return;
+
+    auto* aw = new juce::AlertWindow("New Folder",
+                                     "Create a new subfolder inside \"" + parentDir.getFileName() + "\":",
+                                     juce::MessageBoxIconType::NoIcon);
+    aw->addTextEditor("folderName", "New Folder", "Folder name:");
+    aw->addButton("Create", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<FileBrowserPanelComponent> safeThis(this);
+    aw->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safeThis, aw, parentDir](int result) {
+            if (safeThis == nullptr || result != 1)
+                return;
+
+            const auto rawName = aw->getTextEditorContents("folderName").trim();
+            if (rawName.isEmpty())
+                return;
+
+            const auto safeName = juce::File::createLegalFileName(rawName);
+            const juce::File newDir = parentDir.getChildFile(safeName);
+            if (newDir.exists())
+            {
+                ToastOverlay::show("Folder already exists: " + safeName, true);
+                return;
+            }
+
+            if (newDir.createDirectory().wasOk())
+            {
+                ToastOverlay::show("Created folder: " + safeName);
+                safeThis->refresh();
+                safeThis->selectFolder(newDir);
+            }
+            else
+            {
+                ToastOverlay::show("Failed to create folder: " + safeName, true);
+            }
+        }), true);
+}
+
+void FileBrowserPanelComponent::moveFilesToFolder(const juce::StringArray& filePaths, const juce::File& targetDir)
+{
+    if (!targetDir.isDirectory() || filePaths.isEmpty())
+        return;
+
+    int movedCount = 0;
+    int skippedCount = 0;
+    for (const auto& path : filePaths)
+    {
+        juce::File src(path);
+        if (!src.existsAsFile())
+        {
+            ++skippedCount;
+            continue;
+        }
+        if (src.getParentDirectory() == targetDir)
+        {
+            ++skippedCount;
+            continue;
+        }
+
+        // Avoid overwriting existing files with the same name.
+        juce::File dest = targetDir.getChildFile(src.getFileName());
+        if (dest.exists())
+        {
+            const auto base = src.getFileNameWithoutExtension();
+            const auto ext = src.getFileExtension();
+            int counter = 1;
+            while (dest.exists())
+            {
+                dest = targetDir.getChildFile(base + "_" + juce::String(counter) + ext);
+                ++counter;
+            }
+        }
+
+        if (src.moveFileTo(dest))
+            ++movedCount;
+        else
+            ++skippedCount;
+    }
+
+    if (movedCount > 0)
+    {
+        const juce::String folderName = targetDir.getFileName().isNotEmpty()
+            ? targetDir.getFileName()
+            : targetDir.getFullPathName();
+        ToastOverlay::show("Moved " + juce::String(movedCount)
+                           + (movedCount == 1 ? " sample to " : " samples to ") + folderName);
+        loadMediaForSelectedFolders();
+        treeView.repaint();
+    }
+    else if (skippedCount > 0)
+    {
+        ToastOverlay::show("No samples moved (already in target folder)");
+    }
+}
+
 void FileBrowserPanelComponent::showFolderContextMenu(const juce::File& folder)
 {
     const bool alreadyInMulti = isFolderSelected(folder) && multiSelectedPaths.size() > 1;
@@ -584,6 +723,7 @@ void FileBrowserPanelComponent::showFolderContextMenu(const juce::File& folder)
     if (multiSelectedPaths.size() > 1)
         menu.addItem(11, "Clear Multi-Selection (" + juce::String(multiSelectedPaths.size()) + " folders)");
     menu.addSeparator();
+    menu.addItem(12, "New Folder...");
     menu.addItem(1, "Set as Root Folder");
     menu.addItem(2, "Add Folder to Library Scanner");
     menu.addSeparator();
@@ -598,6 +738,10 @@ void FileBrowserPanelComponent::showFolderContextMenu(const juce::File& folder)
         else if (result == 11)
         {
             clearMultiSelection();
+        }
+        else if (result == 12)
+        {
+            promptCreateNewFolder(folder);
         }
         else if (result == 1)
         {

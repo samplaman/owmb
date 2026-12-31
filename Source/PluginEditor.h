@@ -46,6 +46,7 @@ class OpenWavAudioProcessorEditor : public juce::AudioProcessorEditor,
                                      public SampleTableListener,
                                      public SampleCloudListener,
                                      public juce::FileDragAndDropTarget,
+                                     public juce::DragAndDropContainer,
                                      private juce::Timer
 {
 public:

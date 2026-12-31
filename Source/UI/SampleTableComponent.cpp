@@ -30,8 +30,22 @@ SampleTableComponent::SampleTableComponent(TagDatabaseManager& db, AudioEngine& 
 
     table.setModel(this);
     table.setRowHeight(32);
-    table.setMultipleSelectionEnabled(false);
+    table.setMultipleSelectionEnabled(true);
     table.setWantsKeyboardFocus(true);
+    table.onKeyPressed = [this](const juce::KeyPress& key) {
+        if (key == juce::KeyPress('a', juce::ModifierKeys::commandModifier, 0) ||
+            key == juce::KeyPress('a', juce::ModifierKeys::ctrlModifier, 0))
+        {
+            const int total = getNumRows();
+            if (total > 0)
+            {
+                table.selectRangeOfRows(0, total - 1);
+                table.repaint();
+                return true;
+            }
+        }
+        return false;
+    };
     setOpaque(true);
     table.setOpaque(true);
     table.setOutlineThickness(0);
@@ -1065,37 +1079,22 @@ void SampleTableComponent::cellDoubleClicked(int rowNumber, int /*columnId*/, co
 
 juce::var SampleTableComponent::getDragSourceDescription(const juce::SparseSet<int>& selectedRows)
 {
-#if JUCE_WINDOWS
-    bool isLeftCtrl = (GetKeyState(VK_LCONTROL) & 0x8000) != 0;
-#else
-    bool isLeftCtrl = juce::ModifierKeys::getCurrentModifiersRealtime().isCtrlDown();
-#endif
-
-    if (!isLeftCtrl)
+    if (selectedRows.size() <= 0)
         return {};
 
-    if (selectedRows.size() > 0)
+    juce::StringArray files;
+    for (int i = 0; i < selectedRows.size(); ++i)
     {
-        int r = selectedRows[0];
+        const int r = selectedRows[i];
         if (r >= 0 && r < static_cast<int>(allFilteredItems.size()))
-        {
-            if (juce::Desktop::getInstance().getMainMouseSource().isDragging())
-            {
-                juce::StringArray files;
-                files.add(allFilteredItems[static_cast<size_t>(r)].filePath);
-
-                juce::MessageManager::callAsync([files] {
-                    juce::DragAndDropContainer::performExternalDragDropOfFiles(files, false);
-                });
-            }
-#if JUCE_LINUX
-            return {};
-#else
-            return allFilteredItems[static_cast<size_t>(r)].filePath;
-#endif
-        }
+            files.addIfNotAlreadyThere(allFilteredItems[static_cast<size_t>(r)].filePath);
     }
-    return {};
+
+    if (files.isEmpty())
+        return {};
+
+    // Internal drag-and-drop payload (for moving/organizing into the left folder tree).
+    return juce::String("OWMB_MOVE:") + files.joinIntoString("\n");
 }
 
 void SampleTableComponent::showContextMenuForRow(int rowNumber)

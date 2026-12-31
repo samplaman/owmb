@@ -86,7 +86,8 @@ bool directoryHasLoadableContent(const juce::File& dir)
 // =============================================================================
 //  LibraryCardComponent
 // =============================================================================
-class CommunityLibrariesComponent::LibraryCardComponent : public juce::Component
+class CommunityLibrariesComponent::LibraryCardComponent : public juce::Component,
+                                                          private juce::Timer
 {
 public:
     LibraryCardComponent(CommunityLibrariesComponent& ownerComp, const juce::String& librarySlug)
@@ -131,9 +132,18 @@ public:
 
         const bool busy = item.isDownloading || item.isExtracting;
         primaryBtn.setVisible(!busy);
-        rackBtn.setVisible(!busy);
         rackBtn.setVisible(false);
         cancelBtn.setVisible(item.isDownloading);
+
+        if (busy || item.isPreviewLoading)
+        {
+            if (!isTimerRunning())
+                startTimerHz(30);
+        }
+        else if (isTimerRunning())
+        {
+            stopTimer();
+        }
 
         if (!busy)
         {
@@ -403,21 +413,87 @@ public:
                                                      static_cast<int>(infoRow.getHeight())),
                          juce::Justification::centredRight, 1);
 
-        // Progress bar overlay when downloading or extracting
+        // Progress bar & animated loading overlay when downloading or extracting
         if (snapshot.isDownloading || snapshot.isExtracting)
         {
+            // Cover overlay with crisp rotating arc spinner + status readout
+            const auto coverOverlay = bounds.withHeight(115.0f).reduced(1.0f, 1.0f);
+            g.setColour(OpenWavLookAndFeel::bgDark.withAlpha(0.62f));
+            g.fillRoundedRectangle(coverOverlay, 6.0f);
+
+            const float cx = coverOverlay.getCentreX();
+            const float cy = coverOverlay.getCentreY() - 6.0f;
+            const float spinnerR = 16.0f;
+
+            // Track ring
+            g.setColour(OpenWavLookAndFeel::borderColour.withAlpha(0.55f));
+            g.drawEllipse(cx - spinnerR, cy - spinnerR, spinnerR * 2.0f, spinnerR * 2.0f, 2.5f);
+
+            // Rotating arc
+            juce::Path arc;
+            const float startAngle = animPhase;
+            const float sweepAngle = snapshot.isExtracting
+                ? 2.2f
+                : (snapshot.totalBytes > 0
+                    ? std::max(0.55f, static_cast<float>(juce::jlimit(0.05, 0.95, snapshot.progress)) * juce::MathConstants<float>::twoPi)
+                    : 1.85f);
+            arc.addCentredArc(cx, cy, spinnerR, spinnerR, 0.0f, startAngle, startAngle + sweepAngle, true);
+            g.setColour(OpenWavLookAndFeel::accentCyan);
+            g.strokePath(arc, juce::PathStrokeType(2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+            juce::String centerTxt;
+            if (snapshot.isExtracting)
+                centerTxt = "LOADING...";
+            else if (snapshot.totalBytes > 0)
+                centerTxt = juce::String(juce::roundToInt(snapshot.progress * 100.0)) + "%";
+            else
+                centerTxt = "DOWNLOADING";
+
+            g.setFont(OpenWavLookAndFeel::getSectionHeaderFont(9.5f));
+            g.setColour(OpenWavLookAndFeel::textPrimary);
+            g.drawText(centerTxt,
+                       juce::Rectangle<float>(coverOverlay.getX(), cy + spinnerR + 5.0f, coverOverlay.getWidth(), 16.0f).toNearestInt(),
+                       juce::Justification::centred, false);
+
+            // Footer progress bar
             auto barArea = footerArea.withTrimmedRight(snapshot.isDownloading ? 32.0f : 0.0f).reduced(0.0f, 2.0f);
             g.setColour(OpenWavLookAndFeel::bgDark);
             g.fillRoundedRectangle(barArea, 5.0f);
 
-            const float pct = snapshot.isExtracting ? 1.0f : juce::jlimit(0.0f, 1.0f, static_cast<float>(snapshot.progress));
-            if (pct > 0.005f)
+            const bool indeterminate = snapshot.isExtracting || (snapshot.totalBytes <= 0 && snapshot.progress <= 0.005);
+            if (indeterminate)
             {
-                auto fill = barArea.withWidth(barArea.getWidth() * pct);
-                juce::ColourGradient grad(OpenWavLookAndFeel::accentCyan, fill.getTopLeft(),
-                                          OpenWavLookAndFeel::accentBlue, fill.getBottomRight(), false);
+                // Animated sliding pill for connecting / unknown size / extracting
+                juce::Graphics::ScopedSaveState ss(g);
+                juce::Path clip;
+                clip.addRoundedRectangle(barArea, 5.0f);
+                g.reduceClipRegion(clip);
+
+                const float segW = std::max(38.0f, barArea.getWidth() * 0.34f);
+                const float t = 0.5f + 0.5f * std::sin(animPhase * 0.85f);
+                const float segX = barArea.getX() - segW * 0.25f + t * (barArea.getWidth() - segW * 0.5f);
+                auto seg = juce::Rectangle<float>(segX, barArea.getY(), segW, barArea.getHeight());
+                juce::ColourGradient grad(OpenWavLookAndFeel::accentBlue.withAlpha(0.15f), seg.getTopLeft(),
+                                          OpenWavLookAndFeel::accentCyan, seg.getCentre(), false);
                 g.setGradientFill(grad);
-                g.fillRoundedRectangle(fill, 5.0f);
+                g.fillRoundedRectangle(seg, 4.0f);
+            }
+            else
+            {
+                const float pct = juce::jlimit(0.0f, 1.0f, static_cast<float>(snapshot.progress));
+                if (pct > 0.005f)
+                {
+                    auto fill = barArea.withWidth(barArea.getWidth() * pct);
+                    juce::ColourGradient grad(OpenWavLookAndFeel::accentCyan, fill.getTopLeft(),
+                                              OpenWavLookAndFeel::accentBlue, fill.getBottomRight(), false);
+                    g.setGradientFill(grad);
+                    g.fillRoundedRectangle(fill, 5.0f);
+
+                    // Subtle moving highlight sheen
+                    const float sheenX = fill.getX() + std::fmod(animPhase * 28.0f, std::max(1.0f, fill.getWidth() + 30.0f)) - 15.0f;
+                    g.setColour(juce::Colours::white.withAlpha(0.18f));
+                    g.fillRect(sheenX, fill.getY(), 14.0f, fill.getHeight());
+                }
             }
 
             g.setColour(OpenWavLookAndFeel::accentCyan.withAlpha(0.75f));
@@ -476,11 +552,20 @@ public:
     }
 
 private:
+    void timerCallback() override
+    {
+        animPhase += 0.14f;
+        if (animPhase > juce::MathConstants<float>::twoPi * 100.0f)
+            animPhase = 0.0f;
+        repaint();
+    }
+
     CommunityLibrariesComponent& owner;
     juce::String slug;
     CommunityLibraryItem snapshot;
     bool selected { false };
     bool hovered { false };
+    float animPhase { 0.0f };
 
     juce::TextButton primaryBtn { "Download & Rack" };
     juce::TextButton rackBtn { "Sampler" };

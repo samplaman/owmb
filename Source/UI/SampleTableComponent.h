@@ -32,6 +32,14 @@ public:
     ~SmoothTableListBox() override { stopTimer(); }
 
     std::function<void()> onScrolled;
+    std::function<bool(const juce::KeyPress&)> onKeyPressed;
+
+    bool keyPressed(const juce::KeyPress& key) override
+    {
+        if (onKeyPressed && onKeyPressed(key))
+            return true;
+        return juce::TableListBox::keyPressed(key);
+    }
 
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
     {

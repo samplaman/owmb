@@ -59,6 +59,8 @@ private:
     bool isFolderSelected(const juce::File& dir) const;
     void loadMediaForSelectedFolders();
     void loadMediaForFolder(const juce::File& dir);
+    void promptCreateNewFolder(const juce::File& parentDir);
+    void moveFilesToFolder(const juce::StringArray& filePaths, const juce::File& targetDir);
     void showPlacesMenu();
     void showFolderContextMenu(const juce::File& folder);
     void updateColours();
@@ -67,6 +69,7 @@ private:
     AudioEngine& audioEngine;
 
     juce::Label headerLabel { {}, "FOLDERS" };
+    juce::TextButton newFolderButton { "+" };
     juce::TextButton placesButton { "Places" };
     juce::TextButton refreshButton { "↻" };
 
