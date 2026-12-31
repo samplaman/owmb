@@ -1828,6 +1828,41 @@ void OpenWavAudioProcessorEditor::editSampleRequested(
   headerBar.setViewMode(ViewMode::Edit);
 }
 
+bool OpenWavAudioProcessorEditor::shouldDropFilesWhenDraggedExternally(
+    const juce::DragAndDropTarget::SourceDetails &sourceDetails,
+    juce::StringArray &files,
+    bool &canMoveFiles) {
+  const auto desc = sourceDetails.description.toString();
+  if (desc.startsWith("OWMB_MOVE:")) {
+    juce::StringArray paths;
+    paths.addLines(desc.substring(10));
+    paths.removeEmptyStrings();
+
+    // Only allow dropping a SINGLE sample outside OWMB (DAW / Desktop).
+    if (paths.size() != 1)
+      return false;
+
+    juce::File f(paths[0]);
+    if (!f.existsAsFile())
+      return false;
+
+    files.add(f.getFullPathName());
+    canMoveFiles = false;
+    return true;
+  }
+
+  // Fallback for plain single file path drag descriptions.
+  if (desc.isNotEmpty()) {
+    juce::File f(desc);
+    if (f.existsAsFile()) {
+      files.add(f.getFullPathName());
+      canMoveFiles = false;
+      return true;
+    }
+  }
+  return false;
+}
+
 bool OpenWavAudioProcessorEditor::isInterestedInFileDrag(
     const juce::StringArray &files) {
   for (const auto &f : files) {

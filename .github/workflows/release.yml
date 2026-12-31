@@ -210,18 +210,16 @@ jobs:
           # Package Zip file
           Compress-Archive -Path "dist\OWMB-Windows-11-x64\*" -DestinationPath "OWMB-Windows-11-x64.zip" -Force
 
-      - name: Package macOS Release (.pkg and .dmg Installers)
+      - name: Package macOS Release (.dmg Installer)
         if: runner.os == 'macOS'
         run: |
           DIST_DIR="dist/OWMB-${{ matrix.os_name }}"
-          PKG_STAGING="build/pkg_root_${{ matrix.os_name }}"
-          PKG_NAME="OWMB-${{ matrix.os_name }}-Installer.pkg"
           DMG_INSTALLER_NAME="OWMB-${{ matrix.os_name }}-Installer.dmg"
           DMG_NAME="OWMB-${{ matrix.os_name }}.dmg"
 
           # Clean up previous artifacts and staging
-          rm -rf "$DIST_DIR" "$PKG_STAGING"
-          rm -f OWMB-${{ matrix.os_name }}*.dmg OWMB-${{ matrix.os_name }}*.pkg
+          rm -rf "$DIST_DIR"
+          rm -f OWMB-${{ matrix.os_name }}*.dmg
           mkdir -p "$DIST_DIR"
 
           # Copy bundles from build artifacts (support both multi-config and single-config paths)
@@ -238,88 +236,8 @@ jobs:
           copy_mac_bundle "VST3" "OWMB.vst3"
           copy_mac_bundle "AU" "OWMB.component"
           copy_mac_bundle "Standalone" "OWMB.app"
-          
-          # 1. Create Native macOS PKG Product Installer
-          PKG_SCRIPTS="build/pkg_scripts_${{ matrix.os_name }}"
-          PKG_COMPONENTS="build/pkg_components_${{ matrix.os_name }}"
-          rm -rf "$PKG_SCRIPTS" "$PKG_COMPONENTS"
-          mkdir -p "$PKG_STAGING/Applications" \
-                   "$PKG_STAGING/Library/Audio/Plug-Ins/VST3" \
-                   "$PKG_STAGING/Library/Audio/Plug-Ins/Components" \
-                   "$PKG_SCRIPTS" \
-                   "$PKG_COMPONENTS"
 
-          [ -d "$DIST_DIR/OWMB.app" ] && cp -R "$DIST_DIR/OWMB.app" "$PKG_STAGING/Applications/"
-          [ -d "$DIST_DIR/OWMB.vst3" ] && cp -R "$DIST_DIR/OWMB.vst3" "$PKG_STAGING/Library/Audio/Plug-Ins/VST3/"
-          [ -d "$DIST_DIR/OWMB.component" ] && cp -R "$DIST_DIR/OWMB.component" "$PKG_STAGING/Library/Audio/Plug-Ins/Components/"
-
-          # Postinstall script to clear Gatekeeper quarantine and ensure correct file permissions
-          cat << 'EOF' > "$PKG_SCRIPTS/postinstall"
-          #!/bin/bash
-          xattr -r -d com.apple.quarantine "/Applications/OWMB.app" 2>/dev/null || true
-          xattr -r -d com.apple.quarantine "/Library/Audio/Plug-Ins/VST3/OWMB.vst3" 2>/dev/null || true
-          xattr -r -d com.apple.quarantine "/Library/Audio/Plug-Ins/Components/OWMB.component" 2>/dev/null || true
-          chmod -R 755 "/Applications/OWMB.app" 2>/dev/null || true
-          chmod -R 755 "/Library/Audio/Plug-Ins/VST3/OWMB.vst3" 2>/dev/null || true
-          chmod -R 755 "/Library/Audio/Plug-Ins/Components/OWMB.component" 2>/dev/null || true
-          exit 0
-          EOF
-          chmod +x "$PKG_SCRIPTS/postinstall"
-
-          VERSION_TAG="${{ github.event.inputs.tag_name }}"
-          if [ -z "$VERSION_TAG" ]; then
-            if [[ "${{ github.ref }}" == refs/tags/* ]]; then
-              VERSION_TAG="${{ github.ref_name }}"
-              VERSION_TAG="${VERSION_TAG#v}"
-            else
-              VERSION_TAG="1.0.0"
-            fi
-          fi
-
-          # Build component package with root:wheel ownership and postinstall script
-          pkgbuild --root "$PKG_STAGING" \
-            --scripts "$PKG_SCRIPTS" \
-            --ownership recommended \
-            --identifier "com.samplaman.owmb.pkg" \
-            --version "$VERSION_TAG" \
-            --install-location "/" \
-            "$PKG_COMPONENTS/OWMB-Component.pkg"
-
-          # Create distribution file for product archive specifying LocalSystem domain
-          cat << EOF > "$PKG_COMPONENTS/Distribution.xml"
-          <?xml version="1.0" encoding="utf-8"?>
-          <installer-gui-script minSpecVersion="2">
-              <title>OWMB</title>
-              <options customize="never" require-scripts="false" hostArchitectures="x86_64,arm64"/>
-              <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
-              <choices-outline>
-                  <line choice="default">
-                      <line choice="com.samplaman.owmb.pkg"/>
-                  </line>
-              </choices-outline>
-              <choice id="default"/>
-              <choice id="com.samplaman.owmb.pkg" visible="false">
-                  <pkg-ref id="com.samplaman.owmb.pkg"/>
-              </choice>
-              <pkg-ref id="com.samplaman.owmb.pkg" version="$VERSION_TAG" onConclusion="none">OWMB-Component.pkg</pkg-ref>
-          </installer-gui-script>
-          EOF
-
-          INSTALLER_CERT=$(security find-identity -v 2>/dev/null | grep "Developer ID Installer:" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)
-          if [ -n "$INSTALLER_CERT" ]; then
-            echo "Signing PKG Product Archive with Developer ID Installer certificate: $INSTALLER_CERT"
-            productbuild --distribution "$PKG_COMPONENTS/Distribution.xml" \
-              --package-path "$PKG_COMPONENTS" \
-              --sign "$INSTALLER_CERT" \
-              "$PKG_NAME"
-          else
-            echo "Building PKG Product Archive (unsigned - no Developer ID Installer certificate found)..."
-            productbuild --distribution "$PKG_COMPONENTS/Distribution.xml" \
-              --package-path "$PKG_COMPONENTS" \
-              "$PKG_NAME"
-          fi
-
-          # 2. Create DMG Disk Image Installer with shortcuts (containing signed App and Plugins)
+          # Create DMG Disk Image Installer with shortcuts (containing signed App and Plugins)
           detach_existing_volumes() {
             local name="$1"
             hdiutil info 2>/dev/null | grep -E "/Volumes/${name}|/Volumes/OWMB" | awk '{print $1}' | while read -r dev; do
@@ -338,17 +256,72 @@ jobs:
             local volname="$1"
             local src="$2"
             local out="$3"
+            local temp_rw="build/${out%.dmg}-rw.dmg"
 
             detach_existing_volumes "$volname"
-            rm -f "$out"
+            rm -f "$out" "$temp_rw"
             sync
 
             local max_attempts=4
             for ((try_idx=1; try_idx<=max_attempts; try_idx++)); do
               echo "==> Creating DMG Disk Image ($out, attempt $try_idx/$max_attempts)..."
-              if hdiutil create -volname "$volname" -srcfolder "$src" -ov -format UDZO "$out"; then
-                echo "==> DMG successfully created: $out"
-                return 0
+              if hdiutil create -volname "$volname" -srcfolder "$src" -fs HFS+ -ov -format UDRW "$temp_rw"; then
+                local mount_dir=""
+                mount_dir=$(hdiutil attach -readwrite -noverify -noautoopen "$temp_rw" | awk '/\/Volumes\// {sub(/^.*\t/, ""); print}' | head -n 1 | sed 's/[[:space:]]*$//' || true)
+                if [ -n "$mount_dir" ] && [ -f "$mount_dir/.background/background.jpg" ]; then
+                  echo "==> Applying DMG background image at $mount_dir..."
+                  local bg_posix="$mount_dir/.background/background.jpg"
+                  local vol_disk_name
+                  vol_disk_name=$(basename "$mount_dir")
+                  chmod 644 "$bg_posix" 2>/dev/null || true
+                  osascript \
+                    -e "tell application \"Finder\"" \
+                    -e "tell disk \"$vol_disk_name\"" \
+                    -e "open" \
+                    -e "set current view of container window to icon view" \
+                    -e "set toolbar visible of container window to false" \
+                    -e "set statusbar visible of container window to false" \
+                    -e "set the bounds of container window to {200, 140, 960, 568}" \
+                    -e "set viewOptions to the icon view options of container window" \
+                    -e "set arrangement of viewOptions to not arranged" \
+                    -e "set icon size of viewOptions to 96" \
+                    -e "set text size of viewOptions to 12" \
+                    -e "set background picture of viewOptions to (POSIX file \"$bg_posix\" as alias)" \
+                    -e "try" \
+                    -e "set position of item \"OWMB.app\" of container window to {160, 112}" \
+                    -e "end try" \
+                    -e "try" \
+                    -e "set position of item \"Applications (Shortcut)\" of container window to {160, 308}" \
+                    -e "end try" \
+                    -e "try" \
+                    -e "set position of item \"OWMB.vst3\" of container window to {380, 112}" \
+                    -e "end try" \
+                    -e "try" \
+                    -e "set position of item \"VST3 Plugins (Shortcut)\" of container window to {380, 308}" \
+                    -e "end try" \
+                    -e "try" \
+                    -e "set position of item \"OWMB.component\" of container window to {600, 112}" \
+                    -e "end try" \
+                    -e "try" \
+                    -e "set position of item \"AU Plugins (Shortcut)\" of container window to {600, 308}" \
+                    -e "end try" \
+                    -e "close" \
+                    -e "open" \
+                    -e "update without registering applications" \
+                    -e "delay 2" \
+                    -e "end tell" \
+                    -e "end tell" || echo "Warning: Finder layout step failed."
+                  sync
+                  sleep 1
+                  hdiutil detach "$mount_dir" -quiet 2>/dev/null || hdiutil detach "$mount_dir" -force 2>/dev/null || true
+                fi
+
+                if hdiutil convert "$temp_rw" -format UDZO -imagekey zlib-level=9 -ov -o "$out"; then
+                  rm -f "$temp_rw"
+                  echo "==> DMG successfully created: $out"
+                  return 0
+                fi
+                rm -f "$temp_rw"
               fi
               echo "Warning: hdiutil create failed (attempt $try_idx/$max_attempts). Detaching lingering mounts, waiting, and retrying..."
               detach_existing_volumes "$volname"
@@ -364,6 +337,16 @@ jobs:
           ln -sfn "/Library/Audio/Plug-Ins/VST3" "$DIST_DIR/VST3 Plugins (Shortcut)"
           ln -sfn "/Library/Audio/Plug-Ins/Components" "$DIST_DIR/AU Plugins (Shortcut)"
 
+          if [ -f "Mac/dmg_background.jpg" ]; then
+            mkdir -p "$DIST_DIR/.background"
+            cp -f "Mac/dmg_background.jpg" "$DIST_DIR/.background/background.jpg"
+          fi
+          if [ -f "Mac/OWMB.icns" ]; then
+            cp -f "Mac/OWMB.icns" "$DIST_DIR/.VolumeIcon.icns"
+            SetFile -c icnC "$DIST_DIR/.VolumeIcon.icns" 2>/dev/null || true
+            SetFile -a C "$DIST_DIR" 2>/dev/null || true
+          fi
+
           create_dmg_with_retry "OWMB Installer" "$DIST_DIR" "$DMG_INSTALLER_NAME"
           cp -f "$DMG_INSTALLER_NAME" "$DMG_NAME"
 
@@ -374,7 +357,7 @@ jobs:
             codesign --force --sign "$MACOS_CERTIFICATE_NAME" --timestamp "$DMG_NAME"
           fi
 
-      - name: Notarize and Staple macOS Release (DMG, PKG, and App)
+      - name: Notarize and Staple macOS Release (DMG and App)
         if: runner.os == 'macOS'
         run: |
           if [ -z "$APPLE_ID" ] || [ -z "$APPLE_APP_SPECIFIC_PASSWORD" ] || [ -z "$APPLE_TEAM_ID" ]; then
@@ -413,18 +396,6 @@ jobs:
           staple_with_retry "OWMB-${{ matrix.os_name }}-Installer.dmg"
           cp "OWMB-${{ matrix.os_name }}-Installer.dmg" "OWMB-${{ matrix.os_name }}.dmg"
 
-          INSTALLER_CERT=$(security find-identity -v 2>/dev/null | grep "Developer ID Installer:" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)
-          if [ -n "$INSTALLER_CERT" ]; then
-            echo "==> 3. Submitting OWMB-${{ matrix.os_name }}-Installer.pkg to Apple Notary Service..."
-            xcrun notarytool submit "OWMB-${{ matrix.os_name }}-Installer.pkg" \
-              --apple-id "$APPLE_ID" \
-              --password "$APPLE_APP_SPECIFIC_PASSWORD" \
-              --team-id "$APPLE_TEAM_ID" \
-              --wait
-            echo "==> 4. Stapling notarization ticket to PKG Installer..."
-            staple_with_retry "OWMB-${{ matrix.os_name }}-Installer.pkg"
-          fi
-
           echo "==> macOS Notarization & Stapling Completed Successfully!"
 
       - name: Package Linux Distros Release (.tar.gz)
@@ -462,7 +433,6 @@ jobs:
         with:
           name: OWMB-${{ matrix.os_name }}
           path: |
-            OWMB-${{ matrix.os_name }}-Installer.pkg
             OWMB-${{ matrix.os_name }}-Installer.dmg
             OWMB-${{ matrix.os_name }}.dmg
 
@@ -506,7 +476,6 @@ jobs:
             OWMB-MicrosoftStore-Installer.exe
             OWMB.msix
             OWMB-Windows-11-x64.zip
-            OWMB-macOS-Universal-Installer.pkg
             OWMB-macOS-Universal-Installer.dmg
             OWMB-macOS-Universal.dmg
             OWMB-Linux-Distros-x64.tar.gz

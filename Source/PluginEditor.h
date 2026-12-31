@@ -91,6 +91,11 @@ public:
     bool isInterestedInFileDrag(const juce::StringArray& files) override;
     void filesDropped(const juce::StringArray& files, int x, int y) override;
 
+    // juce::DragAndDropContainer Callbacks
+    bool shouldDropFilesWhenDraggedExternally(const juce::DragAndDropTarget::SourceDetails& sourceDetails,
+                                              juce::StringArray& files,
+                                              bool& canMoveFiles) override;
+
     void visibilityChanged() override;
     void parentHierarchyChanged() override;
     void mouseDown(const juce::MouseEvent& e) override;
