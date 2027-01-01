@@ -3771,6 +3771,28 @@ std::vector<std::shared_ptr<RackEffectBase>> PerformanceRackDSP::getEffectsSnaps
     return activeChain;
 }
 
+bool PerformanceRackDSP::hasActiveMidiArpeggiator() const
+{
+    if (masterBypassed.load(std::memory_order_relaxed))
+        return false;
+
+    if (chainLock.tryEnter())
+    {
+        bool found = false;
+        for (const auto& fx : activeChain)
+        {
+            if (fx && fx->getType() == PerformanceEffectType::MidiArpeggiator && !fx->getBypassed())
+            {
+                found = true;
+                break;
+            }
+        }
+        chainLock.exit();
+        return found;
+    }
+    return false;
+}
+
 bool PerformanceRackDSP::getActiveADSREnvelope(float& attackSec, float& decaySec, float& sustainLevel, float& releaseSec) const
 {
     if (masterBypassed.load(std::memory_order_relaxed))

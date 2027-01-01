@@ -346,16 +346,34 @@ void AutoSamplerEngine::startAutoSample(
                             });
                         }
 
-                        // Flush short silence before note-on without calling reset() between RR takes,
-                        // so instruments with internal round-robin or free-running drift advance naturally.
+                        // Silence ALL channels/notes and wait until residual tails decay before starting each take
+                        // (without calling reset(), so instruments with internal round-robin counters still advance).
                         midiBuf.clear();
-                        if (rrIdx == 0)
-                            midiBuf.addEvent(juce::MidiMessage::allNotesOff(midiCh), 0);
-                        for (int flush = 0; flush < 4; ++flush)
+                        for (int ch = 1; ch <= 16; ++ch)
+                        {
+                            midiBuf.addEvent(juce::MidiMessage::allNotesOff(ch), 0);
+                            midiBuf.addEvent(juce::MidiMessage::allSoundOff(ch), 0);
+                        }
+                        const int maxFlushBlocks = std::max(4, static_cast<int>((sr * 1.5) / static_cast<double>(kBlockSize)));
+                        int quietFlushBlocks = 0;
+                        for (int flush = 0; flush < maxFlushBlocks; ++flush)
                         {
                             blockBuf.clear();
                             pluginInstance->processBlock(blockBuf, midiBuf);
                             midiBuf.clear();
+
+                            const float flushMag = std::max(blockBuf.getMagnitude(0, 0, kBlockSize),
+                                                            numOutCh > 1 ? blockBuf.getMagnitude(1, 0, kBlockSize) : 0.0f);
+                            if (flushMag < kTailSilenceThreshold)
+                            {
+                                ++quietFlushBlocks;
+                                if (flush >= 3 && quietFlushBlocks >= 4)
+                                    break;
+                            }
+                            else
+                            {
+                                quietFlushBlocks = 0;
+                            }
                         }
 
                         const int maxTotalSamples = sustainSamples + maxTailSamples;
@@ -380,6 +398,21 @@ void AutoSamplerEngine::startAutoSample(
                             }
                             if (!noteOffSent && writtenSamples >= sustainSamples)
                             {
+                                // Mute any other channels/notes before capturing Note-Off so nothing bleeds
+                                // into the release segment while preserving rootNote's natural release trigger.
+                                for (int ch = 1; ch <= 16; ++ch)
+                                {
+                                    if (ch != midiCh)
+                                    {
+                                        midiBuf.addEvent(juce::MidiMessage::allNotesOff(ch), 0);
+                                        midiBuf.addEvent(juce::MidiMessage::allSoundOff(ch), 0);
+                                    }
+                                }
+                                for (int otherNote = 0; otherNote < 128; ++otherNote)
+                                {
+                                    if (otherNote != rootNote)
+                                        midiBuf.addEvent(juce::MidiMessage::noteOff(midiCh, otherNote), 0);
+                                }
                                 midiBuf.addEvent(juce::MidiMessage::noteOff(midiCh, rootNote), 0);
                                 noteOffSent = true;
                             }
@@ -457,11 +490,24 @@ void AutoSamplerEngine::startAutoSample(
 
                         takes.push_back({ std::move(finalBuf), wavFile, std::move(zone), peak });
 
-                        // Capture dedicated Note-Off / Release sample from the post-noteOff segment
+                        // Capture dedicated Note-Off / Release sample from the isolated post-noteOff segment
                         if (config.captureReleaseTriggers && writtenSamples > sustainSamples + 32)
                         {
                             const int relStart = sustainSamples;
-                            const int relLen = writtenSamples - relStart;
+                            int relLen = writtenSamples - relStart;
+
+                            // Trim trailing silence from the release take (keeping a short safety tail)
+                            int lastLoud = relLen - 1;
+                            while (lastLoud > 64)
+                            {
+                                const float sL = std::abs(captureBuf.getSample(0, relStart + lastLoud));
+                                const float sR = std::abs(captureBuf.getSample(1, relStart + lastLoud));
+                                if (std::max(sL, sR) >= kTailSilenceThreshold)
+                                    break;
+                                --lastLoud;
+                            }
+                            relLen = std::min(relLen, lastLoud + 256);
+
                             juce::AudioBuffer<float> relBuf(2, relLen);
                             for (int ch = 0; ch < 2; ++ch)
                                 relBuf.copyFrom(ch, 0, captureBuf, ch, relStart, relLen);
@@ -469,9 +515,12 @@ void AutoSamplerEngine::startAutoSample(
                             const float relPeak = relBuf.getMagnitude(0, 0, relLen);
                             if (relPeak >= 0.0003f) // > ~-70 dBFS
                             {
-                                const int fadeSamples = std::min(64, relLen / 4);
-                                if (fadeSamples > 0)
-                                    relBuf.applyGainRamp(0, 0, fadeSamples, 0.0f, 1.0f);
+                                const int fadeInSamples = std::min(64, relLen / 4);
+                                const int fadeOutSamples = std::min(256, relLen / 4);
+                                if (fadeInSamples > 0)
+                                    relBuf.applyGainRamp(0, 0, fadeInSamples, 0.0f, 1.0f);
+                                if (fadeOutSamples > 0)
+                                    relBuf.applyGainRamp(0, relLen - fadeOutSamples, fadeOutSamples, 1.0f, 0.0f);
 
                                 globalMaxPeak = std::max(globalMaxPeak, relPeak);
                                 juce::String relFileName = cleanInstName + "_" + noteNameClean

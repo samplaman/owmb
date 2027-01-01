@@ -954,8 +954,14 @@ void OpenWavAudioProcessor::handleNoteOn(juce::MidiKeyboardState*, int midiChann
 
     if (kbMidi.isEmpty())
     {
-        // Keep Master Keyboard notes responsive even if a MIDI FX module (e.g. Arpeggiator)
-        // returned an empty buffer when called with numSamples == 0 from the UI thread.
+        if (audioEngine.getPerformanceRack().hasActiveMidiArpeggiator())
+        {
+            // Arpeggiator intentionally consumed the noteOn and will clock it on processBlock.
+            audioEngine.getKeyboardState().noteOn(effCh, midiNoteNumber, velocity);
+            return;
+        }
+
+        // Keep Master Keyboard notes responsive if no active Arpeggiator consumed the event.
         triggerNoteOnInternal(effCh, midiNoteNumber, velocity, false);
         return;
     }
@@ -1592,6 +1598,12 @@ void OpenWavAudioProcessor::handleNoteOff(juce::MidiKeyboardState*, int midiChan
 
     if (kbMidi.isEmpty())
     {
+        if (audioEngine.getPerformanceRack().hasActiveMidiArpeggiator())
+        {
+            audioEngine.getKeyboardState().noteOff(effCh, midiNoteNumber, 0.0f);
+            return;
+        }
+
         triggerNoteOffInternal(effCh, midiNoteNumber, velocity, false);
         return;
     }

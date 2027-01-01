@@ -1550,6 +1550,7 @@ public:
     std::vector<std::shared_ptr<RackEffectBase>> getEffectsSnapshot() const;
 
     bool getActiveADSREnvelope(float& attackSec, float& decaySec, float& sustainLevel, float& releaseSec) const;
+    bool hasActiveMidiArpeggiator() const;
 
     static std::shared_ptr<RackEffectBase> createEffect(PerformanceEffectType type);
 

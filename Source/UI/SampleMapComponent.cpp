@@ -4432,9 +4432,36 @@ bool SampleMapComponent::parseSampleMapFromDirectory(const juce::File& dir,
         }
     }
 
-    // 3. Fallback: Raw audio files -> auto-map by detected pitch notes, or chromatic if unpitched
+    // 3. Fallback: Raw audio files -> first check if any misnamed .wav is actually a SoundFont 2 (RIFF/sfbk)
     juce::Array<juce::File> rawAudio;
     dir.findChildFiles(rawAudio, juce::File::findFiles, true, "*.wav;*.flac;*.aif;*.aiff;*.mp3;*.ogg;*.m4a;*.caf");
+
+    for (const auto& f : rawAudio)
+    {
+        if (isJunkEntry(f) || !f.hasFileExtension("wav"))
+            continue;
+        unsigned char hdr[16] = {};
+        int n = 0;
+        {
+            juce::FileInputStream fin(f);
+            if (fin.openedOk())
+                n = fin.read(hdr, sizeof(hdr));
+        }
+        if (n >= 12
+            && hdr[0] == 'R' && hdr[1] == 'I' && hdr[2] == 'F' && hdr[3] == 'F'
+            && hdr[8] == 's' && hdr[9] == 'f' && hdr[10] == 'b' && hdr[11] == 'k')
+        {
+            juce::File sf2File = f.withFileExtension(".sf2");
+            if (!sf2File.existsAsFile())
+                f.moveFileTo(sf2File);
+            const juce::File targetSf2 = sf2File.existsAsFile() ? sf2File : f;
+            if (parseSampleMapFromFile(targetSf2, outState, outError))
+            {
+                outSummary = targetSf2.getFileName() + " (" + juce::String(outState.zones.size()) + " zones)";
+                return true;
+            }
+        }
+    }
 
     juce::Array<juce::File> audioFiles;
     for (const auto& f : rawAudio)

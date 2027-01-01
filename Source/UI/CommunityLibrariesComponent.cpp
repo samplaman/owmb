@@ -52,6 +52,13 @@ juce::Colour accentForCategory(const juce::String& category)
 
 juce::String detectAudioExtensionFromHeader(const unsigned char* hdr, size_t len)
 {
+    if (len >= 12 && hdr[0] == 'R' && hdr[1] == 'I' && hdr[2] == 'F' && hdr[3] == 'F')
+    {
+        if (hdr[8] == 's' && hdr[9] == 'f' && hdr[10] == 'b' && hdr[11] == 'k')
+            return ".sf2";
+        if (hdr[8] == 'W' && hdr[9] == 'A' && hdr[10] == 'V' && hdr[11] == 'E')
+            return ".wav";
+    }
     if (len >= 4)
     {
         if (hdr[0] == 'R' && hdr[1] == 'I' && hdr[2] == 'F' && hdr[3] == 'F') return ".wav";
@@ -62,6 +69,33 @@ juce::String detectAudioExtensionFromHeader(const unsigned char* hdr, size_t len
         if (hdr[0] == 0xFF && (hdr[1] & 0xE0) == 0xE0) return ".mp3";
     }
     return ".wav";
+}
+
+void repairMisnamedSoundFontFilesInDirectory(const juce::File& dir)
+{
+    if (!dir.isDirectory())
+        return;
+
+    juce::Array<juce::File> wavFiles;
+    dir.findChildFiles(wavFiles, juce::File::findFiles, true, "*.wav;*.download");
+    for (const auto& f : wavFiles)
+    {
+        unsigned char hdr[16] = {};
+        int n = 0;
+        {
+            juce::FileInputStream fin(f);
+            if (fin.openedOk())
+                n = fin.read(hdr, sizeof(hdr));
+        }
+        if (n >= 12
+            && hdr[0] == 'R' && hdr[1] == 'I' && hdr[2] == 'F' && hdr[3] == 'F'
+            && hdr[8] == 's' && hdr[9] == 'f' && hdr[10] == 'b' && hdr[11] == 'k')
+        {
+            const juce::File sf2File = f.withFileExtension(".sf2");
+            if (!sf2File.existsAsFile())
+                f.moveFileTo(sf2File);
+        }
+    }
 }
 
 bool directoryHasLoadableContent(const juce::File& dir)
@@ -2159,6 +2193,7 @@ void CommunityLibrariesComponent::downloadOrLoadLibrary(const juce::String& slug
     // Already downloaded locally -> load directly into the Sampler immediately!
     if (item->isInstalled && !forceRedownload)
     {
+        repairMisnamedSoundFontFilesInDirectory(targetDir);
         if (onLoadIntoSamplerRequested)
             onLoadIntoSamplerRequested(targetDir, *item, createNewRackSlot);
         return;
@@ -2243,8 +2278,42 @@ void CommunityLibrariesComponent::downloadOrLoadLibrary(const juce::String& slug
                 continue;
             }
 
-            const int64_t streamLen = stream->getTotalLength();
+            int64_t streamLen = stream->getTotalLength();
+            if (streamLen <= 0)
+            {
+                if (auto* web = dynamic_cast<juce::WebInputStream*>(stream.get()))
+                {
+                    const auto headers = web->getResponseHeaders();
+                    for (const auto& k : headers.getAllKeys())
+                    {
+                        if (k.equalsIgnoreCase("content-length"))
+                        {
+                            const int64_t parsed = headers[k].trim().getLargeIntValue();
+                            if (parsed > 0)
+                            {
+                                streamLen = parsed;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             const int64_t totalExpected = (streamLen > 0) ? streamLen : itemCopy.fileSize;
+
+            // Push resolved totalBytes immediately so the progress bar shows exact size right away
+            if (totalExpected > 0)
+            {
+                juce::MessageManager::callAsync([safeThis, slug = itemCopy.slug, totalExpected]() {
+                    if (safeThis == nullptr) return;
+                    if (auto* target = safeThis->findItemBySlug(slug))
+                    {
+                        target->totalBytes = totalExpected;
+                        safeThis->refreshCardForSlug(slug);
+                        if (safeThis->selectedSlug == slug)
+                            safeThis->refreshInspector();
+                    }
+                });
+            }
 
             tempFile.deleteFile();
             {
@@ -2279,7 +2348,7 @@ void CommunityLibrariesComponent::downloadOrLoadLibrary(const juce::String& slug
                     bytesReadTotal += bytesRead;
 
                     const uint32_t nowMs = juce::Time::getMillisecondCounter();
-                    if (nowMs - lastUiNotifyMs >= 80)
+                    if (lastUiNotifyMs == 0 || nowMs - lastUiNotifyMs >= 60)
                     {
                         lastUiNotifyMs = nowMs;
                         const double prog = (totalExpected > 0)
@@ -2291,7 +2360,10 @@ void CommunityLibrariesComponent::downloadOrLoadLibrary(const juce::String& slug
                             {
                                 target->progress = prog;
                                 target->bytesDownloaded = bytesReadTotal;
-                                target->totalBytes = totalExpected;
+                                if (totalExpected > 0)
+                                    target->totalBytes = totalExpected;
+                                else if (target->totalBytes < bytesReadTotal)
+                                    target->totalBytes = 0;
                                 safeThis->refreshCardForSlug(slug);
                                 if (safeThis->selectedSlug == slug)
                                     safeThis->refreshInspector();
@@ -2417,8 +2489,14 @@ void CommunityLibrariesComponent::downloadOrLoadLibrary(const juce::String& slug
         else
         {
             // Direct single instrument or audio file
+            const bool isSf2Magic = (magicRead >= 12
+                && magic[0] == 'R' && magic[1] == 'I' && magic[2] == 'F' && magic[3] == 'F'
+                && magic[8] == 's' && magic[9] == 'f' && magic[10] == 'b' && magic[11] == 'k');
+
             juce::String targetFileName = safeSlug;
-            if (tempFile.hasFileExtension("sfz;sf2;exs;adv;adg;xpm;multisample;dspreset;owmap;samplemap;xml;wav;flac;aif;aiff;mp3;ogg"))
+            if (isSf2Magic)
+                targetFileName += ".sf2";
+            else if (tempFile.hasFileExtension("sfz;sf2;exs;adv;adg;xpm;multisample;dspreset;owmap;samplemap;xml;wav;flac;aif;aiff;mp3;ogg"))
                 targetFileName += tempFile.getFileExtension();
             else
                 targetFileName += detectAudioExtensionFromHeader(magic, static_cast<size_t>(std::max(0, magicRead)));
