@@ -1,5 +1,6 @@
 #include "LibraryScanner.h"
 #include "../Audio/AudioEngine.h"
+#include "../Audio/KeyDetector.h"
 #include <future>
 #include <thread>
 #include <vector>
@@ -1028,6 +1029,31 @@ static void analyzeAudioData(juce::AudioFormatReader* reader, MediaItem& item, i
         item.tags.insert("#Bright");
     else if (highFreqRatio < 0.16 && (subShare + lowMidShare) >= 0.78)
         item.tags.insert("#Warm");
+
+    // 8. Offline Musical Key Detection via libKeyFinder (FFTW3)
+    //    Filename-extracted #Key_* tags always take precedence; skip purely percussive/noise one-shots.
+    bool hasKeyTag = false;
+    bool isPercussiveOrNoise = false;
+    for (const auto& t : item.tags)
+    {
+        if (t.startsWithIgnoreCase("#Key_"))
+            hasKeyTag = true;
+        if (t == "#Kick" || t == "#SubKick" || t == "#Snare" || t == "#Clap" || t == "#Snap"
+            || t == "#ClosedHat" || t == "#OpenHat" || t == "#HiHat"
+            || t == "#Crash" || t == "#Ride" || t == "#Cymbal"
+            || t == "#Rimshot" || t == "#Shaker" || t == "#Tambourine"
+            || t == "#FX" || t == "#Foley" || t == "#DrumLoop" || t == "#TopLoop")
+        {
+            isPercussiveOrNoise = true;
+        }
+    }
+
+    if (!hasKeyTag && !isPercussiveOrNoise && reader->sampleRate > 0.0 && buffer.getNumSamples() >= 4096)
+    {
+        const auto keyRes = KeyDetector::detectKey(buffer, reader->sampleRate, 45.0);
+        if (keyRes.valid && keyRes.keyTag.isNotEmpty())
+            item.tags.insert(keyRes.keyTag);
+    }
 }
 
 MediaItem LibraryScanner::processAudioFile(const juce::File& file, juce::AudioFormatManager& localFormatManager)

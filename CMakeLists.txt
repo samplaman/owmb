@@ -165,6 +165,90 @@ if (NOT sfizz_POPULATED)
     endif()
 endif()
 
+# libKeyFinder (GPL-3.0-or-later) + FFTW3 (GPL-2.0-or-later) for offline musical key detection.
+# Built statically and self-contained across macOS, Linux, and Windows (no system FFTW3 required).
+set(OWMB_FFTW3_DIR "${CMAKE_BINARY_DIR}/_deps/fftw-3.3.10")
+if (NOT EXISTS "${OWMB_FFTW3_DIR}/CMakeLists.txt")
+    FetchContent_Declare(
+        fftw3
+        URL https://www.fftw.org/fftw-3.3.10.tar.gz
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    FetchContent_GetProperties(fftw3)
+    if (NOT fftw3_POPULATED)
+        FetchContent_Populate(fftw3)
+    endif()
+    set(OWMB_FFTW3_DIR "${fftw3_SOURCE_DIR}")
+endif()
+
+if (EXISTS "${OWMB_FFTW3_DIR}/CMakeLists.txt")
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(DISABLE_FORTRAN ON CACHE BOOL "" FORCE)
+    set(ENABLE_FLOAT OFF CACHE BOOL "" FORCE)
+    set(ENABLE_LONG_DOUBLE OFF CACHE BOOL "" FORCE)
+    set(ENABLE_QUAD_PRECISION OFF CACHE BOOL "" FORCE)
+    set(ENABLE_OPENMP OFF CACHE BOOL "" FORCE)
+    set(ENABLE_THREADS OFF CACHE BOOL "" FORCE)
+    set(WITH_COMBINED_THREADS OFF CACHE BOOL "" FORCE)
+    set(_saved_cmake_policy_min "${CMAKE_POLICY_VERSION_MINIMUM}")
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+    add_subdirectory("${OWMB_FFTW3_DIR}" "${CMAKE_BINARY_DIR}/_deps/fftw3-build" EXCLUDE_FROM_ALL)
+    set(CMAKE_POLICY_VERSION_MINIMUM "${_saved_cmake_policy_min}")
+    if (TARGET fftw3)
+        if (MSVC)
+            target_compile_options(fftw3 PRIVATE /W0)
+        else()
+            target_compile_options(fftw3 PRIVATE -w)
+        endif()
+    endif()
+endif()
+
+set(OWMB_KEYFINDER_DIR "${CMAKE_BINARY_DIR}/_deps/libkeyfinder-src")
+if (NOT EXISTS "${OWMB_KEYFINDER_DIR}/src/keyfinder.cpp")
+    FetchContent_Declare(
+        libkeyfinder
+        GIT_REPOSITORY https://github.com/mixxxdj/libkeyfinder.git
+        GIT_TAG        v2.2.6
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_GetProperties(libkeyfinder)
+    if (NOT libkeyfinder_POPULATED)
+        FetchContent_Populate(libkeyfinder)
+    endif()
+    set(OWMB_KEYFINDER_DIR "${libkeyfinder_SOURCE_DIR}")
+endif()
+
+if (TARGET fftw3 AND EXISTS "${OWMB_KEYFINDER_DIR}/src/keyfinder.cpp")
+    add_library(keyfinder STATIC
+        "${OWMB_KEYFINDER_DIR}/src/audiodata.cpp"
+        "${OWMB_KEYFINDER_DIR}/src/chromagram.cpp"
+        "${OWMB_KEYFINDER_DIR}/src/chromatransform.cpp"
+        "${OWMB_KEYFINDER_DIR}/src/chromatransformfactory.cpp"
+        "${OWMB_KEYFINDER_DIR}/src/fftadapter.cpp"
+        "${OWMB_KEYFINDER_DIR}/src/keyclassifier.cpp"
+        "${OWMB_KEYFINDER_DIR}/src/keyfinder.cpp"
+        "${OWMB_KEYFINDER_DIR}/src/lowpassfilter.cpp"
+        "${OWMB_KEYFINDER_DIR}/src/lowpassfilterfactory.cpp"
+        "${OWMB_KEYFINDER_DIR}/src/spectrumanalyser.cpp"
+        "${OWMB_KEYFINDER_DIR}/src/temporalwindowfactory.cpp"
+        "${OWMB_KEYFINDER_DIR}/src/toneprofiles.cpp"
+        "${OWMB_KEYFINDER_DIR}/src/windowfunctions.cpp"
+        "${OWMB_KEYFINDER_DIR}/src/workspace.cpp"
+        "${OWMB_KEYFINDER_DIR}/src/constants.cpp"
+    )
+    target_include_directories(keyfinder PUBLIC
+        "${OWMB_KEYFINDER_DIR}/src"
+        "${OWMB_FFTW3_DIR}/api"
+    )
+    target_link_libraries(keyfinder PUBLIC fftw3)
+    if (MSVC)
+        target_compile_options(keyfinder PRIVATE /W0 /utf-8)
+    else()
+        target_compile_options(keyfinder PRIVATE -w)
+    endif()
+endif()
+
 option(OWMB_COPY_PLUGIN_AFTER_BUILD "Copy plugin to system folder after build" ON)
 
 # Declare Audio Plugin & Standalone application target
@@ -247,6 +331,8 @@ target_sources(OpenWav PRIVATE
     Source/Audio/WaveScriptDSP.h
     Source/Audio/WaveScriptDSP.cpp
     Source/Audio/WaveScriptPresets.cpp
+    Source/Audio/KeyDetector.h
+    Source/Audio/KeyDetector.cpp
     Source/Audio/WaveformPeaks.h
     Source/Audio/WaveformPeakCache.h
     Source/Audio/WaveformPeakCache.cpp
@@ -422,6 +508,10 @@ elseif (TARGET sfizz)
     target_link_libraries(OpenWav PRIVATE sfizz)
     target_compile_definitions(OpenWav PRIVATE OWMB_HAS_SFIZZ=1)
 endif()
+if (TARGET keyfinder)
+    target_link_libraries(OpenWav PRIVATE keyfinder)
+    target_compile_definitions(OpenWav PRIVATE OWMB_HAS_KEYFINDER=1)
+endif()
 
 target_link_libraries(OpenWav PRIVATE
     OpenWavAssets
@@ -504,6 +594,7 @@ if (OWMB_BUILD_TESTS)
         tests/TestTagDatabase.cpp
         tests/TestWaveScript.cpp
         tests/TestWaveformPeakCache.cpp
+        tests/TestKeyDetector.cpp
     )
 
     target_include_directories(owmb_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
@@ -531,6 +622,10 @@ if (OWMB_BUILD_TESTS)
         target_link_libraries(owmb_tests PRIVATE sfizz::sfizz)
     elseif (TARGET sfizz)
         target_link_libraries(owmb_tests PRIVATE sfizz)
+    endif()
+    if (TARGET keyfinder)
+        target_link_libraries(owmb_tests PRIVATE keyfinder)
+        target_compile_definitions(owmb_tests PRIVATE OWMB_HAS_KEYFINDER=1)
     endif()
 
     add_test(NAME owmb_unit_tests COMMAND owmb_tests)

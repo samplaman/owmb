@@ -1,5 +1,11 @@
 #include "TagDatabaseManager.h"
 #include "../AI/AudioEmbeddingEngine.h"
+#include "../Audio/KeyDetector.h"
+#if __has_include(<JuceHeader.h>)
+ #include <JuceHeader.h>
+#else
+ #include <juce_audio_formats/juce_audio_formats.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -707,11 +713,16 @@ void TagDatabaseManager::reTagAllItems(std::function<void(float progress, int pr
 
         size_t processed = 0;
         const size_t chunkSize = 50;
+        juce::AudioFormatManager keyFormatManager;
+        keyFormatManager.registerBasicFormats();
 
         for (size_t i = 0; i < total; ++i)
         {
             if (!token->load(std::memory_order_acquire))
                 return;
+
+            juce::String pathForKeyDetect;
+            bool shouldDetectKey = false;
 
             {
                 const juce::ScopedLock sl(lock);
@@ -783,6 +794,62 @@ void TagDatabaseManager::reTagAllItems(std::function<void(float progress, int pr
 
                     sanitizeItem(item);
                     item.precomputeCachedStrings();
+
+                    // Check if audio-based key detection via libKeyFinder should run (outside lock)
+                    bool hasKeyTag = false;
+                    bool isPercussiveOrNoise = false;
+                    for (const auto& t : item.tags)
+                    {
+                        if (t.startsWithIgnoreCase("#Key_"))
+                            hasKeyTag = true;
+                        if (t == "#Kick" || t == "#SubKick" || t == "#Snare" || t == "#Clap" || t == "#Snap"
+                            || t == "#ClosedHat" || t == "#OpenHat" || t == "#HiHat"
+                            || t == "#Crash" || t == "#Ride" || t == "#Cymbal"
+                            || t == "#Rimshot" || t == "#Shaker" || t == "#Tambourine"
+                            || t == "#FX" || t == "#Foley" || t == "#DrumLoop" || t == "#TopLoop")
+                        {
+                            isPercussiveOrNoise = true;
+                        }
+                    }
+                    const auto extLower = item.fileExtension.toLowerCase();
+                    if (!hasKeyTag && !isPercussiveOrNoise && extLower != ".mid" && extLower != ".midi")
+                    {
+                        shouldDetectKey = true;
+                        pathForKeyDetect = item.filePath;
+                    }
+                }
+            }
+
+            if (shouldDetectKey && pathForKeyDetect.isNotEmpty())
+            {
+                juce::File audioFile(pathForKeyDetect);
+                if (audioFile.existsAsFile())
+                {
+                    if (std::unique_ptr<juce::AudioFormatReader> reader{ keyFormatManager.createReaderFor(audioFile) })
+                    {
+                        const double sr = reader->sampleRate;
+                        const int64_t totalFrames = reader->lengthInSamples;
+                        const int readCh = std::min<int>(2, static_cast<int>(reader->numChannels));
+                        if (sr > 0.0 && totalFrames >= 4096 && readCh > 0)
+                        {
+                            const int maxFrames = static_cast<int>(std::min<int64_t>(totalFrames, static_cast<int64_t>(sr * 45.0)));
+                            const int64_t startFrame = (totalFrames > maxFrames) ? (totalFrames - maxFrames) / 2 : 0;
+                            juce::AudioBuffer<float> analysisBuf(readCh, maxFrames);
+                            reader->read(&analysisBuf, 0, maxFrames, startFrame, true, readCh >= 2);
+                            const auto keyRes = KeyDetector::detectKey(analysisBuf, sr, 45.0);
+                            if (keyRes.valid && keyRes.keyTag.isNotEmpty())
+                            {
+                                const juce::ScopedLock sl(lock);
+                                auto it = itemsMap.find(itemIds[i]);
+                                if (it != itemsMap.end())
+                                {
+                                    it->second.tags.insert(keyRes.keyTag);
+                                    it->second.precomputeCachedStrings();
+                                    searchIndex.upsert(it->second);
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

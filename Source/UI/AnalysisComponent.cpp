@@ -1,4 +1,5 @@
 #include "AnalysisComponent.h"
+#include "../Audio/KeyDetector.h"
 #include "OpenWavLookAndFeel.h"
 
 namespace openwav
@@ -147,6 +148,27 @@ void AnalysisComponent::paintInfoSection(juce::Graphics& g, juce::Rectangle<floa
         rows.push_back({ "Bit Depth", currentItem.bitDepth > 0 ? juce::String(currentItem.bitDepth) + "-bit" : "N/A" });
         rows.push_back({ "Channels", currentItem.numChannels == 1 ? "Mono" : (currentItem.numChannels == 2 ? "Stereo" : juce::String(currentItem.numChannels) + " ch") });
         rows.push_back({ "BPM", currentItem.bpm > 0.0 ? juce::String(currentItem.bpm, 1) : "N/A" });
+        juce::String keyTag;
+        for (const auto& t : currentItem.tags)
+        {
+            if (t.startsWithIgnoreCase("#Key_"))
+            {
+                keyTag = t;
+                break;
+            }
+        }
+        if (keyTag.isNotEmpty())
+        {
+            juce::String keyText = KeyDetector::formatKeyTagForDisplay(keyTag);
+            const auto camelot = KeyDetector::camelotCodeForKeyTag(keyTag);
+            if (camelot.isNotEmpty())
+                keyText += " (" + camelot + ")";
+            rows.push_back({ "Key", keyText });
+        }
+        else
+        {
+            rows.push_back({ "Key", "N/A" });
+        }
         paintCard("Audio Properties", rows, area);
     }
 
